@@ -1,0 +1,797 @@
+package com.example.data.matches
+
+import android.net.Uri
+import android.util.Base64
+import com.example.player.FastDns
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import okhttp3.CacheControl
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/**
+ * Lightweight parser & stream resolver for Today's Matches (`tvsiir.co` backend).
+ * Designed for zero background activity and minimal memory footprint on 1GB armv7a devices:
+ * - Only fetches when user enters/re-enters the Matches sidebar tab.
+ * - Cancels in-flight OkHttp Calls immediately when coroutine is cancelled.
+ * - ThreadLocal date formatters prevent repeated allocation during HTML parsing.
+ */
+object MatchRepository {
+    const val BASE_URL = "https://tvsiir.co/"
+    const val DEFAULT_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+
+    private val sharedClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(FastDns)
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 8
+                maxRequestsPerHost = 4
+            })
+            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .build()
+    }
+
+    fun getHttpClient(): OkHttpClient = sharedClient
+
+    suspend fun fetchTodayMatches(): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val html = fetchHtml(BASE_URL, BASE_URL)
+            MatchHtmlParser.parseTodayMatches(html)
+        }
+    }
+
+    suspend fun resolveMatchStreams(
+        watchUrl: String,
+        externalMatchId: String = ""
+    ): MatchStreamResult = withContext(Dispatchers.IO) {
+        MatchStreamResolver.resolve(
+            watchUrl = watchUrl,
+            externalMatchId = externalMatchId,
+            fetcher = { url, referer -> fetchHtml(url, referer) }
+        )
+    }
+
+    private suspend fun fetchHtml(url: String, referer: String): String {
+        val request = Request.Builder()
+            .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("Cache-Control", "no-cache, no-store, max-age=0")
+            .header("Pragma", "no-cache")
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .header("Referer", referer)
+            .header("Accept", "text/html,application/xhtml+xml,application/json,*/*;q=0.9")
+            .header("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+            .build()
+
+        return awaitCallText(sharedClient.newCall(request))
+    }
+
+    private suspend fun awaitCallText(call: Call): String =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                runCatching { call.cancel() }
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) {
+                        cont.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { resp ->
+                            if (!resp.isSuccessful) {
+                                if (cont.isActive) {
+                                    cont.resumeWithException(IOException("HTTP ${resp.code}"))
+                                }
+                                return
+                            }
+                            val text = resp.body?.string().orEmpty()
+                            if (cont.isActive) {
+                                cont.resume(text)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(t)
+                        }
+                    }
+                }
+            })
+        }
+}
+
+object MatchHtmlParser {
+    private val WHITESPACE_REGEX = Regex("\\s+")
+    private val HTML_TAG_REGEX = Regex("<[^>]*>")
+    private val MATCH_HEADER_REGEX = Regex("""<div class="AY_Match([^"]*)"([^>]*)>""")
+    private val ATTR_ID_REGEX = Regex("""id="([^"]+)"""")
+    private val ATTR_DATA_START_REGEX = Regex("""data-start="([^"]+)"""")
+    private val TM1_BLOCK_REGEX =
+        Regex("""<div class=['"]MT_Team TM1['"]>(.*?)<div class=["']MT_Data["']>""", RegexOption.DOT_MATCHES_ALL)
+    private val TM2_BLOCK_REGEX =
+        Regex(
+            """<div class=['"]MT_Team TM2['"]>(.*?)(?:<div class=["']MT_Info["']|<a\s+href=)""",
+            RegexOption.DOT_MATCHES_ALL
+        )
+    private val DATA_BLOCK_REGEX =
+        Regex("""<div class=["']MT_Data["']>(.*?)<div class=['"]MT_Team TM2['"]>""", RegexOption.DOT_MATCHES_ALL)
+    private val MT_STAT_REGEX =
+        Regex("""<div class=['"]MT_Stat['"]>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
+    private val RS_GOALS_REGEX =
+        Regex("""<span class=["']RS-goals["']>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
+    private val IMG_SRC_OR_DATA_SRC_REGEX =
+        Regex("""<img[^>]+?(?:data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val IMG_DATA_SRC_ONLY_REGEX =
+        Regex("""<img[^>]+?data-src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val IMG_SRC_ONLY_REGEX =
+        Regex("""<img[^>]+?src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val TEAM_NAME_REGEX =
+        Regex("""<div class=['"]TM_Name['"]>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
+    private val TIME_DATA_START_REGEX =
+        Regex("""<span class=['"]MT_Time['"][^>]*data-start=["']([^"']+)["']""")
+    private val TIME_TEXT_REGEX =
+        Regex("""<span class=['"]MT_Time['"][^>]*>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
+    private val WATCH_HREF_REGEX =
+        Regex("""<a\s+href=["']([^"']+)["']([^>]*)>\s*<div class=['"]MT_Mask['"]>""", RegexOption.DOT_MATCHES_ALL)
+    private val QUERY_MATCH_ID_REGEX = Regex("""[?&](?:m|match)=(\d+)""")
+    private val PATH_MATCH_ID_REGEX = Regex("""/(\d+)/?(?:\?.*)?$""")
+
+    private val INPUT_DATE_PATTERNS = arrayOf(
+        "yyyy-MM-dd HH:mmXXX",
+        "yyyy-MM-dd HH:mm:ssXXX",
+        "yyyy-MM-dd'T'HH:mm:ssXXX",
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd HH:mmZ"
+    )
+
+    private val localTimeFormatter = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat {
+            return SimpleDateFormat("HH:mm", Locale.US).apply {
+                timeZone = TimeZone.getDefault()
+            }
+        }
+    }
+
+    private val raw12HourFormatters = object : ThreadLocal<List<SimpleDateFormat>>() {
+        override fun initialValue(): List<SimpleDateFormat> {
+            return listOf("h:mm a", "hh:mm a", "h:mma", "hh:mma", "H:mm").map { pattern ->
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = false
+                    timeZone = TimeZone.getDefault()
+                }
+            }
+        }
+    }
+
+    private val inputFormatters = object : ThreadLocal<List<SimpleDateFormat>>() {
+        override fun initialValue(): List<SimpleDateFormat> {
+            return INPUT_DATE_PATTERNS.map { pattern ->
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = true
+                    if (pattern.endsWith("'Z'")) {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }
+                }
+            }
+        }
+    }
+
+    fun parseTodayMatches(html: String): List<SportMatch> {
+        if (html.isBlank()) return emptyList()
+        val parts = html.split("<div class=\"AY_Match")
+        if (parts.size <= 1) return emptyList()
+
+        val matches = ArrayList<SportMatch>(parts.size - 1)
+        val seenIds = HashSet<String>(parts.size)
+
+        for (i in 1 until parts.size) {
+            val block = "<div class=\"AY_Match" + parts[i].substringBefore("<div class=\"AYa")
+            val match = parseMatchBlock(block, i) ?: continue
+            if (seenIds.add(match.id)) {
+                matches.add(match)
+            }
+        }
+        return matches
+    }
+
+    private fun parseMatchBlock(block: String, indexFallback: Int): SportMatch? {
+        val headerMatch = MATCH_HEADER_REGEX.find(block)
+        val classStr = headerMatch?.groupValues?.get(1).orEmpty().lowercase(Locale.US)
+        val classes = classStr.trim()
+            .split(WHITESPACE_REGEX)
+            .filterTo(HashSet()) { it.isNotEmpty() }
+        val attrStr = headerMatch?.groupValues?.get(2).orEmpty()
+
+        val idAttr = ATTR_ID_REGEX.find(attrStr)?.groupValues?.get(1).orEmpty()
+        val blockStartAttr = ATTR_DATA_START_REGEX.find(attrStr)?.groupValues?.get(1).orEmpty()
+
+        val tm1Html = TM1_BLOCK_REGEX.find(block)?.groupValues?.get(1).orEmpty()
+        val homeLogo = extractLogoUrl(tm1Html)
+        val homeName = cleanHtmlText(TEAM_NAME_REGEX.find(tm1Html)?.groupValues?.get(1).orEmpty())
+
+        val tm2Html = TM2_BLOCK_REGEX.find(block)?.groupValues?.get(1).orEmpty()
+        val awayLogo = extractLogoUrl(tm2Html)
+        val awayName = cleanHtmlText(TEAM_NAME_REGEX.find(tm2Html)?.groupValues?.get(1).orEmpty())
+
+        val dataHtml = DATA_BLOCK_REGEX.find(block)?.groupValues?.get(1).orEmpty()
+        val rawStat = cleanHtmlText(MT_STAT_REGEX.find(dataHtml)?.groupValues?.get(1).orEmpty())
+        val goals = RS_GOALS_REGEX.findAll(dataHtml)
+            .map { cleanHtmlText(it.groupValues[1]) }
+            .toList()
+        val homeScore = goals.getOrNull(0)?.takeIf { it.isNotBlank() && it != "-" }
+        val awayScore = goals.getOrNull(1)?.takeIf { it.isNotBlank() && it != "-" }
+        val startIso = TIME_DATA_START_REGEX.find(dataHtml)?.groupValues?.get(1)
+            ?.ifBlank { null }
+            ?: blockStartAttr
+        val rawTimeText = cleanHtmlText(TIME_TEXT_REGEX.find(dataHtml)?.groupValues?.get(1).orEmpty())
+
+        // Exact CSS class token matching prevents "not-started" from matching "started".
+        val status = when {
+            "finished" in classes || "ended" in classes ||
+                rawStat.contains("انتهت") || rawStat.equals("FT", ignoreCase = true) ||
+                rawStat.contains("ملغاة") -> MatchStatus.FINISHED
+            "not-started" in classes || "not_started" in classes ||
+                rawStat.contains("لم تبدأ") -> MatchStatus.NOT_STARTED
+            "comming-soon" in classes || "coming-soon" in classes ||
+                rawStat.contains("قريباً") || rawStat.contains("قريبا") -> MatchStatus.COMING_SOON
+            "live" in classes || "started" in classes -> MatchStatus.LIVE
+            else -> MatchStatus.NOT_STARTED
+        }
+
+        val hrefMatch = WATCH_HREF_REGEX.find(block)
+        var watchUrl = hrefMatch?.groupValues?.get(1).orEmpty().trim()
+        if (watchUrl.isNotEmpty() && !watchUrl.startsWith("http", ignoreCase = true)) {
+            watchUrl = MatchRepository.BASE_URL.trimEnd('/') + "/" + watchUrl.trimStart('/')
+        }
+
+        // Skip invalid cards that have neither watch URL nor team logos
+        if (watchUrl.isBlank() || (homeLogo.isBlank() && awayLogo.isBlank() && homeName.isBlank())) {
+            return null
+        }
+
+        val externalId = extractExternalMatchId(watchUrl).orEmpty()
+        val stableId = idAttr.ifBlank { externalId.ifBlank { "match_${indexFallback}_${watchUrl.hashCode()}" } }
+        val startEpochMs = parseIsoEpochMs(startIso)
+        val localTime = if (startEpochMs > 0L) {
+            formatLocalTime(startEpochMs)
+        } else {
+            formatRawTime24Hour(rawTimeText).ifBlank { "TBD" }
+        }
+
+        return SportMatch(
+            id = stableId,
+            externalMatchId = externalId,
+            homeName = homeName,
+            awayName = awayName,
+            homeLogo = homeLogo,
+            awayLogo = awayLogo,
+            homeScore = homeScore,
+            awayScore = awayScore,
+            rawTimeText = rawTimeText,
+            startEpochMs = startEpochMs,
+            localTimeText = localTime,
+            status = status,
+            watchUrl = watchUrl
+        )
+    }
+
+    fun extractExternalMatchId(url: String): String? {
+        if (url.isBlank()) return null
+        QUERY_MATCH_ID_REGEX.find(url)?.let { return it.groupValues[1] }
+        PATH_MATCH_ID_REGEX.find(url)?.let { return it.groupValues[1] }
+        return null
+    }
+
+    private fun extractLogoUrl(teamHtml: String): String {
+        if (teamHtml.isBlank()) return ""
+        val dataSrc = IMG_DATA_SRC_ONLY_REGEX.find(teamHtml)?.groupValues?.get(1)?.trim().orEmpty()
+        val src = IMG_SRC_ONLY_REGEX.find(teamHtml)?.groupValues?.get(1)?.trim().orEmpty()
+        val raw = when {
+            dataSrc.isNotBlank() && !dataSrc.startsWith("data:image/gif", ignoreCase = true) -> dataSrc
+            src.isNotBlank() && !src.startsWith("data:image/gif", ignoreCase = true) -> src
+            else -> IMG_SRC_OR_DATA_SRC_REGEX.find(teamHtml)?.groupValues?.get(1)?.trim().orEmpty()
+        }
+        return normalizeImageUrl(raw)
+    }
+
+    internal fun normalizeImageUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        return when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("/") -> MatchRepository.BASE_URL.trimEnd('/') + trimmed
+            else -> trimmed
+        }
+    }
+
+    internal fun parseIsoEpochMs(rawIso: String): Long {
+        val clean = rawIso.trim()
+        if (clean.isEmpty()) return 0L
+        val formatters = inputFormatters.get() ?: return 0L
+        for (fmt in formatters) {
+            try {
+                val parsed = fmt.parse(clean)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {
+            }
+        }
+        return 0L
+    }
+
+    private fun formatLocalTime(epochMs: Long): String {
+        return try {
+            localTimeFormatter.get()?.format(Date(epochMs)).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    internal fun formatRawTime24Hour(raw: String): String {
+        val clean = raw.trim().replace(WHITESPACE_REGEX, " ")
+        if (clean.isEmpty()) return ""
+        val fmts = raw12HourFormatters.get() ?: return clean
+        val outFmt = localTimeFormatter.get() ?: return clean
+        for (fmt in fmts) {
+            try {
+                val parsed = fmt.parse(clean)
+                if (parsed != null) return outFmt.format(parsed)
+            } catch (_: Exception) {
+            }
+        }
+        return clean
+    }
+
+    private fun cleanHtmlText(raw: String): String {
+        if (raw.isEmpty()) return ""
+        return raw.replace(HTML_TAG_REGEX, "")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&#039;", "'")
+            .replace("&quot;", "\"")
+            .trim()
+    }
+}
+
+object MatchStreamResolver {
+    private val DEFAULT_ACTIVE_DOMAINS = listOf(
+        "https://jqyjghfms1mu8zcd1.livekooravip.com/",
+        "https://912ac5c8a38e08cd2.livekooravip.com/",
+        "https://65ddcb63cafd3.livekooravip.com/"
+    )
+
+    private val random = SecureRandom()
+    private val PLAYER_HOST_REGEX = Regex("""var\s+PLAYER_HOST\s*=\s*['"]([^'"]+)['"]""")
+    private val PLAYER_PID_REGEX = Regex("""var\s+pid\s*=\s*['"]([^'"]+)['"]""")
+    private val URL_PID_REGEX = Regex("""[?&]p=([A-Za-z0-9]{1,32})""")
+    private val PATH_PREFIX_REGEX =
+        Regex("""location\.replace\(\s*['"]https?://['"]\s*\+\s*PLAYER_HOST\s*\+\s*['"]([^'"]+)['"]""")
+    private val PATH_MID_REGEX =
+        Regex("""\+\s*pid\s*\+\s*['"]([^'"]+)['"]\s*(?:\+\s*encodeURIComponent|\))""")
+    private val PLAYER_SRC_EXPR_REGEX =
+        Regex("""__playerSrc\s*=\s*['"]([^'"]+)['"]\s*\+\s*encodeURIComponent\([^)]+\)\s*\+\s*['"]([^'"]+)['"]""")
+    private val PLAYER_SRC_DIRECT_REGEX = Regex("""__playerSrc\s*=\s*['"](https?://[^'"]+)['"]""")
+    private val IFRAME_SRC_REGEX = Regex("""<iframe[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val DIRECT_M3U8_REGEX = Regex("""(https?://[^\s"'<>\\]+\.m3u8(?:\?[^\s"'<>\\]*)?)""", RegexOption.IGNORE_CASE)
+    private val OBF_0X_REGEX = Regex("""var\s+_0x\s*=\s*["']([^"']+)["']""")
+    private val OBF_KEY_REGEX = Regex("""var\s+k\s*=\s*["']([^"']+)["']""")
+    private val OBF_SECRET_REGEX = Regex("""var\s+_e\s*=\s*["']([^"']+)["']""")
+    private val FLAG_TAG_REGEX = Regex("""\[flag:[^\]]+\]""")
+    private val CFW_PREFIX_REGEX = Regex("""^(cfw\d+)/(.+)$""")
+
+    suspend fun resolve(
+        watchUrl: String,
+        externalMatchId: String,
+        fetcher: suspend (url: String, referer: String) -> String
+    ): MatchStreamResult {
+        if (watchUrl.isBlank()) {
+            return MatchStreamResult(
+                servers = emptyList(),
+                watchUrl = watchUrl,
+                errorMessage = "Match stream link is unavailable."
+            )
+        }
+
+        val normalizedWatchUrl = if (watchUrl.startsWith("http", ignoreCase = true)) {
+            watchUrl
+        } else {
+            MatchRepository.BASE_URL.trimEnd('/') + "/" + watchUrl.trimStart('/')
+        }
+
+        return try {
+            val matchId = MatchHtmlParser.extractExternalMatchId(normalizedWatchUrl)
+                ?: externalMatchId.ifBlank { null }
+
+            val hop1Html = fetcher(normalizedWatchUrl, MatchRepository.BASE_URL)
+            val wrapperUrl = buildWrapperRedirectUrl(normalizedWatchUrl, hop1Html, matchId)
+                ?: normalizedWatchUrl
+            val wrapperHtml = if (wrapperUrl != normalizedWatchUrl) {
+                fetcher(wrapperUrl, normalizedWatchUrl)
+            } else {
+                hop1Html
+            }
+
+            // If wrapper HTML directly embeds obfuscated server config, parse without extra hop
+            if (OBF_0X_REGEX.containsMatchIn(wrapperHtml) && OBF_SECRET_REGEX.containsMatchIn(wrapperHtml)) {
+                val parsedUri = Uri.parse(wrapperUrl)
+                val scheme = parsedUri.scheme ?: "https"
+                val host = parsedUri.host.orEmpty()
+                val playerOrigin = if (host.isNotEmpty()) "$scheme://$host" else wrapperUrl
+                val playerReferer = if (host.isNotEmpty()) "$playerOrigin/" else wrapperUrl
+                val directServers = extractServersFromPlayerHtml(wrapperHtml, playerReferer, playerOrigin)
+                if (directServers.isNotEmpty()) {
+                    return MatchStreamResult(servers = directServers, watchUrl = normalizedWatchUrl)
+                }
+            }
+
+            val playerSrc = extractPlayerSrc(wrapperHtml, matchId)
+            if (playerSrc.isNullOrBlank()) {
+                val isUpcomingPage = wrapperHtml.contains("لم تبدأ بعد") ||
+                    wrapperHtml.contains("not-started")
+                return MatchStreamResult(
+                    servers = emptyList(),
+                    watchUrl = normalizedWatchUrl,
+                    errorMessage = if (isUpcomingPage) {
+                        "This match has not started yet. Stream servers appear near kickoff."
+                    } else {
+                        "No live stream available yet for this match."
+                    }
+                )
+            }
+
+            val playerHtml = fetcher(playerSrc, wrapperUrl)
+            val parsedUri = Uri.parse(playerSrc)
+            val scheme = parsedUri.scheme ?: "https"
+            val host = parsedUri.host.orEmpty()
+            val playerOrigin = if (host.isNotEmpty()) "$scheme://$host" else playerSrc
+            val playerReferer = if (host.isNotEmpty()) "$playerOrigin/" else playerSrc
+
+            var servers = extractServersFromPlayerHtml(
+                html = playerHtml,
+                playerReferer = playerReferer,
+                playerOrigin = playerOrigin
+            )
+
+            // Fallback: if playerHtml doesn't hold _0x directly, check for direct m3u8 URL
+            if (servers.isEmpty()) {
+                val directM3u8 = DIRECT_M3U8_REGEX.find(playerHtml)?.groupValues?.get(1)
+                if (!directM3u8.isNullOrBlank()) {
+                    servers = listOf(
+                        MatchServer(
+                            name = "Server 1",
+                            streamUrl = directM3u8,
+                            fallbackUrls = emptyList(),
+                            referer = playerReferer,
+                            origin = playerOrigin,
+                            isHls = true
+                        )
+                    )
+                }
+            }
+
+            if (servers.isEmpty()) {
+                MatchStreamResult(
+                    servers = emptyList(),
+                    watchUrl = normalizedWatchUrl,
+                    errorMessage = "No live servers available for this match yet."
+                )
+            } else {
+                MatchStreamResult(servers = servers, watchUrl = normalizedWatchUrl)
+            }
+        } catch (t: Throwable) {
+            if (t is kotlinx.coroutines.CancellationException) throw t
+            MatchStreamResult(
+                servers = emptyList(),
+                watchUrl = normalizedWatchUrl,
+                errorMessage = t.localizedMessage ?: "Connection failed while resolving live servers."
+            )
+        }
+    }
+
+    internal fun buildWrapperRedirectUrl(
+        watchUrl: String,
+        watchHtml: String,
+        externalMatchId: String?
+    ): String? {
+        if (watchHtml.contains("__playerSrc")) return null
+
+        val playerHost = PLAYER_HOST_REGEX.find(watchHtml)?.groupValues?.get(1) ?: return null
+        val pidFromHtml = PLAYER_PID_REGEX.find(watchHtml)?.groupValues?.get(1) ?: "87351"
+        val pidFromUrl = URL_PID_REGEX.find(watchUrl)?.groupValues?.get(1)
+        val pid = if (!pidFromUrl.isNullOrBlank()) pidFromUrl else pidFromHtml
+
+        val m = externalMatchId?.takeIf { it.isNotBlank() }
+            ?: MatchHtmlParser.extractExternalMatchId(watchUrl)
+            ?: return null
+
+        val pathPrefix = PATH_PREFIX_REGEX.find(watchHtml)?.groupValues?.get(1) ?: "/hard/2908c7d4425d"
+        val pathMid = PATH_MID_REGEX.find(watchHtml)?.groupValues?.get(1) ?: ".html?match="
+
+        return "https://$playerHost$pathPrefix$pid$pathMid${URLEncoder.encode(m, "UTF-8")}"
+    }
+
+    internal fun extractPlayerSrc(html: String, externalMatchId: String?): String? {
+        val concatMatch = PLAYER_SRC_EXPR_REGEX.find(html)
+        if (concatMatch != null && !externalMatchId.isNullOrBlank()) {
+            return concatMatch.groupValues[1] +
+                URLEncoder.encode(externalMatchId, "UTF-8") +
+                concatMatch.groupValues[2]
+        }
+        PLAYER_SRC_DIRECT_REGEX.find(html)?.let { return it.groupValues[1] }
+
+        // Select best non-ad iframe when multiple iframes exist on a WordPress page
+        var firstValidIframe: String? = null
+        for (m in IFRAME_SRC_REGEX.findAll(html)) {
+            val src = m.groupValues[1].trim()
+            val lower = src.lowercase(Locale.US)
+            if (lower.contains("googlesyndication") ||
+                lower.contains("doubleclick") ||
+                lower.contains("facebook.com/plugins") ||
+                lower.contains("googletagmanager")
+            ) {
+                continue
+            }
+            if (firstValidIframe == null) firstValidIframe = src
+            if (lower.contains("player") ||
+                lower.contains("siiir") ||
+                lower.contains("embed") ||
+                lower.contains("?match=") ||
+                lower.contains("?m=")
+            ) {
+                return src
+            }
+        }
+        return firstValidIframe
+    }
+
+    internal fun extractServersFromPlayerHtml(
+        html: String,
+        playerReferer: String,
+        playerOrigin: String
+    ): List<MatchServer> {
+        val obfMatch = OBF_0X_REGEX.find(html) ?: return emptyList()
+        val keyMatch = OBF_KEY_REGEX.find(html)
+        val secretMatch = OBF_SECRET_REGEX.find(html) ?: return emptyList()
+
+        val key = keyMatch?.groupValues?.get(1) ?: "k9f2m7x1"
+        val configJsonStr = xorDecodeBase64(obfMatch.groupValues[1], key)
+        val secret = String(Base64.decode(secretMatch.groupValues[1], Base64.DEFAULT), Charsets.UTF_8)
+
+        val config = JSONObject(configJsonStr)
+        val activeDomains = mutableListOf<String>()
+        config.optJSONArray("activeDomains")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val dom = arr.optString(i).trim()
+                if (dom.isNotEmpty()) activeDomains.add(ensureTrailingSlash(dom))
+            }
+        }
+        if (activeDomains.isEmpty()) {
+            activeDomains.addAll(DEFAULT_ACTIVE_DOMAINS)
+        }
+
+        val cfDomains = mutableListOf<String>()
+        config.optJSONArray("cfDomains")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val dom = arr.optString(i).trim()
+                if (dom.isNotEmpty()) cfDomains.add(ensureTrailingSlash(dom))
+            }
+        }
+
+        val cfPools = mutableMapOf<String, List<String>>()
+        config.optJSONObject("cfPools")?.let { poolsObj ->
+            val keys = poolsObj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val arr = poolsObj.optJSONArray(k) ?: continue
+                val list = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val dom = arr.optString(i).trim().trimEnd('/')
+                    if (dom.isNotEmpty()) list.add(dom)
+                }
+                if (list.isNotEmpty()) cfPools[k] = list
+            }
+        }
+
+        val tabs = config.optJSONArray("tabs") ?: return emptyList()
+        val result = ArrayList<MatchServer>(tabs.length())
+
+        for (i in 0 until tabs.length()) {
+            val tab = tabs.optJSONObject(i) ?: continue
+            val rawName = tab.optString("name", "Server ${i + 1}")
+                .replace(FLAG_TAG_REGEX, "")
+                .trim()
+                .ifBlank { "Server ${i + 1}" }
+
+            val rawPath = tab.optString("mobile_path").ifBlank { tab.optString("path") }.trim()
+            if (rawPath.isEmpty()) continue
+
+            val urls = buildCandidateStreamUrls(
+                rawPath = rawPath,
+                secret = secret,
+                activeDomains = activeDomains,
+                cfDomains = cfDomains,
+                cfPools = cfPools
+            )
+            if (urls.isNotEmpty()) {
+                val first = urls.first()
+                val isHlsStream = first.contains("/kooora/") ||
+                    first.contains(".m3u8", ignoreCase = true) ||
+                    !first.contains(".mp4", ignoreCase = true)
+                result.add(
+                    MatchServer(
+                        name = rawName,
+                        streamUrl = first,
+                        fallbackUrls = urls.drop(1),
+                        referer = playerReferer,
+                        origin = playerOrigin,
+                        isHls = isHlsStream
+                    )
+                )
+            }
+        }
+        return result
+    }
+
+    private fun buildCandidateStreamUrls(
+        rawPath: String,
+        secret: String,
+        activeDomains: List<String>,
+        cfDomains: List<String>,
+        cfPools: Map<String, List<String>>
+    ): List<String> {
+        val sid = randomHex(32)
+        val nonce = randomNonce(10)
+        val ts = System.currentTimeMillis() / 1000L
+        var path = rawPath.trimStart('/')
+
+        val cfwMatch = CFW_PREFIX_REGEX.find(path)
+        if (cfwMatch != null) {
+            val poolKey = cfwMatch.groupValues[1]
+            val poolSuffix = cfwMatch.groupValues[2].trimStart('/')
+            val poolBases = cfPools[poolKey]
+            if (!poolBases.isNullOrEmpty()) {
+                val shuffledBases = poolBases.toMutableList()
+                shuffledBases.shuffle(random)
+                val poolUrls = ArrayList<String>(shuffledBases.size)
+                for (base in shuffledBases) {
+                    val fullUrl = "$base/kooora/$poolSuffix"
+                    poolUrls.add(signDirectKoooraUrlIfNeeded(fullUrl, sid, nonce, ts, secret))
+                }
+                return poolUrls
+            }
+        }
+
+        if (path.startsWith("http://", ignoreCase = true) ||
+            path.startsWith("https://", ignoreCase = true)
+        ) {
+            return listOf(signDirectKoooraUrlIfNeeded(path, sid, nonce, ts, secret))
+        }
+
+        var stripped = path
+        if (stripped.startsWith("kooora/")) stripped = stripped.removePrefix("kooora/")
+        if (stripped.startsWith("lc/")) stripped = "loco/" + stripped.removePrefix("lc/")
+        var useCf = false
+
+        val rewritten = when {
+            stripped.startsWith("nmx/") -> "kooora/" + stripped.removePrefix("nmx/") + "_nmx"
+            stripped.startsWith("adx/") -> "kooora/" + stripped.removePrefix("adx/") + "_adx"
+            stripped.startsWith("tvv/") -> "kooora/" + stripped.removePrefix("tvv/") + "_tvv"
+            stripped.startsWith("ttd/") -> "kooora/" + stripped.removePrefix("ttd/") + "_ttd"
+            stripped.startsWith("am/") -> "kooora/" + stripped.removePrefix("am/") + "_hlv"
+            stripped.startsWith("tw/") -> "kooora/" + stripped.removePrefix("tw/") + "_hlv"
+            stripped.startsWith("mx/") -> "kooora/" + stripped.removePrefix("mx/") + "_mux"
+            stripped.startsWith("bg/") -> "kooora/" + stripped.removePrefix("bg/") + "_bg"
+            stripped.startsWith("kc/") -> "kooora/" + stripped.removePrefix("kc/") + "_kc"
+            stripped.startsWith("loco/") -> "kooora/" + stripped.removePrefix("loco/") + "_loco"
+            stripped.startsWith("sc/") -> "kooora/" + stripped.removePrefix("sc/") + "_sc"
+            stripped.startsWith("cf/") -> {
+                useCf = true
+                "kooora/" + stripped.removePrefix("cf/")
+            }
+            else -> path
+        }.trimStart('/').removeSuffix(".m3u8")
+
+        if (rewritten.startsWith("snrt/")) {
+            return activeDomains.map { "${it}$rewritten" }
+        }
+
+        val tokenPath = if (rewritten.startsWith("kooora/")) rewritten else "kooora/$rewritten"
+        val token = md5(tokenPath + sid + secret)
+        val domains = if (useCf && cfDomains.isNotEmpty()) cfDomains + activeDomains else activeDomains
+
+        return domains.map { dom ->
+            "${dom}$rewritten?ts=$ts&nonce=$nonce&token=$token&sid=$sid"
+        }
+    }
+
+    private fun signDirectKoooraUrlIfNeeded(
+        rawUrl: String,
+        sid: String,
+        nonce: String,
+        ts: Long,
+        secret: String
+    ): String {
+        if (rawUrl.contains("cloudfront.net", ignoreCase = true) && rawUrl.contains("/kooora/")) {
+            val cleanUrl = rawUrl.substringBefore("?")
+            val parsed = Uri.parse(cleanUrl)
+            val segs = parsed.pathSegments.filter { it.isNotBlank() }
+            var tokenPath = segs.joinToString("/")
+            if (tokenPath.endsWith(".m3u8", ignoreCase = true)) {
+                tokenPath = tokenPath.dropLast(5)
+            }
+            val token = md5(tokenPath + sid + secret)
+            return "$cleanUrl?ts=$ts&nonce=$nonce&token=$token&sid=$sid"
+        }
+        return rawUrl
+    }
+
+    private fun ensureTrailingSlash(url: String): String =
+        if (url.endsWith('/')) url else "$url/"
+
+    internal fun xorDecodeBase64(b64: String, key: String): String {
+        val rawBytes = Base64.decode(b64, Base64.DEFAULT)
+        val out = ByteArray(rawBytes.size)
+        for (i in rawBytes.indices) {
+            out[i] = (rawBytes[i].toInt() xor key[i % key.length].code).toByte()
+        }
+        return String(out, Charsets.UTF_8)
+    }
+
+    private fun md5(input: String): String {
+        val digest = MessageDigest.getInstance("MD5").digest(input.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(digest.size * 2)
+        for (b in digest) {
+            val v = b.toInt() and 0xFF
+            if (v < 16) sb.append('0')
+            sb.append(v.toString(16))
+        }
+        return sb.toString()
+    }
+
+    private fun randomHex(length: Int): String {
+        val chars = "0123456789abcdef"
+        val sb = StringBuilder(length)
+        for (i in 0 until length) {
+            sb.append(chars[random.nextInt(chars.length)])
+        }
+        return sb.toString()
+    }
+
+    private fun randomNonce(length: Int): String {
+        val chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        val sb = StringBuilder(length)
+        for (i in 0 until length) {
+            sb.append(chars[random.nextInt(chars.length)])
+        }
+        return sb.toString()
+    }
+}

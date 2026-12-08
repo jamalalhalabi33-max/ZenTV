@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The Obsidian Gold: Award-Winning Dark Theme Palette 1:1 -->
+    <!-- Background (Deep Charcoal): #121212 -->
+    <color name="zen_bg">#121212</color>
+    <color name="zen_bg_rail">#1C1A17</color>
+    <color name="zen_bg_card">#1E1E1E</color>
+    <color name="zen_bg_card_focused">#2A2A2A</color>
+    <color name="zen_bg_card_active">#333333</color>
+    <color name="zen_border">#2C2C2C</color>
+    <color name="zen_border_subtle">#2B2823</color>
+
+    <!-- Primary Text (Warm Cream): #F4F1EA -->
+    <color name="zen_text_primary">#F4F1EA</color>
+    <!-- Muted Text (Taupe Gray): #9E9B93 -->
+    <color name="zen_text_secondary">#9E9B93</color>
+    <color name="zen_text_muted">#7A7872</color>
+
+    <!-- Accent (Muted Metallic Gold): #D4AF37 -->
+    <color name="zen_gold">#D4AF37</color>
+    <color name="zen_gold_surface">#262215</color>
+    <color name="zen_gold_subtle">#1AD4AF37</color>
+    <color name="zen_gold_glow">#40D4AF37</color>
+
+    <!-- Interactive / CTA (Warm Bronze): #8C6D33 -->
+    <color name="zen_bronze">#8C6D33</color>
+    <color name="zen_focus_highlight">#33D4AF37</color>
+
+    <!-- Utility colors -->
+    <color name="zen_danger">#E05353</color>
+    <color name="zen_danger_surface">#2D1818</color>
+    <color name="zen_input_bg">#131210</color>
+    <color name="zen_input_bg_focused">#24211D</color>
+    <color name="zen_match_ended_score">#9B9890</color>
+</resources>

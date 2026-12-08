@@ -1,0 +1,311 @@
+package com.example.ui.adapter
+
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.util.TypedValue
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.TextView
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListAdapter
+import androidx.recyclerview.widget.RecyclerView
+import com.example.R
+import com.example.data.image.TvImageLoader
+import com.example.data.matches.MatchHtmlParser
+import com.example.data.matches.MatchStatus
+import com.example.data.matches.SportMatch
+import com.example.ui.util.FocusUtils
+import com.example.ui.util.MobileScreenHelper
+
+/**
+ * Lightweight 2-column grid adapter for Today's Matches:
+ * - Displays vertically centered team crest logos with symmetric proportions across mobile & TV.
+ * - Live matches: subtle crimson red tint + bold "VS" (clickable).
+ * - Ended matches: muted dark gray tint + final score (not clickable).
+ * - Upcoming matches: subtle warm yellow-gold tint + 24-hour kickoff time (not clickable).
+ */
+class MatchesAdapter(
+    private val onMatchClick: (SportMatch, Int) -> Unit
+) : ListAdapter<SportMatch, MatchesAdapter.MatchViewHolder>(MatchDiffCallback) {
+
+    private var lastLiveStates: Map<String, Boolean> = emptyMap()
+
+    private enum class LayoutTier { MOBILE_PORTRAIT, MOBILE_SHORT_LANDSCAPE, STANDARD }
+
+    init {
+        setHasStableIds(true)
+    }
+
+    override fun getItemId(position: Int): Long {
+        return getItem(position).id.hashCode().toLong()
+    }
+
+    /**
+     * Submits a fresh list of matches and ensures any item whose wall-clock `isLiveNow` state
+     * changed since the previous bind is rebound immediately even if raw model fields match.
+     */
+    fun submitMatches(list: List<SportMatch>, onCommitted: (() -> Unit)? = null) {
+        val nowMs = System.currentTimeMillis()
+        val prevStates = lastLiveStates
+        val nextStates = HashMap<String, Boolean>(list.size)
+        for (item in list) {
+            nextStates[item.id] = item.isLiveNow(nowMs)
+        }
+        lastLiveStates = nextStates
+
+        submitList(list) {
+            for (i in list.indices) {
+                val item = list[i]
+                val wasLive = prevStates[item.id]
+                val isLive = nextStates[item.id] ?: false
+                if (wasLive != null && wasLive != isLive) {
+                    notifyItemChanged(i)
+                }
+            }
+            onCommitted?.invoke()
+        }
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): MatchViewHolder {
+        val view = LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_match_card, parent, false)
+        return MatchViewHolder(view)
+    }
+
+    override fun onBindViewHolder(holder: MatchViewHolder, position: Int) {
+        val match = getItem(position)
+        holder.bind(match, System.currentTimeMillis())
+    }
+
+    inner class MatchViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val ivHomeLogo: ImageView = itemView.findViewById(R.id.iv_match_home_logo)
+        private val ivAwayLogo: ImageView = itemView.findViewById(R.id.iv_match_away_logo)
+        private val centerCol: View = itemView.findViewById(R.id.match_center_column)
+        private val tvCenterMain: TextView = itemView.findViewById(R.id.tv_match_vs)
+        private val tvCenterSub: TextView = itemView.findViewById(R.id.tv_match_status)
+
+        private val colorPrimary = ContextCompat.getColor(itemView.context, R.color.zen_text_primary)
+        private val colorMuted = ContextCompat.getColor(itemView.context, R.color.zen_text_muted)
+        private val colorGold = ContextCompat.getColor(itemView.context, R.color.zen_gold)
+        private val colorEndedScore = ContextCompat.getColor(itemView.context, R.color.zen_match_ended_score)
+        private val strVs = itemView.context.getString(R.string.match_vs)
+        private val strFt = itemView.context.getString(R.string.match_ft)
+
+        private var boundMatch: SportMatch? = null
+        private var lastAppliedTier: LayoutTier? = null
+        private var lastVisualMode: Int = -1 // 0=live, 1=ended_score, 2=ended_ft, 3=upcoming
+        private var lastCompactMode: Boolean? = null
+
+        private val liveClickListener = View.OnClickListener {
+            val pos = bindingAdapterPosition
+            val m = boundMatch
+            if (pos != RecyclerView.NO_POSITION && m != null && m.isLiveNow(System.currentTimeMillis())) {
+                onMatchClick(m, pos)
+            }
+        }
+
+        init {
+            FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
+            FocusUtils.applyPressFeedback(itemView)
+        }
+
+        private fun dp(v: Float): Int = (v * itemView.resources.displayMetrics.density).toInt()
+
+        private fun applyResponsiveProportions(tier: LayoutTier) {
+            if (lastAppliedTier == tier) return
+            lastAppliedTier = tier
+
+            val lpCard = itemView.layoutParams as? ViewGroup.MarginLayoutParams
+            val lpHome = ivHomeLogo.layoutParams
+            val lpAway = ivAwayLogo.layoutParams
+            val lpCenter = centerCol.layoutParams as? ViewGroup.MarginLayoutParams
+
+            when (tier) {
+                LayoutTier.MOBILE_PORTRAIT -> {
+                    itemView.minimumHeight = dp(88f)
+                    itemView.setPadding(dp(8f), dp(10f), dp(8f), dp(10f))
+                    lpCard?.setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
+                    val logoH = dp(46f)
+                    lpHome.height = logoH
+                    lpAway.height = logoH
+                    lpCenter?.width = dp(54f)
+                    lpCenter?.marginStart = dp(4f)
+                    lpCenter?.marginEnd = dp(4f)
+                }
+                LayoutTier.MOBILE_SHORT_LANDSCAPE -> {
+                    itemView.minimumHeight = dp(104f)
+                    itemView.setPadding(dp(10f), dp(12f), dp(10f), dp(12f))
+                    lpCard?.setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
+                    val logoH = dp(58f)
+                    lpHome.height = logoH
+                    lpAway.height = logoH
+                    lpCenter?.width = dp(68f)
+                    lpCenter?.marginStart = dp(6f)
+                    lpCenter?.marginEnd = dp(6f)
+                }
+                LayoutTier.STANDARD -> {
+                    itemView.minimumHeight = dp(128f)
+                    itemView.setPadding(dp(12f), dp(14f), dp(12f), dp(14f))
+                    lpCard?.setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
+                    val logoH = dp(76f)
+                    lpHome.height = logoH
+                    lpAway.height = logoH
+                    lpCenter?.width = dp(82f)
+                    lpCenter?.marginStart = dp(6f)
+                    lpCenter?.marginEnd = dp(6f)
+                }
+            }
+            if (lpCard != null) itemView.layoutParams = lpCard
+            ivHomeLogo.layoutParams = lpHome
+            ivAwayLogo.layoutParams = lpAway
+            if (lpCenter != null) centerCol.layoutParams = lpCenter
+        }
+
+        fun bind(match: SportMatch, nowMs: Long) {
+            boundMatch = match
+            val ctx = itemView.context
+            val isTv = MobileScreenHelper.isTelevisionDevice(ctx)
+            val isMobilePortrait = !isTv && MobileScreenHelper.isPortrait(ctx)
+            val isShortLand = !isTv && !isMobilePortrait && MobileScreenHelper.isShortLandscape(ctx)
+            val isCompact = !isTv && (isMobilePortrait || isShortLand)
+            val tier = when {
+                isMobilePortrait -> LayoutTier.MOBILE_PORTRAIT
+                isShortLand -> LayoutTier.MOBILE_SHORT_LANDSCAPE
+                else -> LayoutTier.STANDARD
+            }
+            applyResponsiveProportions(tier)
+
+            ivHomeLogo.contentDescription = match.homeName.ifBlank { "Home team" }
+            ivAwayLogo.contentDescription = match.awayName.ifBlank { "Away team" }
+
+            val imageLoader = TvImageLoader.get(ctx)
+            imageLoader.loadMatchTeamLogo(ivHomeLogo, match.homeLogo)
+            imageLoader.loadMatchTeamLogo(ivAwayLogo, match.awayLogo)
+
+            val liveNow = match.isLiveNow(nowMs)
+            val isFinished = match.status == MatchStatus.FINISHED ||
+                (match.stopEpochMs > match.startEpochMs && nowMs >= match.stopEpochMs)
+
+            val finalScore = if (!liveNow && isFinished) match.getFinalScoreText() else ""
+            val visualMode = when {
+                liveNow -> 0
+                isFinished && finalScore.isNotEmpty() -> 1
+                isFinished -> 2
+                else -> 3
+            }
+
+            if (lastVisualMode != visualMode || lastCompactMode != isCompact) {
+                lastVisualMode = visualMode
+                lastCompactMode = isCompact
+                when (visualMode) {
+                    0 -> {
+                        itemView.setBackgroundResource(R.drawable.bg_match_card_live)
+                        itemView.setOnClickListener(liveClickListener)
+                        itemView.isClickable = true
+                        ivHomeLogo.clearColorFilter()
+                        ivAwayLogo.clearColorFilter()
+                        ivHomeLogo.alpha = 1.0f
+                        ivAwayLogo.alpha = 1.0f
+
+                        tvCenterMain.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isCompact) 15.5f else 20f)
+                        tvCenterMain.setTextColor(colorPrimary)
+                        tvCenterMain.alpha = 1.0f
+                        tvCenterSub.alpha = 1.0f
+                        tvCenterSub.visibility = View.GONE
+                    }
+                    1 -> {
+                        itemView.setBackgroundResource(R.drawable.bg_match_card_ended)
+                        itemView.setOnClickListener(null)
+                        itemView.isClickable = false
+                        ivHomeLogo.colorFilter = ENDED_LOGO_FILTER
+                        ivAwayLogo.colorFilter = ENDED_LOGO_FILTER
+                        ivHomeLogo.alpha = 0.45f
+                        ivAwayLogo.alpha = 0.45f
+
+                        tvCenterMain.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isCompact) 15.5f else 19.5f)
+                        tvCenterMain.setTextColor(colorEndedScore)
+                        tvCenterMain.alpha = 0.88f
+                        tvCenterSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isCompact) 9.5f else 11f)
+                        tvCenterSub.setTextColor(colorMuted)
+                        tvCenterSub.alpha = 0.58f
+                        tvCenterSub.visibility = View.VISIBLE
+                    }
+                    2 -> {
+                        itemView.setBackgroundResource(R.drawable.bg_match_card_ended)
+                        itemView.setOnClickListener(null)
+                        itemView.isClickable = false
+                        ivHomeLogo.colorFilter = ENDED_LOGO_FILTER
+                        ivAwayLogo.colorFilter = ENDED_LOGO_FILTER
+                        ivHomeLogo.alpha = 0.45f
+                        ivAwayLogo.alpha = 0.45f
+
+                        tvCenterMain.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isCompact) 14f else 17f)
+                        tvCenterMain.setTextColor(colorMuted)
+                        tvCenterMain.alpha = 0.68f
+                        tvCenterSub.alpha = 0.58f
+                        tvCenterSub.visibility = View.GONE
+                    }
+                    else -> {
+                        itemView.setBackgroundResource(R.drawable.bg_match_card_upcoming)
+                        itemView.setOnClickListener(null)
+                        itemView.isClickable = false
+                        ivHomeLogo.clearColorFilter()
+                        ivAwayLogo.clearColorFilter()
+                        ivHomeLogo.alpha = 1.0f
+                        ivAwayLogo.alpha = 1.0f
+
+                        tvCenterMain.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isCompact) 11f else 13.5f)
+                        tvCenterMain.setTextColor(colorGold)
+                        tvCenterMain.alpha = 1.0f
+                        tvCenterSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, if (isCompact) 13.5f else 16f)
+                        tvCenterSub.setTextColor(colorPrimary)
+                        tvCenterSub.alpha = 1.0f
+                        tvCenterSub.visibility = View.VISIBLE
+                    }
+                }
+            }
+
+            when (visualMode) {
+                0 -> if (tvCenterMain.text != strVs) tvCenterMain.text = strVs
+                1 -> {
+                    if (tvCenterMain.text != finalScore) tvCenterMain.text = finalScore
+                    if (tvCenterSub.text != strFt) tvCenterSub.text = strFt
+                }
+                2 -> if (tvCenterMain.text != strFt) tvCenterMain.text = strFt
+                else -> {
+                    if (tvCenterMain.text != strVs) tvCenterMain.text = strVs
+                    val rawKickoff = match.localTimeText.ifBlank { match.rawTimeText }
+                    val formattedKickoff = MatchHtmlParser.formatRawTime24Hour(rawKickoff).ifBlank { "TBD" }
+                    if (tvCenterSub.text != formattedKickoff) tvCenterSub.text = formattedKickoff
+                }
+            }
+        }
+    }
+
+    private companion object {
+        private val ENDED_LOGO_FILTER: ColorMatrixColorFilter by lazy {
+            val saturation = ColorMatrix().apply { setSaturation(0.45f) }
+            val darken = ColorMatrix(
+                floatArrayOf(
+                    0.75f, 0f, 0f, 0f, 0f,
+                    0f, 0.75f, 0f, 0f, 0f,
+                    0f, 0f, 0.75f, 0f, 0f,
+                    0f, 0f, 0f, 1f, 0f
+                )
+            )
+            saturation.postConcat(darken)
+            ColorMatrixColorFilter(saturation)
+        }
+    }
+
+    private object MatchDiffCallback : DiffUtil.ItemCallback<SportMatch>() {
+        override fun areItemsTheSame(oldItem: SportMatch, newItem: SportMatch): Boolean =
+            oldItem.id == newItem.id
+
+        override fun areContentsTheSame(oldItem: SportMatch, newItem: SportMatch): Boolean =
+            oldItem == newItem
+    }
+}

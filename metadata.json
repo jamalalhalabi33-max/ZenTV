@@ -1,0 +1,6 @@
+{
+  "name": "ZenTV",
+  "description": "Premium Android TV IPTV and M3U playlist player with instant search, favorites, and external player selection.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

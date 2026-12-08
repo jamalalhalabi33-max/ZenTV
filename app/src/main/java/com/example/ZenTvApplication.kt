@@ -1,0 +1,31 @@
+package com.example
+
+import android.app.Application
+import android.content.ComponentCallbacks2
+import android.database.sqlite.SQLiteDatabase
+import com.example.data.image.TvImageLoader
+
+class ZenTvApplication : Application() {
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        TvImageLoader.get(this).trimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+        ) {
+            SQLiteDatabase.releaseMemory()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        TvImageLoader.get(this).trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        SQLiteDatabase.releaseMemory()
+    }
+
+    companion object {
+        @Volatile
+        var hasActiveNavigationSession: Boolean = false
+    }
+}
