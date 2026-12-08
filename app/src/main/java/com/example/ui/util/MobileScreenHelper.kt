@@ -1,0 +1,143 @@
+package com.example.ui.util
+
+import android.app.Activity
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+
+/**
+ * Mobile-only immersive fullscreen & aspect-ratio helper.
+ * Every helper strictly no-ops on Android TV devices so TV behavior stays 100% unchanged.
+ */
+object MobileScreenHelper {
+
+    fun isTelevisionDevice(context: Context): Boolean {
+        val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true
+        }
+        val configUiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+        if (configUiMode == Configuration.UI_MODE_TYPE_TELEVISION) {
+            return true
+        }
+        val pm = context.packageManager ?: return false
+        @Suppress("DEPRECATION")
+        return pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+            pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+    }
+
+    fun applyImmersiveFullscreen(window: Window?, context: Context) {
+        if (window == null || isTelevisionDevice(context)) return
+
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val lp = window.attributes
+            if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                window.attributes = lp
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = lp
+            }
+        }
+
+        val decorView = window.decorView
+        val controller = WindowCompat.getInsetsController(window, decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            @Suppress("DEPRECATION")
+            decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
+        }
+    }
+
+    fun installCutoutAndImeInsets(activity: Activity, rootView: View) {
+        if (isTelevisionDevice(activity)) return
+
+        var rehideScheduled = false
+        ViewCompat.setOnApplyWindowInsetsListener(rootView) { view, insets ->
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            view.setPadding(
+                cutout.left,
+                cutout.top,
+                cutout.right,
+                maxOf(cutout.bottom, ime.bottom)
+            )
+
+            val barsVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars()) ||
+                insets.isVisible(WindowInsetsCompat.Type.navigationBars())
+            if (ime.bottom == 0 && barsVisible && !rehideScheduled) {
+                rehideScheduled = true
+                view.post {
+                    rehideScheduled = false
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        applyImmersiveFullscreen(activity.window, activity)
+                    }
+                }
+            }
+            WindowInsetsCompat.CONSUMED
+        }
+        ViewCompat.requestApplyInsets(rootView)
+    }
+
+    fun isPortrait(context: Context, config: Configuration = context.resources.configuration): Boolean {
+        val w = config.screenWidthDp
+        val h = config.screenHeightDp
+        if (w > 0 && h > 0 && w != h) {
+            return h > w
+        }
+        return config.orientation == Configuration.ORIENTATION_PORTRAIT
+    }
+
+    fun getScreenWidthDp(context: Context, config: Configuration = context.resources.configuration): Int {
+        if (config.screenWidthDp > 0) return config.screenWidthDp
+        val dm = context.resources.displayMetrics
+        return if (dm.density > 0f) (dm.widthPixels / dm.density).toInt() else 360
+    }
+
+    fun getScreenHeightDp(context: Context, config: Configuration = context.resources.configuration): Int {
+        if (config.screenHeightDp > 0) return config.screenHeightDp
+        val dm = context.resources.displayMetrics
+        return if (dm.density > 0f) (dm.heightPixels / dm.density).toInt() else 640
+    }
+
+    fun isShortLandscape(context: Context, config: Configuration = context.resources.configuration): Boolean {
+        return !isPortrait(context, config) && getScreenHeightDp(context, config) < 440
+    }
+
+    fun getEffectiveContentWidthDp(
+        context: Context,
+        config: Configuration = context.resources.configuration
+    ): Int {
+        val totalWidthDp = getScreenWidthDp(context, config)
+        return if (isPortrait(context, config)) {
+            (totalWidthDp - 24).coerceAtLeast(240)
+        } else {
+            val railWidthDp = if (isShortLandscape(context, config)) 176 else 210
+            (totalWidthDp - railWidthDp - 28).coerceAtLeast(240)
+        }
+    }
+}

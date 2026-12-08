@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/stalker_media_card_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:minHeight="248dp"
+    android:layout_margin="6dp"
+    android:background="@drawable/bg_card_channel"
+    android:clickable="true"
+    android:focusable="true"
+    android:focusableInTouchMode="true"
+    android:longClickable="true"
+    android:paddingStart="8dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="8dp"
+    android:paddingBottom="10dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_horizontal"
+        android:orientation="vertical">
+
+        <!-- POSTER / BANNER DISPLAY FOR MOVIES, SHOWS & EPISODES (UN-CROPPED FULL VIEW) -->
+        <FrameLayout
+            android:id="@+id/fl_media_poster_frame"
+            android:layout_width="match_parent"
+            android:layout_height="174dp"
+            android:background="@drawable/bg_channel_logo_vignette"
+            android:padding="2dp">
+
+            <ImageView
+                android:id="@+id/iv_media_poster"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="Poster"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_tv_placeholder" />
+
+            <TextView
+                android:id="@+id/tv_media_badge"
+                android:layout_width="wrap_content"
+                android:layout_height="19dp"
+                android:layout_gravity="bottom|start"
+                android:layout_margin="4dp"
+                android:background="@drawable/bg_badge_gold"
+                android:gravity="center"
+                android:paddingStart="6dp"
+                android:paddingEnd="6dp"
+                android:textColor="#121212"
+                android:textSize="9.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <TextView
+            android:id="@+id/tv_media_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:ellipsize="end"
+            android:gravity="center"
+            android:lineSpacingMultiplier="1.12"
+            android:maxLines="2"
+            android:minLines="2"
+            android:textAlignment="center"
+            android:textColor="@color/zen_text_primary"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- FAVORITE STAR BADGE -->
+    <ImageView
+        android:id="@+id/iv_media_fav_star"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_gravity="top|end"
+        android:layout_margin="4dp"
+        android:background="@drawable/bg_badge"
+        android:clickable="true"
+        android:contentDescription="Favorite"
+        android:focusable="false"
+        android:padding="3dp"
+        android:src="@drawable/ic_star_outline"
+        android:visibility="gone" />
+
+</FrameLayout>
