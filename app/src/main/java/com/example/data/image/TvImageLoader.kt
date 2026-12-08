@@ -59,6 +59,7 @@ class TvImageLoader private constructor(context: Context) {
     private val isLowRamDevice: Boolean
     private val posterDecodeW: Int
     private val posterDecodeH: Int
+    private val matchLogoDecodePx: Int
 
     // Bounded caches so dead/404 or repeated IPTV image hosts never re-stall fast scrolling
     private val failedUrlTimestamps = LruCache<String, Long>(1024)
@@ -78,6 +79,7 @@ class TvImageLoader private constructor(context: Context) {
             (memInfo.totalMem in 1L..(1536L * 1024L * 1024L))
         posterDecodeW = if (isLowRamDevice) LOW_RAM_POSTER_DECODE_W else POSTER_DECODE_W
         posterDecodeH = if (isLowRamDevice) LOW_RAM_POSTER_DECODE_H else POSTER_DECODE_H
+        matchLogoDecodePx = if (isLowRamDevice) LOW_RAM_MATCH_LOGO_PX else MATCH_LOGO_DECODE_PX
         val memoryPercent = if (isLowRamDevice) 0.08 else 0.16
 
         val dispatcher = Dispatcher().apply {
@@ -98,21 +100,34 @@ class TvImageLoader private constructor(context: Context) {
             .addInterceptor { chain ->
                 val orig = chain.request()
                 val reqBuilder = orig.newBuilder()
+                val host = orig.url.host.lowercase()
+                val isWikimedia = host.contains("wikimedia.org") || host.contains("wikipedia.org")
                 if (orig.header("User-Agent") == null) {
                     reqBuilder.header(
                         "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 12; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                        if (isWikimedia) {
+                            com.example.data.matches.FootballTeamLogoResolver.WIKIMEDIA_USER_AGENT
+                        } else {
+                            "Mozilla/5.0 (Linux; Android 12; Android TV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+                        }
                     )
                 }
                 if (orig.header("Accept") == null) {
                     reqBuilder.header(
                         "Accept",
-                        "image/avif,image/webp,image/apng,image/png,image/svg+xml,image/*,*/*;q=0.8"
+                        if (isWikimedia) {
+                            "image/png,image/webp,image/*;q=0.8"
+                        } else {
+                            "image/avif,image/webp,image/apng,image/png,image/svg+xml,image/*,*/*;q=0.8"
+                        }
                     )
                 }
                 val builtReq = reqBuilder.build()
                 val response = chain.proceed(builtReq)
-                if ((response.code == 403 || response.code == 406) && orig.header("Referer") == null) {
+                if ((response.code == 403 || response.code == 406) &&
+                    !isWikimedia &&
+                    orig.header("Referer") == null
+                ) {
                     response.close()
                     val originReferer = "${builtReq.url.scheme}://${builtReq.url.host}/"
                     chain.proceed(
@@ -163,6 +178,8 @@ class TvImageLoader private constructor(context: Context) {
 
     companion object {
         private const val LOGO_DECODE_PX = 216
+        private const val MATCH_LOGO_DECODE_PX = 200
+        private const val LOW_RAM_MATCH_LOGO_PX = 168
         private const val POSTER_DECODE_W = 280
         private const val POSTER_DECODE_H = 380
         private const val LOW_RAM_POSTER_DECODE_W = 220
@@ -437,11 +454,13 @@ class TvImageLoader private constructor(context: Context) {
     }
 
     /**
-     * Ultra-lightweight crest loader for Matches grid (no permanent filesDir storage,
-     * 160x160 decode, RGB_565 when opaque / ARGB when alpha PNG, tvsiir.co referer).
+     * Lightweight PNG crest loader for Matches grid:
+     * - Targets crisp 168px (low-RAM 32-bit TV) or 200px (standard) decode without ultra-HD bloat or pixelation
+     * - Preserves full ARGB alpha anti-aliasing on transparent PNGs (no ragged edges)
+     * - Uses clean Wikimedia User-Agent / conditional host referer + persistent Coil disk & memory caches
      */
     fun loadMatchTeamLogo(imageView: ImageView, url: String?) {
-        val cleanUrl = url?.trim()
+        val cleanUrl = normalizeImageUrl(url)
         if (!isSupportedImageUrl(cleanUrl)) {
             imageView.setTag(R.id.iv_channel_logo, null)
             imageView.dispose()
@@ -469,13 +488,15 @@ class TvImageLoader private constructor(context: Context) {
                 diskCacheKey(validUrl)
                 placeholder(R.drawable.ic_nav_matches)
                 error(R.drawable.ic_nav_matches)
-                size(160, 160)
+                size(matchLogoDecodePx, matchLogoDecodePx)
                 scale(Scale.FIT)
                 precision(Precision.INEXACT)
                 allowHardware(false)
-                allowRgb565(true)
+                allowRgb565(isLikelyOpaqueJpeg(validUrl))
                 crossfade(false)
-                addHeader("Referer", "https://tvsiir.co/")
+                if (validUrl.contains("tvsiir.co", ignoreCase = true)) {
+                    addHeader("Referer", "https://tvsiir.co/")
+                }
                 listener(
                     onError = { _, _ ->
                         failedUrlTimestamps.put(validUrl, System.currentTimeMillis())
@@ -489,6 +510,61 @@ class TvImageLoader private constructor(context: Context) {
             failedUrlTimestamps.put(validUrl, System.currentTimeMillis())
             imageView.setImageResource(R.drawable.ic_nav_matches)
         }
+    }
+
+    fun preloadMatchTeamLogo(context: Context, url: String?) {
+        if (preloadsPaused) return
+        val cleanUrl = normalizeImageUrl(url)
+        if (!isSupportedImageUrl(cleanUrl)) return
+        val validUrl = requireNotNull(cleanUrl)
+        if (isRecentlyFailed(validUrl)) return
+        if (imageLoader.memoryCache?.get(MemoryCache.Key(validUrl)) != null) return
+        if (recentPreloadUrls.get(validUrl) != null) return
+        if (activePreloads.get() >= MAX_CONCURRENT_PRELOADS) return
+        recentPreloadUrls.put(validUrl, true)
+
+        try {
+            activePreloads.incrementAndGet()
+            val request = ImageRequest.Builder(context.applicationContext)
+                .data(validUrl)
+                .tag(PRELOAD_TAG)
+                .memoryCacheKey(validUrl)
+                .diskCacheKey(validUrl)
+                .size(matchLogoDecodePx, matchLogoDecodePx)
+                .scale(Scale.FIT)
+                .precision(Precision.INEXACT)
+                .allowHardware(false)
+                .allowRgb565(isLikelyOpaqueJpeg(validUrl))
+                .apply {
+                    if (validUrl.contains("tvsiir.co", ignoreCase = true)) {
+                        addHeader("Referer", "https://tvsiir.co/")
+                    }
+                }
+                .listener(
+                    onCancel = {
+                        activePreloads.decrementAndGet().coerceAtLeast(0)
+                    },
+                    onError = { _, _ ->
+                        activePreloads.decrementAndGet().coerceAtLeast(0)
+                        failedUrlTimestamps.put(validUrl, System.currentTimeMillis())
+                    },
+                    onSuccess = { _, _ ->
+                        activePreloads.decrementAndGet().coerceAtLeast(0)
+                        failedUrlTimestamps.remove(validUrl)
+                    }
+                )
+                .build()
+            imageLoader.enqueue(request)
+        } catch (_: Throwable) {
+            activePreloads.decrementAndGet().coerceAtLeast(0)
+            failedUrlTimestamps.put(validUrl, System.currentTimeMillis())
+        }
+    }
+
+    fun clearMatchLogo(imageView: ImageView) {
+        imageView.setTag(R.id.iv_channel_logo, null)
+        imageView.dispose()
+        imageView.setImageResource(R.drawable.ic_nav_matches)
     }
 
     fun loadPoster(

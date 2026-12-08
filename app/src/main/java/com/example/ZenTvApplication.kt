@@ -4,8 +4,14 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import android.database.sqlite.SQLiteDatabase
 import com.example.data.image.TvImageLoader
+import com.example.data.matches.FootballTeamLogoResolver
 
 class ZenTvApplication : Application() {
+
+    override fun onCreate() {
+        super.onCreate()
+        FootballTeamLogoResolver.init(this)
+    }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)

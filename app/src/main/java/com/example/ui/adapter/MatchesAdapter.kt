@@ -78,6 +78,19 @@ class MatchesAdapter(
     override fun onBindViewHolder(holder: MatchViewHolder, position: Int) {
         val match = getItem(position)
         holder.bind(match, System.currentTimeMillis())
+        val ctx = holder.itemView.context
+        val loader = TvImageLoader.get(ctx)
+        val end = minOf(itemCount, position + 5)
+        for (idx in (position + 1) until end) {
+            val upcoming = getItem(idx)
+            loader.preloadMatchTeamLogo(ctx, upcoming.homeLogo)
+            loader.preloadMatchTeamLogo(ctx, upcoming.awayLogo)
+        }
+    }
+
+    override fun onViewRecycled(holder: MatchViewHolder) {
+        super.onViewRecycled(holder)
+        holder.recycle()
     }
 
     inner class MatchViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -282,6 +295,13 @@ class MatchesAdapter(
                     if (tvCenterSub.text != formattedKickoff) tvCenterSub.text = formattedKickoff
                 }
             }
+        }
+
+        fun recycle() {
+            boundMatch = null
+            val loader = TvImageLoader.get(itemView.context)
+            loader.clearMatchLogo(ivHomeLogo)
+            loader.clearMatchLogo(ivAwayLogo)
         }
     }
 

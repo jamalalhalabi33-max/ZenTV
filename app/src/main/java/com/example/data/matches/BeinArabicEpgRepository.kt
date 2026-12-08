@@ -144,9 +144,6 @@ object BeinArabicEpgRepository {
                 return@runCatching cached
             }
 
-            // Launch default matches logo source sync concurrently so it adds zero latency
-            val defaultLogoIndexDeferred = async { fetchDefaultLogoIndexIfNeeded(nowMs) }
-
             var parsedMatches: List<SportMatch> = emptyList()
 
             // 1. Primary: Fast real-time Arabic beIN SPORTS 1-9 fixtures from Yallakora
@@ -186,8 +183,7 @@ object BeinArabicEpgRepository {
                 }
             }
 
-            val defaultIndex = defaultLogoIndexDeferred.await()
-            val finalMatches = enrichWithLogosAndOrder(parsedMatches, nowMs, defaultIndex)
+            val finalMatches = enrichWithLogosAndOrder(parsedMatches, nowMs)
             if (finalMatches.isNotEmpty()) {
                 cachedMatches = finalMatches
                 cacheTimestampMs = nowMs
@@ -785,21 +781,36 @@ object BeinArabicEpgRepository {
         defaultIndex: DefaultLogoIndex?,
         scoreboard: List<FootballTeamLogoResolver.ScoreboardFixture>
     ): Pair<String, String> {
-        val (defaultHomeLogo, defaultAwayLogo) = resolveLogosFromDefaultIndex(
-            homeName = match.homeName,
-            awayName = match.awayName,
-            index = defaultIndex
-        )
-        val fx = FootballTeamLogoResolver.matchScoreboardFixture(
-            homeRaw = match.homeName,
-            awayRaw = match.awayName,
-            scoreboard = scoreboard
-        )
-        val homeLogo = defaultHomeLogo.takeIf { it.isNotEmpty() }
+        val wikiHome = FootballTeamLogoResolver.resolveWikipediaLogoUrl(epgClient, match.homeName)
+            .takeIf { it.isNotBlank() }
+        val wikiAway = FootballTeamLogoResolver.resolveWikipediaLogoUrl(epgClient, match.awayName)
+            .takeIf { it.isNotBlank() }
+        if (wikiHome != null && wikiAway != null) {
+            return wikiHome to wikiAway
+        }
+
+        val fx = if (scoreboard.isNotEmpty()) {
+            FootballTeamLogoResolver.matchScoreboardFixture(
+                homeRaw = match.homeName,
+                awayRaw = match.awayName,
+                scoreboard = scoreboard
+            )
+        } else null
+        val (defaultHomeLogo, defaultAwayLogo) = if (defaultIndex != null) {
+            resolveLogosFromDefaultIndex(
+                homeName = match.homeName,
+                awayName = match.awayName,
+                index = defaultIndex
+            )
+        } else "" to ""
+
+        val homeLogo = wikiHome
+            ?: defaultHomeLogo.takeIf { it.isNotEmpty() }
             ?: fx?.homeLogo?.takeIf { it.isNotBlank() }
             ?: FootballTeamLogoResolver.resolveLogoUrl(epgClient, match.homeName, scoreboard).takeIf { it.isNotBlank() }
             ?: FootballTeamLogoResolver.sanitizeLogoUrl(match.homeLogo)
-        val awayLogo = defaultAwayLogo.takeIf { it.isNotEmpty() }
+        val awayLogo = wikiAway
+            ?: defaultAwayLogo.takeIf { it.isNotEmpty() }
             ?: fx?.awayLogo?.takeIf { it.isNotBlank() }
             ?: FootballTeamLogoResolver.resolveLogoUrl(epgClient, match.awayName, scoreboard).takeIf { it.isNotBlank() }
             ?: FootballTeamLogoResolver.sanitizeLogoUrl(match.awayLogo)
@@ -808,25 +819,42 @@ object BeinArabicEpgRepository {
 
     private suspend fun enrichWithLogosAndOrder(
         rawMatches: List<SportMatch>,
-        nowMs: Long,
-        defaultIndex: DefaultLogoIndex?
+        nowMs: Long
     ): List<SportMatch> = coroutineScope {
         if (rawMatches.isEmpty()) return@coroutineScope emptyList()
 
-        // Only hit ESPN scoreboard if at least one match is missing from tvsiir.co Default Matches index
-        val needsScoreboard = rawMatches.any { m ->
-            val (dh, da) = resolveLogosFromDefaultIndex(m.homeName, m.awayName, defaultIndex)
-            dh.isEmpty() || da.isEmpty()
+        // 1. Batch-resolve crisp 200px Wikipedia/Wikidata PNG logos across all teams in parallel
+        val uniqueTeams = LinkedHashSet<String>(rawMatches.size * 2)
+        for (m in rawMatches) {
+            if (m.homeName.isNotBlank()) uniqueTeams.add(m.homeName)
+            if (m.awayName.isNotBlank()) uniqueTeams.add(m.awayName)
         }
-        val scoreboard = if (needsScoreboard) {
+        val wikiPrefetchJob = async {
             runCatching {
-                FootballTeamLogoResolver.getTodayScoreboard(epgClient, nowMs)
-            }.getOrDefault(emptyList())
-        } else {
-            emptyList()
+                FootballTeamLogoResolver.prefetchWikipediaLogos(epgClient, uniqueTeams)
+            }
         }
 
-        val semaphore = Semaphore(6)
+        // 2. Fetch scoreboard concurrently ONLY if any match might need live/final score updates
+        val needsScoreboard = rawMatches.any { m ->
+            (m.homeScore.isNullOrBlank() || m.awayScore.isNullOrBlank()) && nowMs >= m.startEpochMs
+        }
+        val scoreboardDeferred = async {
+            if (needsScoreboard) {
+                kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                    runCatching {
+                        FootballTeamLogoResolver.getTodayScoreboard(epgClient, nowMs)
+                    }.getOrDefault(emptyList())
+                } ?: emptyList()
+            } else {
+                emptyList()
+            }
+        }
+
+        wikiPrefetchJob.await()
+        val scoreboard = scoreboardDeferred.await()
+
+        val semaphore = Semaphore(8)
         val enriched = rawMatches.map { match ->
             async(Dispatchers.IO) {
                 semaphore.withPermit {
@@ -837,7 +865,7 @@ object BeinArabicEpgRepository {
                             scoreboard = scoreboard
                         )
                     } else null
-                    val (homeLogo, awayLogo) = resolveLogosForMatch(match, defaultIndex, scoreboard)
+                    val (homeLogo, awayLogo) = resolveLogosForMatch(match, null, scoreboard)
 
                     val finalHomeScore = match.homeScore ?: fx?.homeScore
                     val finalAwayScore = match.awayScore ?: fx?.awayScore

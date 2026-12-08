@@ -6261,4 +6261,171 @@ class ExampleRobolectricTest {
             server.close()
         }
     }
+
+    @Test
+    fun `beIN Wikipedia logo source batches 200px PNGs, converts SVG thumbnails, handles multilingual spellings, and rejects stadiums`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        com.example.data.matches.FootballTeamLogoResolver.init(context)
+        com.example.data.matches.FootballTeamLogoResolver.clearCachesForTest()
+
+        // 1. Ensure Wikimedia SVG -> deterministic 200px PNG conversion & oversized thumb clamping
+        assertEquals(
+            "https://upload.wikimedia.org/wikipedia/en/thumb/7/7a/ManUtd.svg/200px-ManUtd.svg.png",
+            com.example.data.matches.FootballTeamLogoResolver.ensureWikimediaPngThumbUrl(
+                pageImage = "ManUtd.svg",
+                thumbSourceUrl = "https://upload.wikimedia.org/wikipedia/en/7/7a/ManUtd.svg",
+                wikiBase = "https://en.wikipedia.org",
+                client = null
+            )
+        )
+        assertEquals(
+            "https://upload.wikimedia.org/wikipedia/commons/thumb/5/56/Real_Madrid.svg/200px-Real_Madrid.svg.png",
+            com.example.data.matches.FootballTeamLogoResolver.ensureWikimediaPngThumbUrl(
+                pageImage = "Real_Madrid.svg",
+                thumbSourceUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/5/56/Real_Madrid.svg/1000px-Real_Madrid.svg.png",
+                wikiBase = "https://en.wikipedia.org",
+                client = null
+            )
+        )
+
+        // 2. Reject stadium/city/player pages even if matched by search
+        assertTrue(
+            com.example.data.matches.FootballTeamLogoResolver.scoreFootballPageCandidate(
+                title = "Real Madrid Stadium",
+                description = "Football stadium in Madrid",
+                queryNorm = "real madrid",
+                wantNational = false
+            ) < 0
+        )
+        assertFalse(
+            com.example.data.matches.FootballTeamLogoResolver.isLikelyCrestAsset(
+                pageImage = "Santiago_Bernabeu_stadium.jpg",
+                sourceUrl = "https://upload.wikimedia.org/wikipedia/commons/a/aa/Santiago_Bernabeu_stadium.jpg",
+                allowFlagFallback = false
+            )
+        )
+
+        // 3. Local MediaWiki/Wikidata stub verifying single batch request + multilingual ar->en upgrade + Wikidata P154
+        val origEn = com.example.data.matches.FootballTeamLogoResolver.enWikiBaseUrl
+        val origAr = com.example.data.matches.FootballTeamLogoResolver.arWikiBaseUrl
+        val origWd = com.example.data.matches.FootballTeamLogoResolver.wikidataBaseUrl
+        val origCommons = com.example.data.matches.FootballTeamLogoResolver.commonsBaseUrl
+        val recordedPaths = java.util.Collections.synchronizedList(ArrayList<String>())
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val stubBase = "http://127.0.0.1:$port"
+
+        val thread = Thread {
+            try {
+                while (!server.isClosed) {
+                    val sock = server.accept()
+                    Thread {
+                        sock.use { s ->
+                            val reader = s.getInputStream().bufferedReader()
+                            val reqLine = reader.readLine() ?: return@use
+                            recordedPaths.add(reqLine)
+                            while (true) {
+                                val l = reader.readLine() ?: break
+                                if (l.isEmpty()) break
+                            }
+                            val decodedReq = java.net.URLDecoder.decode(reqLine, "UTF-8")
+                            val body = when {
+                                // Batch titles query on /en
+                                decodedReq.startsWith("GET /en/w/api.php") && decodedReq.contains("titles=Real Madrid CF|FC Barcelona|Atlético Madrid") -> """
+                                    {"query":{"pages":{
+                                      "1":{"pageid":1,"title":"Real Madrid CF","pageimage":"RM.svg","thumbnail":{"source":"https://upload.wikimedia.org/wikipedia/en/thumb/1/11/RM.svg/200px-RM.svg.png"}},
+                                      "2":{"pageid":2,"title":"FC Barcelona","pageimage":"FCB.svg","thumbnail":{"source":"https://upload.wikimedia.org/wikipedia/en/thumb/2/22/FCB.svg/200px-FCB.svg.png"}},
+                                      "3":{"pageid":3,"title":"Atlético Madrid","pageimage":"ATM.svg","thumbnail":{"source":"https://upload.wikimedia.org/wikipedia/en/thumb/3/33/ATM.svg/200px-ATM.svg.png"}}
+                                    }}}
+                                """.trimIndent()
+                                // arwiki search -> yields enwiki langlink
+                                decodedReq.startsWith("GET /ar/w/api.php") && decodedReq.contains("generator=search") -> """
+                                    {"query":{"pages":{
+                                      "10":{"pageid":10,"title":"نادي السويحلي","description":"نادي كرة قدم في ليبيا","langlinks":[{"lang":"en","*":"Asswehly SC"}]}
+                                    }}}
+                                """.trimIndent()
+                                // enwiki direct fetch for langlink Asswehly SC
+                                decodedReq.startsWith("GET /en/w/api.php") && decodedReq.contains("titles=Asswehly SC") -> """
+                                    {"query":{"pages":{
+                                      "11":{"pageid":11,"title":"Asswehly SC","description":"Libyan football club","pageimage":"Asswehly_SC.png","thumbnail":{"source":"https://upload.wikimedia.org/wikipedia/en/thumb/4/44/Asswehly_SC.png/200px-Asswehly_SC.png"}}
+                                    }}}
+                                """.trimIndent()
+                                // enwiki empty search triggers Wikidata P154 fallback
+                                decodedReq.startsWith("GET /wd/w/api.php") && decodedReq.contains("action=wbsearchentities") -> """
+                                    {"search":[{"id":"Q999888","label":"FC Nova Test","description":"association football club"}]}
+                                """.trimIndent()
+                                decodedReq.startsWith("GET /wd/w/api.php") && decodedReq.contains("action=wbgetentities") -> """
+                                    {"entities":{"Q999888":{"claims":{"P154":[{"mainsnak":{"datavalue":{"value":"Nova_Test_Crest.svg"}}}]}}}}
+                                """.trimIndent()
+                                decodedReq.startsWith("GET /commons/w/api.php") && decodedReq.contains("Nova_Test_Crest.svg") -> """
+                                    {"query":{"pages":{"55":{"imageinfo":[{"thumburl":"https://upload.wikimedia.org/wikipedia/commons/thumb/5/55/Nova_Test_Crest.svg/200px-Nova_Test_Crest.svg.png"}]}}}}
+                                """.trimIndent()
+                                else -> """{"query":{"pages":{}}}"""
+                            }
+                            val bytes = body.toByteArray(Charsets.UTF_8)
+                            s.getOutputStream().apply {
+                                write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                write(bytes)
+                                flush()
+                            }
+                        }
+                    }.start()
+                }
+            } catch (_: Exception) {}
+        }
+        thread.isDaemon = true
+        thread.start()
+
+        try {
+            com.example.data.matches.FootballTeamLogoResolver.enWikiBaseUrl = "$stubBase/en"
+            com.example.data.matches.FootballTeamLogoResolver.arWikiBaseUrl = "$stubBase/ar"
+            com.example.data.matches.FootballTeamLogoResolver.wikidataBaseUrl = "$stubBase/wd"
+            com.example.data.matches.FootballTeamLogoResolver.commonsBaseUrl = "$stubBase/commons"
+
+            val client = okhttp3.OkHttpClient()
+            kotlinx.coroutines.runBlocking {
+                com.example.data.matches.FootballTeamLogoResolver.prefetchWikipediaLogos(
+                    client,
+                    listOf("ريال مدريد", "برشلونه", "Atlético Madrid")
+                )
+            }
+            // All 3 curated teams (even with Arabic taa-marbuta variant "برشلونه" & accented "Atlético") resolve in ONE batch!
+            assertEquals(1, recordedPaths.size)
+            assertEquals(
+                "https://upload.wikimedia.org/wikipedia/en/thumb/1/11/RM.svg/200px-RM.svg.png",
+                com.example.data.matches.FootballTeamLogoResolver.resolveWikipediaLogoUrl(client, "ريال مدريد")
+            )
+            assertEquals(
+                "https://upload.wikimedia.org/wikipedia/en/thumb/2/22/FCB.svg/200px-FCB.svg.png",
+                com.example.data.matches.FootballTeamLogoResolver.resolveWikipediaLogoUrl(client, "برشلونه")
+            )
+
+            // Unknown Arabic club -> ar.wikipedia -> enwiki langlink -> 200px PNG
+            assertEquals(
+                "https://upload.wikimedia.org/wikipedia/en/thumb/4/44/Asswehly_SC.png/200px-Asswehly_SC.png",
+                com.example.data.matches.FootballTeamLogoResolver.resolveWikipediaLogoUrl(client, "نادي السويحلي")
+            )
+
+            // Unknown Latin club with no Wikipedia thumbnail -> Wikidata P154 -> Commons 200px PNG
+            assertEquals(
+                "https://upload.wikimedia.org/wikipedia/commons/thumb/5/55/Nova_Test_Crest.svg/200px-Nova_Test_Crest.svg.png",
+                com.example.data.matches.FootballTeamLogoResolver.resolveWikipediaLogoUrl(client, "FC Nova Test")
+            )
+
+            // TvImageLoader handles Wikimedia PNG cleanly without throwing
+            val iv = android.widget.ImageView(context)
+            com.example.data.image.TvImageLoader.get(context).loadMatchTeamLogo(
+                iv,
+                "https://upload.wikimedia.org/wikipedia/en/thumb/1/11/RM.svg/200px-RM.svg.png"
+            )
+            com.example.data.image.TvImageLoader.get(context).clearMatchLogo(iv)
+        } finally {
+            com.example.data.matches.FootballTeamLogoResolver.enWikiBaseUrl = origEn
+            com.example.data.matches.FootballTeamLogoResolver.arWikiBaseUrl = origAr
+            com.example.data.matches.FootballTeamLogoResolver.wikidataBaseUrl = origWd
+            com.example.data.matches.FootballTeamLogoResolver.commonsBaseUrl = origCommons
+            com.example.data.matches.FootballTeamLogoResolver.clearCachesForTest()
+            server.close()
+        }
+    }
 }
