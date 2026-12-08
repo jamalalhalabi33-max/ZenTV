@@ -8,12 +8,17 @@ import com.example.data.model.CategorySummary
 import com.example.data.model.Channel
 import com.example.data.parser.M3uParser
 import com.example.data.search.SearchMatcher
+import com.example.data.stalker.StalkerItemKind
+import com.example.data.stalker.StalkerMediaItem
+import com.example.data.stalker.StalkerMediaType
 import java.io.File
 import java.io.InputStream
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Dedicated App-Cache SQLite store (`cacheDir/zentv_playlist_cache.db`) holding parsed playlists,
- * categories, and FTS4 search index so added playlists never re-download or re-parse.
+ * categories, Stalker catalogs, and FTS4 search index so added playlists & portals never stall.
  * Does NOT cache channel logo image files—browse queries omit logo URLs to minimize RAM.
  */
 class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
@@ -23,14 +28,24 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
     CACHE_DB_VERSION
 ) {
 
+    data class StalkerCatalogMeta(
+        val totalItems: Int,
+        val maxPage: Int,
+        val isComplete: Boolean,
+        val cachedCount: Int,
+        val updatedAt: Long
+    )
+
     companion object {
         private const val CACHE_DB_FILENAME = "zentv_playlist_cache.db"
-        private const val CACHE_DB_VERSION = 2
+        private const val CACHE_DB_VERSION = 3
 
         private const val TABLE_CHANNELS = "channels"
         private const val TABLE_CHANNELS_FTS = "channels_fts"
         private const val TABLE_PLAYLIST_CATEGORIES = "playlist_categories"
         private const val TABLE_STALKER_CACHE = "stalker_cache"
+        private const val TABLE_STALKER_CATALOG_META = "stalker_catalog_meta"
+        private const val TABLE_STALKER_CATALOG_ITEMS = "stalker_catalog_items"
 
         private const val COL_C_ID = "id"
         private const val COL_C_PLAYLIST_ID = "playlist_id"
@@ -82,6 +97,10 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
 
     private val searchCacheLock = Any()
     private val searchSortOrderCache = LinkedHashMap<String, LongArray>(16, 0.75f, true)
+    private val inFlightM3uSearches = ConcurrentHashMap<String, CompletableFuture<LongArray>>()
+    private val stalkerSearchCacheLock = Any()
+    private val stalkerSearchOrderCache = LinkedHashMap<String, LongArray>(16, 0.75f, true)
+    private val inFlightStalkerSearches = ConcurrentHashMap<String, CompletableFuture<LongArray>>()
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -126,6 +145,7 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
             "CREATE VIRTUAL TABLE IF NOT EXISTS $TABLE_CHANNELS_FTS USING fts4(tokenize=unicode61, $COL_C_NAME)"
         )
         createStalkerCacheTable(db)
+        createStalkerCatalogTables(db)
     }
 
     private fun createStalkerCacheTable(db: SQLiteDatabase) {
@@ -142,9 +162,60 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sc_portal ON $TABLE_STALKER_CACHE (portal_id)")
     }
 
+    private fun createStalkerCatalogTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_STALKER_CATALOG_META (
+                context_key TEXT PRIMARY KEY,
+                portal_id TEXT NOT NULL,
+                total_items INTEGER NOT NULL DEFAULT 0,
+                max_page INTEGER NOT NULL DEFAULT 1,
+                is_complete INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_scm_portal ON $TABLE_STALKER_CATALOG_META (portal_id)")
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_STALKER_CATALOG_ITEMS (
+                id_pk INTEGER PRIMARY KEY AUTOINCREMENT,
+                context_key TEXT NOT NULL,
+                portal_id TEXT NOT NULL,
+                sort_order INTEGER NOT NULL,
+                item_id TEXT NOT NULL,
+                media_type TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL,
+                cmd TEXT NOT NULL,
+                parent_cmd TEXT NOT NULL DEFAULT '',
+                logo_url TEXT,
+                category_id TEXT NOT NULL DEFAULT '',
+                year TEXT NOT NULL DEFAULT '',
+                rating TEXT NOT NULL DEFAULT '',
+                description TEXT NOT NULL DEFAULT '',
+                movie_id TEXT NOT NULL DEFAULT '',
+                season_id TEXT NOT NULL DEFAULT '',
+                series_numbers TEXT NOT NULL DEFAULT '',
+                series_number INTEGER NOT NULL DEFAULT 0,
+                has_files INTEGER NOT NULL DEFAULT 0,
+                stream_id TEXT NOT NULL DEFAULT '',
+                container_extension TEXT NOT NULL DEFAULT '',
+                subtitle_url TEXT,
+                UNIQUE(context_key, kind, item_id, series_number) ON CONFLICT IGNORE
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sci_ctx_order ON $TABLE_STALKER_CATALOG_ITEMS (context_key, sort_order, name)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sci_portal ON $TABLE_STALKER_CATALOG_ITEMS (portal_id)")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createStalkerCacheTable(db)
+        }
+        if (oldVersion < 3) {
+            createStalkerCatalogTables(db)
         }
     }
 
@@ -191,11 +262,414 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
     }
 
     fun clearStalkerPortalCache(portalId: String) {
+        synchronized(stalkerSearchCacheLock) {
+            val iter = stalkerSearchOrderCache.entries.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().key.contains(":$portalId:")) {
+                    iter.remove()
+                }
+            }
+        }
         try {
             val db = writableDatabase
             db.delete(TABLE_STALKER_CACHE, "portal_id = ?", arrayOf(portalId))
+            db.delete(TABLE_STALKER_CATALOG_ITEMS, "portal_id = ?", arrayOf(portalId))
+            db.delete(TABLE_STALKER_CATALOG_META, "portal_id = ?", arrayOf(portalId))
         } catch (_: Exception) {}
     }
+
+    private fun invalidateStalkerSearchCacheForContext(contextKey: String) {
+        synchronized(stalkerSearchCacheLock) {
+            val prefix = "$contextKey|"
+            val iter = stalkerSearchOrderCache.entries.iterator()
+            while (iter.hasNext()) {
+                if (iter.next().key.startsWith(prefix)) {
+                    iter.remove()
+                }
+            }
+        }
+    }
+
+    fun getStalkerCatalogMeta(
+        contextKey: String,
+        maxAgeMs: Long = 30L * 60L * 1000L
+    ): StalkerCatalogMeta? {
+        return try {
+            val db = readableDatabase
+            val metaCursor = db.query(
+                TABLE_STALKER_CATALOG_META,
+                arrayOf("total_items", "max_page", "is_complete", "updated_at"),
+                "context_key = ?",
+                arrayOf(contextKey),
+                null,
+                null,
+                null,
+                "1"
+            )
+            var totalItems = 0
+            var maxPage = 1
+            var isComplete = false
+            var updatedAt = 0L
+            val found = metaCursor.use { c ->
+                if (!c.moveToFirst()) return@use false
+                totalItems = c.getInt(0)
+                maxPage = c.getInt(1).coerceAtLeast(1)
+                isComplete = c.getInt(2) == 1
+                updatedAt = c.getLong(3)
+                true
+            }
+            if (!found) return null
+            if (maxAgeMs > 0L && System.currentTimeMillis() - updatedAt > maxAgeMs) {
+                return null
+            }
+            val cntCursor = db.rawQuery(
+                "SELECT COUNT(*) FROM $TABLE_STALKER_CATALOG_ITEMS WHERE context_key = ?",
+                arrayOf(contextKey)
+            )
+            val cachedCount = cntCursor.use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            if (cachedCount <= 0) return null
+            StalkerCatalogMeta(
+                totalItems = totalItems.coerceAtLeast(cachedCount),
+                maxPage = maxPage,
+                isComplete = isComplete,
+                cachedCount = cachedCount,
+                updatedAt = updatedAt
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveStalkerCatalogBatch(
+        contextKey: String,
+        portalId: String,
+        totalItems: Int,
+        maxPage: Int,
+        isComplete: Boolean,
+        items: List<StalkerMediaItem>,
+        replaceExisting: Boolean
+    ) {
+        if (items.isEmpty() && !replaceExisting) return
+        val db = writableDatabase
+        val now = System.currentTimeMillis()
+        db.beginTransactionNonExclusive()
+        try {
+            if (items.size > 1000) {
+                try {
+                    db.rawQuery("PRAGMA cache_size = -6000", null).close()
+                } catch (_: Exception) {}
+            }
+            if (replaceExisting) {
+                db.delete(TABLE_STALKER_CATALOG_ITEMS, "context_key = ?", arrayOf(contextKey))
+            }
+            var nextSortOrder = 1L
+            if (!replaceExisting) {
+                val maxCursor = db.rawQuery(
+                    "SELECT COALESCE(MAX(sort_order), 0) FROM $TABLE_STALKER_CATALOG_ITEMS WHERE context_key = ?",
+                    arrayOf(contextKey)
+                )
+                nextSortOrder = maxCursor.use {
+                    if (it.moveToFirst()) it.getLong(0) + 1L else 1L
+                }
+            }
+
+            if (items.isNotEmpty()) {
+                val sql = """
+                    INSERT OR IGNORE INTO $TABLE_STALKER_CATALOG_ITEMS (
+                        context_key, portal_id, sort_order, item_id, media_type, kind, name, cmd,
+                        parent_cmd, logo_url, category_id, year, rating, description, movie_id,
+                        season_id, series_numbers, series_number, has_files, stream_id,
+                        container_extension, subtitle_url
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """.trimIndent()
+                val stmt = db.compileStatement(sql)
+                try {
+                    for (item in items) {
+                        stmt.clearBindings()
+                        stmt.bindString(1, contextKey)
+                        stmt.bindString(2, portalId)
+                        stmt.bindLong(3, nextSortOrder++)
+                        stmt.bindString(4, item.id)
+                        stmt.bindString(5, item.mediaType.name)
+                        stmt.bindString(6, item.kind.name)
+                        stmt.bindString(7, item.name)
+                        stmt.bindString(8, item.cmd)
+                        stmt.bindString(9, item.parentCmd)
+                        if (!item.logoUrl.isNullOrBlank()) stmt.bindString(10, item.logoUrl) else stmt.bindNull(10)
+                        stmt.bindString(11, item.categoryId)
+                        stmt.bindString(12, item.year)
+                        stmt.bindString(13, item.rating)
+                        stmt.bindString(14, item.description)
+                        stmt.bindString(15, item.movieId)
+                        stmt.bindString(16, item.seasonId)
+                        stmt.bindString(
+                            17,
+                            if (item.seriesNumbers.isEmpty()) "" else item.seriesNumbers.joinToString(",")
+                        )
+                        stmt.bindLong(18, item.seriesNumber.toLong())
+                        stmt.bindLong(19, if (item.hasFiles) 1L else 0L)
+                        stmt.bindString(20, item.streamId)
+                        stmt.bindString(21, item.containerExtension)
+                        if (!item.subtitleUrl.isNullOrBlank()) stmt.bindString(22, item.subtitleUrl) else stmt.bindNull(22)
+                        stmt.executeInsert()
+                    }
+                } finally {
+                    stmt.close()
+                }
+            }
+
+            val metaCv = android.content.ContentValues().apply {
+                put("context_key", contextKey)
+                put("portal_id", portalId)
+                put("total_items", totalItems)
+                put("max_page", maxPage.coerceAtLeast(1))
+                put("is_complete", if (isComplete) 1 else 0)
+                put("updated_at", now)
+            }
+            db.insertWithOnConflict(
+                TABLE_STALKER_CATALOG_META,
+                null,
+                metaCv,
+                SQLiteDatabase.CONFLICT_REPLACE
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+            if (items.size > 1000) {
+                try {
+                    db.rawQuery("PRAGMA cache_size = -1500", null).close()
+                } catch (_: Exception) {}
+            }
+        }
+        invalidateStalkerSearchCacheForContext(contextKey)
+    }
+
+    fun getStalkerCatalogWindow(
+        contextKey: String,
+        offset: Int,
+        limit: Int,
+        favoriteIds: Set<String> = emptySet(),
+        forceFavorite: Boolean = false
+    ): List<StalkerMediaItem> {
+        val safeOffset = offset.coerceAtLeast(0)
+        val safeLimit = limit.coerceAtLeast(1)
+        val db = readableDatabase
+        val out = ArrayList<StalkerMediaItem>(safeLimit.coerceAtMost(128))
+        val cursor = db.query(
+            TABLE_STALKER_CATALOG_ITEMS,
+            STALKER_CATALOG_COLUMNS,
+            "context_key = ?",
+            arrayOf(contextKey),
+            null,
+            null,
+            "sort_order ASC",
+            "$safeOffset, $safeLimit"
+        )
+        cursor.use { c ->
+            readStalkerItemsFromCursor(c, out, favoriteIds, forceFavorite)
+        }
+        return out
+    }
+
+    private fun getMatchingStalkerOrders(
+        db: SQLiteDatabase,
+        contextKey: String,
+        prepared: SearchMatcher.PreparedQuery
+    ): LongArray {
+        val cacheKey = "$contextKey|${prepared.normQuery}"
+        synchronized(stalkerSearchCacheLock) {
+            stalkerSearchOrderCache[cacheKey]?.let { return it }
+        }
+
+        val mine = CompletableFuture<LongArray>()
+        val existing = inFlightStalkerSearches.putIfAbsent(cacheKey, mine)
+        if (existing != null) {
+            return existing.get()
+        }
+
+        try {
+            var packedBuf = LongArray(64)
+            var count = 0
+            val cursor = db.query(
+                TABLE_STALKER_CATALOG_ITEMS,
+                arrayOf("sort_order", "name"),
+                "context_key = ?",
+                arrayOf(contextKey),
+                null,
+                null,
+                "sort_order ASC"
+            )
+            cursor.use { c ->
+                while (c.moveToNext()) {
+                    val sortOrder = c.getLong(0)
+                    val name = c.getString(1)
+                    val score = prepared.score(name)
+                    if (score > 0) {
+                        if (count == packedBuf.size) {
+                            packedBuf = packedBuf.copyOf(packedBuf.size * 2)
+                        }
+                        val rankInv = (10_000L - score.coerceIn(0, 9999))
+                        packedBuf[count++] = (rankInv shl 40) or (sortOrder and 0xFFFFFFFFFFL)
+                    }
+                }
+            }
+            val packed = if (count == packedBuf.size) packedBuf else packedBuf.copyOf(count)
+            if (packed.size > 1) {
+                java.util.Arrays.sort(packed)
+            }
+            // Keep upper bits if sort needed? Packed already sorts by score DESC, sort_order ASC!
+            val resultOrders = LongArray(packed.size) { idx ->
+                packed[idx] and 0xFFFFFFFFFFL
+            }
+            synchronized(stalkerSearchCacheLock) {
+                if (stalkerSearchOrderCache.size >= 16) {
+                    val oldest = stalkerSearchOrderCache.entries.iterator().next().key
+                    stalkerSearchOrderCache.remove(oldest)
+                }
+                stalkerSearchOrderCache[cacheKey] = resultOrders
+            }
+            mine.complete(resultOrders)
+            return resultOrders
+        } catch (t: Throwable) {
+            mine.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlightStalkerSearches.remove(cacheKey, mine)
+        }
+    }
+
+    fun searchStalkerCatalogWindow(
+        contextKey: String,
+        searchQuery: String,
+        offset: Int,
+        limit: Int,
+        favoriteIds: Set<String> = emptySet(),
+        forceFavorite: Boolean = false
+    ): Pair<Int, List<StalkerMediaItem>> {
+        val prepared = SearchMatcher.prepare(searchQuery)
+        if (prepared == null) {
+            val window = getStalkerCatalogWindow(contextKey, offset, limit, favoriteIds, forceFavorite)
+            val cnt = readableDatabase.rawQuery(
+                "SELECT COUNT(*) FROM $TABLE_STALKER_CATALOG_ITEMS WHERE context_key = ?",
+                arrayOf(contextKey)
+            ).use { if (it.moveToFirst()) it.getInt(0) else window.size }
+            return cnt to window
+        }
+        val db = readableDatabase
+        val rankedOrders = getMatchingStalkerOrders(db, contextKey, prepared)
+        val total = rankedOrders.size
+        val start = offset.coerceAtLeast(0)
+        val end = minOf(start + limit.coerceAtLeast(1), total)
+        if (start >= end) {
+            return total to emptyList()
+        }
+        val byOrder = HashMap<Long, StalkerMediaItem>(end - start)
+        var idx = start
+        while (idx < end) {
+            val chunkEnd = minOf(idx + 400, end)
+            val chunkLen = chunkEnd - idx
+            val placeholders = StringBuilder(chunkLen * 2)
+            val args = ArrayList<String>(chunkLen + 1)
+            args.add(contextKey)
+            for (k in idx until chunkEnd) {
+                if (k > idx) placeholders.append(',')
+                placeholders.append('?')
+                args.add(rankedOrders[k].toString())
+            }
+            val sql = "context_key = ? AND sort_order IN ($placeholders)"
+            val cursor = db.query(
+                TABLE_STALKER_CATALOG_ITEMS,
+                arrayOf("sort_order") + STALKER_CATALOG_COLUMNS,
+                sql,
+                args.toTypedArray(),
+                null,
+                null,
+                null
+            )
+            cursor.use { c ->
+                val tmp = ArrayList<StalkerMediaItem>(chunkLen)
+                val ordersRead = ArrayList<Long>(chunkLen)
+                while (c.moveToNext()) {
+                    ordersRead.add(c.getLong(0))
+                    tmp.add(readSingleStalkerItemFromCursor(c, colOffset = 1, favoriteIds = favoriteIds, forceFavorite = forceFavorite))
+                }
+                for (i in tmp.indices) {
+                    byOrder[ordersRead[i]] = tmp[i]
+                }
+            }
+            idx = chunkEnd
+        }
+        val ordered = ArrayList<StalkerMediaItem>(end - start)
+        for (k in start until end) {
+            byOrder[rankedOrders[k]]?.let { ordered.add(it) }
+        }
+        return total to ordered
+    }
+
+    private fun readStalkerItemsFromCursor(
+        c: Cursor,
+        out: MutableList<StalkerMediaItem>,
+        favoriteIds: Set<String>,
+        forceFavorite: Boolean
+    ) {
+        while (c.moveToNext()) {
+            out.add(readSingleStalkerItemFromCursor(c, colOffset = 0, favoriteIds = favoriteIds, forceFavorite = forceFavorite))
+        }
+    }
+
+    private fun readSingleStalkerItemFromCursor(
+        c: Cursor,
+        colOffset: Int,
+        favoriteIds: Set<String>,
+        forceFavorite: Boolean
+    ): StalkerMediaItem {
+        val portalId = c.getString(colOffset + 0)
+        val itemId = c.getString(colOffset + 1)
+        val mt = runCatching { StalkerMediaType.valueOf(c.getString(colOffset + 2)) }.getOrDefault(StalkerMediaType.ITV)
+        val kind = runCatching { StalkerItemKind.valueOf(c.getString(colOffset + 3)) }.getOrDefault(StalkerItemKind.CHANNEL)
+        val rawSeries = c.getString(colOffset + 13)
+        val seriesNums = if (rawSeries.isNullOrEmpty()) {
+            emptyList()
+        } else {
+            rawSeries.split(',').mapNotNull { it.toIntOrNull() }
+        }
+        val isFav = if (forceFavorite) {
+            true
+        } else if (favoriteIds.isEmpty()) {
+            false
+        } else {
+            favoriteIds.contains("${portalId}::${mt.name}::${kind.name}::$itemId")
+        }
+        return StalkerMediaItem(
+            id = itemId,
+            portalId = portalId,
+            mediaType = mt,
+            kind = kind,
+            name = c.getString(colOffset + 4),
+            cmd = c.getString(colOffset + 5),
+            parentCmd = c.getString(colOffset + 6),
+            logoUrl = c.getString(colOffset + 7),
+            categoryId = c.getString(colOffset + 8),
+            year = c.getString(colOffset + 9),
+            rating = c.getString(colOffset + 10),
+            description = c.getString(colOffset + 11),
+            movieId = c.getString(colOffset + 12),
+            seasonId = c.getString(colOffset + 14),
+            seriesNumbers = seriesNums,
+            seriesNumber = c.getInt(colOffset + 15),
+            hasFiles = c.getInt(colOffset + 16) == 1,
+            streamId = c.getString(colOffset + 17),
+            containerExtension = c.getString(colOffset + 18),
+            subtitleUrl = c.getString(colOffset + 19),
+            isFavorite = isFav
+        )
+    }
+
+    private val STALKER_CATALOG_COLUMNS = arrayOf(
+        "portal_id", "item_id", "media_type", "kind", "name", "cmd", "parent_cmd", "logo_url",
+        "category_id", "year", "rating", "description", "movie_id", "series_numbers",
+        "season_id", "series_number", "has_files", "stream_id", "container_extension", "subtitle_url"
+    )
 
     fun cachePlaylistStreaming(
         playlistId: String,
@@ -527,50 +1001,66 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
             searchSortOrderCache[cacheKey]?.let { return it }
         }
 
-        val selection = if (!category.isNullOrEmpty()) {
-            "$COL_C_PLAYLIST_ID = ? AND $COL_C_GROUP_TITLE = ?"
-        } else {
-            "$COL_C_PLAYLIST_ID = ?"
-        }
-        val args = if (!category.isNullOrEmpty()) {
-            arrayOf(playlistId, category)
-        } else {
-            arrayOf(playlistId)
+        // Single-flight coalescing: countJob + PagingSource fire concurrently on the same query.
+        // Instead of scanning 200,000 SQLite rows twice in parallel, wait on the in-flight scan!
+        val mine = CompletableFuture<LongArray>()
+        val existing = inFlightM3uSearches.putIfAbsent(cacheKey, mine)
+        if (existing != null) {
+            return existing.get()
         }
 
-        var buffer = LongArray(64)
-        var count = 0
-        val cursor = db.query(
-            TABLE_CHANNELS,
-            arrayOf(COL_C_CHANNEL_NUMBER, COL_C_NAME),
-            selection,
-            args,
-            null,
-            null,
-            "$COL_C_CHANNEL_NUMBER ASC"
-        )
-        cursor.use { c ->
-            while (c.moveToNext()) {
-                val order = c.getLong(0)
-                val name = c.getString(1)
-                if (prepared.score(name) > 0) {
-                    if (count == buffer.size) {
-                        buffer = buffer.copyOf(buffer.size * 2)
+        try {
+            val selection = if (!category.isNullOrEmpty()) {
+                "$COL_C_PLAYLIST_ID = ? AND $COL_C_GROUP_TITLE = ?"
+            } else {
+                "$COL_C_PLAYLIST_ID = ?"
+            }
+            val args = if (!category.isNullOrEmpty()) {
+                arrayOf(playlistId, category)
+            } else {
+                arrayOf(playlistId)
+            }
+
+            var buffer = LongArray(64)
+            var count = 0
+            val cursor = db.query(
+                TABLE_CHANNELS,
+                arrayOf(COL_C_CHANNEL_NUMBER, COL_C_NAME),
+                selection,
+                args,
+                null,
+                null,
+                "$COL_C_CHANNEL_NUMBER ASC"
+            )
+            cursor.use { c ->
+                while (c.moveToNext()) {
+                    val order = c.getLong(0)
+                    val name = c.getString(1)
+                    if (prepared.score(name) > 0) {
+                        if (count == buffer.size) {
+                            buffer = buffer.copyOf(buffer.size * 2)
+                        }
+                        buffer[count++] = order
                     }
-                    buffer[count++] = order
                 }
             }
-        }
 
-        val result = if (count == buffer.size) buffer else buffer.copyOf(count)
-        synchronized(searchCacheLock) {
-            if (searchSortOrderCache.size >= 16) {
-                val oldestKey = searchSortOrderCache.entries.iterator().next().key
-                searchSortOrderCache.remove(oldestKey)
+            val result = if (count == buffer.size) buffer else buffer.copyOf(count)
+            synchronized(searchCacheLock) {
+                if (searchSortOrderCache.size >= 16) {
+                    val oldestKey = searchSortOrderCache.entries.iterator().next().key
+                    searchSortOrderCache.remove(oldestKey)
+                }
+                searchSortOrderCache[cacheKey] = result
             }
-            searchSortOrderCache[cacheKey] = result
+            mine.complete(result)
+            return result
+        } catch (t: Throwable) {
+            mine.completeExceptionally(t)
+            throw t
+        } finally {
+            inFlightM3uSearches.remove(cacheKey, mine)
         }
-        return result
     }
 
     private fun lowerBound(arr: LongArray, target: Long): Int {

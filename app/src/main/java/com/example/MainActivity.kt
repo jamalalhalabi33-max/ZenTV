@@ -212,6 +212,7 @@ class MainActivity : FragmentActivity() {
     private var searchJob: Job? = null
     private var pagingJob: Job? = null
     private var countJob: Job? = null
+    private var openCategoryJob: Job? = null
     private var matchesLoadJob: Job? = null
     private var matchesTickerJob: Job? = null
     private val inFlightCategoryFavKeys = HashSet<String>()
@@ -1780,7 +1781,7 @@ class MainActivity : FragmentActivity() {
 
                 searchJob?.cancel()
                 searchJob = lifecycleScope.launch {
-                    delay(220)
+                    delay(150)
                     currentSearchQuery = query
                     handleSearchQueryChanged()
                 }
@@ -2550,31 +2551,39 @@ class MainActivity : FragmentActivity() {
         resetSearchQuerySilently()
 
         val isAll = categoryName == getString(R.string.category_all)
-        val favCat = if (playlist != null) {
-            db.getFavoriteCategories().find {
-                it.playlistId == playlist.id &&
-                    ((it.isAllChannels && isAll) || (!it.isAllChannels && it.categoryName == categoryName))
+        openCategoryJob?.cancel()
+        openCategoryJob = lifecycleScope.launch {
+            val favCat = if (playlist != null) {
+                withContext(Dispatchers.IO) {
+                    db.getFavoriteCategories().find {
+                        it.playlistId == playlist.id &&
+                            ((it.isAllChannels && isAll) || (!it.isAllChannels && it.categoryName == categoryName))
+                    }
+                }
+            } else null
+
+            if (isFinishing || isDestroyed) return@launch
+            if (activePlaylist?.id != playlist?.id) return@launch
+
+            if (favCat != null) {
+                openFavoriteCategory(favCat, fromFavoritesTab = false)
+                return@launch
             }
-        } else null
 
-        if (favCat != null) {
-            openFavoriteCategory(favCat, fromFavoritesTab = false)
-            return
+            showingCachedFavoriteCategory = null
+            returnToFavoritesOnBack = false
+            browseLevel = 2
+            activeCategory = if (isAll) null else categoryName
+            if (rvChannels.adapter !== channelAdapter) {
+                rvChannels.adapter = channelAdapter
+            }
+            rvCategories.visibility = View.GONE
+            rvChannels.visibility = View.VISIBLE
+            layoutPlaylistEmpty.visibility = View.GONE
+
+            updateContentTopBar()
+            loadChannelsForActiveSelection(focusGrid = true, knownTotalCount = knownCount)
         }
-
-        showingCachedFavoriteCategory = null
-        returnToFavoritesOnBack = false
-        browseLevel = 2
-        activeCategory = if (isAll) null else categoryName
-        if (rvChannels.adapter !== channelAdapter) {
-            rvChannels.adapter = channelAdapter
-        }
-        rvCategories.visibility = View.GONE
-        rvChannels.visibility = View.VISIBLE
-        layoutPlaylistEmpty.visibility = View.GONE
-
-        updateContentTopBar()
-        loadChannelsForActiveSelection(focusGrid = true, knownTotalCount = knownCount)
     }
 
     private fun loadChannelsForActiveSelection(
@@ -2667,6 +2676,7 @@ class MainActivity : FragmentActivity() {
 
     private fun handleBackInsidePlaylists() {
         resetSearchQuerySilently()
+        openCategoryJob?.cancel()
         if (returnToFavoritesOnBack) {
             returnToFavoritesOnBack = false
             showingCachedFavoriteCategory = null

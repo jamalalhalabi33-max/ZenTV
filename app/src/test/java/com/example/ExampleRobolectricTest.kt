@@ -6057,4 +6057,208 @@ class ExampleRobolectricTest {
         val outBuf = norm.output
         assertEquals(frames * 4, outBuf.remaining())
     }
+
+    @Test
+    fun `stalker catalog sqlite v3 stores 2500 items past 512KB, serves windows, ranks real-time searches, and tries get_all_channels first`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+        // 1. SearchMatcher zero-alloc scoring & ranking parity
+        val prepared = com.example.data.search.SearchMatcher.prepare("beIn")!!
+        assertEquals(1000, prepared.score("beIN"))
+        assertEquals(950, prepared.score("beIN Sports 1"))
+        assertTrue(com.example.data.search.SearchMatcher.matches("yzw", "xyzw abcd"))
+        assertTrue(com.example.data.search.SearchMatcher.matches("xyzw abco", "xyzw abcd"))
+        assertTrue(com.example.data.search.SearchMatcher.matches("الجزيره", "الجزيرة الوثائقية"))
+        assertTrue(com.example.data.search.SearchMatcher.matches("istanbul", "İstanbul TV HD"))
+
+        val rankedNames = com.example.data.search.SearchMatcher.filterAndRank(
+            listOf("Movie XYZW HD", "beIN Movies", "beIN", "beIN Sports 1"),
+            "beIN"
+        ) { it }
+        assertEquals(listOf("beIN", "beIN Movies", "beIN Sports 1"), rankedNames)
+
+        // 2. PlaylistCacheHelper v3 stalker catalog windowing & ranked real-time search (>2500 items, bypassing 512KB limit)
+        val cacheHelper = ZenDatabaseHelper.getInstance(context).playlistCache
+        val ctxKey = "itv|p_fast_1|*"
+        val bulkItems = (1..2500).map { idx ->
+            val title = when (idx) {
+                2450 -> "Al Jazeera"
+                2400 -> "Al Jazeera Documentary"
+                1250 -> "Channel 1250 Special xyzw abcd"
+                else -> "Channel $idx HD (Portal Stream Number $idx With Long Description Padding For 512KB Bypass Verification)"
+            }
+            com.example.data.stalker.StalkerMediaItem(
+                id = "ch_$idx",
+                portalId = "p_fast_1",
+                mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
+                name = title,
+                cmd = "ffmpeg http://edge.tv/live/$idx.ts",
+                categoryId = "*"
+            )
+        }
+        cacheHelper.saveStalkerCatalogBatch(
+            contextKey = ctxKey,
+            portalId = "p_fast_1",
+            totalItems = 2500,
+            maxPage = 1,
+            isComplete = true,
+            items = bulkItems,
+            replaceExisting = true
+        )
+
+        val meta = cacheHelper.getStalkerCatalogMeta(ctxKey)
+        assertNotNull(meta)
+        assertEquals(2500, meta!!.cachedCount)
+        assertTrue(meta.isComplete)
+
+        val pageWindow = cacheHelper.getStalkerCatalogWindow(ctxKey, offset = 120, limit = 80)
+        assertEquals(80, pageWindow.size)
+        assertEquals("ch_121", pageWindow.first().id)
+        assertEquals("ch_200", pageWindow.last().id)
+
+        val (subCount, subWindow) = cacheHelper.searchStalkerCatalogWindow(
+            contextKey = ctxKey,
+            searchQuery = "yzw",
+            offset = 0,
+            limit = 50
+        )
+        assertEquals(1, subCount)
+        assertEquals("ch_1250", subWindow.first().id)
+
+        val (rankCount, rankWindow) = cacheHelper.searchStalkerCatalogWindow(
+            contextKey = ctxKey,
+            searchQuery = "Al Jazeera",
+            offset = 0,
+            limit = 10
+        )
+        assertEquals(2, rankCount)
+        assertEquals(listOf("ch_2450", "ch_2400"), rankWindow.map { it.id })
+
+        // 3. StalkerPortalClient JsonReader streaming parity + get_all_channels first for ITV All + VOD winningAllStrategyCache
+        val itvArrayJson = """
+            {"js":[{"id":"10","name":"News One","cmd":"ffmpeg http://live/10.ts","tv_genre_id":"3"},
+                   {"id":"11","name":"Sports Two","cmd":"http://live/11.m3u8","tv_genre_id":"4"}]}
+        """.trimIndent()
+        val parsedItv = com.example.data.stalker.StalkerPortalClient.parseOrderedListJson(
+            jsonText = itvArrayJson,
+            portalId = "p1",
+            portalOrigin = "http://portal.tv",
+            mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+            categoryId = "*"
+        )
+        assertEquals(2, parsedItv.items.size)
+        assertFalse(parsedItv.hasMore)
+        assertEquals("News One", parsedItv.items[0].name)
+
+        val recordedRequests = java.util.Collections.synchronizedList(ArrayList<String>())
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val serverThread = Thread {
+            try {
+                while (!server.isClosed) {
+                    val socket = server.accept()
+                    Thread {
+                        socket.use { s ->
+                            val reader = s.getInputStream().bufferedReader()
+                            val req = reader.readLine() ?: return@use
+                            recordedRequests.add(req)
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            val body = when {
+                                req.contains("action=handshake") ->
+                                    """{"js":{"token":"ALL_TOK","random":"r1"}}"""
+                                req.contains("action=get_profile") ->
+                                    """{"js":{"id":"1","token":"ALL_TOK"}}"""
+                                req.contains("type=itv") && req.contains("action=get_all_channels") ->
+                                    """{"js":{"data":[{"id":"1","name":"Live All 1","cmd":"http://cdn/1.ts"},{"id":"2","name":"Live All 2","cmd":"http://cdn/2.ts"}]}}"""
+                                req.contains("type=vod") && req.contains("action=get_ordered_list") && req.contains("category=%2A") ->
+                                    """{"js":{"total_items":0,"max_page_items":2,"cur_page":1,"data":[]}}"""
+                                req.contains("type=vod") && req.contains("action=get_ordered_list") && req.contains("category=0") -> {
+                                    if (req.contains("p=2")) {
+                                        """{"js":{"total_items":4,"max_page_items":2,"cur_page":2,"data":[{"id":"m3","name":"Movie 3","cmd":"/media/file_3.mpg"},{"id":"m4","name":"Movie 4","cmd":"/media/file_4.mpg"}]}}"""
+                                    } else {
+                                        """{"js":{"total_items":4,"max_page_items":2,"cur_page":1,"data":[{"id":"m1","name":"Movie 1","cmd":"/media/file_1.mpg"},{"id":"m2","name":"Movie 2","cmd":"/media/file_2.mpg"}]}}"""
+                                    }
+                                }
+                                else -> """{"js":{"data":[]}}"""
+                            }
+                            val bytes = body.toByteArray(Charsets.UTF_8)
+                            s.getOutputStream().apply {
+                                write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                write(bytes)
+                                flush()
+                            }
+                        }
+                    }.start()
+                }
+            } catch (_: Exception) {}
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        try {
+            val client = com.example.data.stalker.StalkerPortalClient()
+            val portal = com.example.data.stalker.StalkerPortal(
+                id = "all_fast_p1",
+                name = "Fast Portal",
+                portalUrl = "http://127.0.0.1:$port/c/",
+                endpointUrl = "http://127.0.0.1:$port/portal.php",
+                macAddress = "00:1A:79:11:22:33",
+                serialNumber = "SN1",
+                deviceId = "DEV1",
+                lastToken = "ALL_TOK"
+            )
+            // Force markSessionVerified via connectAndHandshake
+            val hs = client.connectAndHandshake(portal)
+            val livePortal = portal.copy(endpointUrl = hs.endpointUrl, lastToken = hs.token)
+            recordedRequests.clear()
+
+            // ITV All (page 1, no search) must call get_all_channels FIRST (1 call, zero ordered_list probes)
+            val (_, itvBody) = client.fetchOrderedListRaw(
+                portal = livePortal,
+                mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                categoryId = "*",
+                page = 1
+            )
+            val itvRes = com.example.data.stalker.StalkerPortalClient.parseOrderedListJson(
+                itvBody, livePortal.id, "http://127.0.0.1:$port", com.example.data.stalker.StalkerMediaType.ITV, "*"
+            )
+            assertEquals(2, itvRes.items.size)
+            assertEquals(1, recordedRequests.size)
+            assertTrue(recordedRequests[0].contains("action=get_all_channels"))
+
+            // VOD All: page 1 discovers "0" fallback; page 2 uses cached "ordered:0" directly without retrying "*"!
+            recordedRequests.clear()
+            val (_, vodP1Body) = client.fetchOrderedListRaw(
+                portal = livePortal,
+                mediaType = com.example.data.stalker.StalkerMediaType.VOD,
+                categoryId = "*",
+                page = 1
+            )
+            val vodP1 = com.example.data.stalker.StalkerPortalClient.parseOrderedListJson(
+                vodP1Body, livePortal.id, "http://127.0.0.1:$port", com.example.data.stalker.StalkerMediaType.VOD, "*", requestedPage = 1
+            )
+            assertEquals(2, vodP1.items.size)
+            assertEquals(2, recordedRequests.size) // probed *, fell back to 0
+
+            recordedRequests.clear()
+            val (_, vodP2Body) = client.fetchOrderedListRaw(
+                portal = livePortal,
+                mediaType = com.example.data.stalker.StalkerMediaType.VOD,
+                categoryId = "*",
+                page = 2
+            )
+            val vodP2 = com.example.data.stalker.StalkerPortalClient.parseOrderedListJson(
+                vodP2Body, livePortal.id, "http://127.0.0.1:$port", com.example.data.stalker.StalkerMediaType.VOD, "*", requestedPage = 2
+            )
+            assertEquals(2, vodP2.items.size)
+            assertEquals("Cached All strategy must skip * retry on page 2", 1, recordedRequests.size)
+            assertTrue(recordedRequests[0].contains("category=0"))
+        } finally {
+            server.close()
+        }
+    }
 }

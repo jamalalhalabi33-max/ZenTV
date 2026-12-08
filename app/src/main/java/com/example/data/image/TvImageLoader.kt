@@ -57,6 +57,8 @@ class TvImageLoader private constructor(context: Context) {
     private val imageLoader: ImageLoader
     private val okHttpClient: OkHttpClient
     private val isLowRamDevice: Boolean
+    private val posterDecodeW: Int
+    private val posterDecodeH: Int
 
     // Bounded caches so dead/404 or repeated IPTV image hosts never re-stall fast scrolling
     private val failedUrlTimestamps = LruCache<String, Long>(1024)
@@ -69,8 +71,14 @@ class TvImageLoader private constructor(context: Context) {
 
     init {
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        isLowRamDevice = am?.isLowRamDevice == true || (am?.memoryClass ?: 128) <= 128
-        val memoryPercent = if (isLowRamDevice) 0.10 else 0.16
+        val memInfo = ActivityManager.MemoryInfo()
+        runCatching { am?.getMemoryInfo(memInfo) }
+        isLowRamDevice = am?.isLowRamDevice == true ||
+            (am?.memoryClass ?: 128) <= 128 ||
+            (memInfo.totalMem in 1L..(1536L * 1024L * 1024L))
+        posterDecodeW = if (isLowRamDevice) LOW_RAM_POSTER_DECODE_W else POSTER_DECODE_W
+        posterDecodeH = if (isLowRamDevice) LOW_RAM_POSTER_DECODE_H else POSTER_DECODE_H
+        val memoryPercent = if (isLowRamDevice) 0.08 else 0.16
 
         val dispatcher = Dispatcher().apply {
             maxRequests = if (isLowRamDevice) 14 else 28
@@ -157,6 +165,8 @@ class TvImageLoader private constructor(context: Context) {
         private const val LOGO_DECODE_PX = 216
         private const val POSTER_DECODE_W = 280
         private const val POSTER_DECODE_H = 380
+        private const val LOW_RAM_POSTER_DECODE_W = 220
+        private const val LOW_RAM_POSTER_DECODE_H = 300
         private const val FAILED_TTL_MS = 5 * 60 * 1000L
         private const val MAX_CONCURRENT_PRELOADS = 8
         private const val MAX_PERM_LOGO_BYTES = 4 * 1024 * 1024
@@ -523,7 +533,7 @@ class TvImageLoader private constructor(context: Context) {
                 }
                 placeholder(R.drawable.ic_tv_placeholder)
                 error(R.drawable.ic_tv_placeholder)
-                size(POSTER_DECODE_W, POSTER_DECODE_H)
+                size(posterDecodeW, posterDecodeH)
                 scale(Scale.FIT)
                 precision(Precision.INEXACT)
                 allowHardware(false)
@@ -582,7 +592,7 @@ class TvImageLoader private constructor(context: Context) {
                         headers(builtHeaders)
                     }
                 }
-                .size(POSTER_DECODE_W, POSTER_DECODE_H)
+                .size(posterDecodeW, posterDecodeH)
                 .scale(Scale.FIT)
                 .precision(Precision.INEXACT)
                 .allowHardware(false)

@@ -511,6 +511,7 @@ class StalkerBrowseAdapter(
         private val tvName: TextView = itemView.findViewById(R.id.tv_channel_name)
         private val ivFavStar: ImageView = itemView.findViewById(R.id.iv_fav_star)
         private var boundItem: StalkerMediaItem? = null
+        private var lastBoundName: String? = null
         private var lastBoundFav: Boolean? = null
         private var lastBoundHideStars: Boolean? = null
 
@@ -554,7 +555,10 @@ class StalkerBrowseAdapter(
 
         fun bind(item: StalkerMediaItem) {
             boundItem = item
-            ArabicTypography.setText(tvName, item.name, bold = true)
+            if (lastBoundName != item.name) {
+                lastBoundName = item.name
+                ArabicTypography.setText(tvName, item.name, bold = true)
+            }
             bindFavorite(item, animate = false)
         }
 
@@ -585,6 +589,7 @@ class StalkerBrowseAdapter(
         private val tvName: TextView = itemView.findViewById(R.id.tv_channel_name)
         private val ivFavStar: ImageView = itemView.findViewById(R.id.iv_fav_star)
         private var boundItem: StalkerMediaItem? = null
+        private var lastBoundName: String? = null
         private var lastBoundFav: Boolean? = null
         private var lastBoundHideStars: Boolean? = null
 
@@ -628,7 +633,10 @@ class StalkerBrowseAdapter(
 
         fun bind(item: StalkerMediaItem) {
             boundItem = item
-            ArabicTypography.setText(tvName, item.name, bold = true)
+            if (lastBoundName != item.name) {
+                lastBoundName = item.name
+                ArabicTypography.setText(tvName, item.name, bold = true)
+            }
             TvImageLoader.get(itemView.context).loadPoster(
                 ivLogo,
                 item.logoUrl,
@@ -673,6 +681,7 @@ class StalkerBrowseAdapter(
         private val tvTitle: TextView = itemView.findViewById(R.id.tv_media_title)
         private val ivFavStar: ImageView = itemView.findViewById(R.id.iv_media_fav_star)
         private var boundItem: StalkerMediaItem? = null
+        private var lastBoundName: String? = null
         private var lastBoundFav: Boolean? = null
         private var lastBoundHideStars: Boolean? = null
         private var lastBadgeText: String? = null
@@ -717,7 +726,10 @@ class StalkerBrowseAdapter(
 
         fun bind(item: StalkerMediaItem) {
             boundItem = item
-            ArabicTypography.setText(tvTitle, item.name, bold = true)
+            if (lastBoundName != item.name) {
+                lastBoundName = item.name
+                ArabicTypography.setText(tvTitle, item.name, bold = true)
+            }
 
             val badgeText = when (item.kind) {
                 StalkerItemKind.FOLDER -> "FOLDER"

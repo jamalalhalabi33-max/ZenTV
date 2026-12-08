@@ -2,11 +2,14 @@ package com.example.data.stalker
 
 import android.net.Uri
 import android.util.Base64
+import android.util.JsonReader
+import android.util.JsonToken
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.StringReader
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
@@ -45,6 +48,22 @@ class StalkerPortalClient(
         // Per-portal lock serializing handshake/get_profile refreshes so watchdog & recovery never overwrite tokens concurrently
         private val sessionRefreshLocks = ConcurrentHashMap<String, Any>()
         private val LIVE_EXT_PARAM_REGEX = Regex("""([?&](?:extension|output|type)=)(?:ts|m3u8|hls)(?=&|$|#)""", RegexOption.IGNORE_CASE)
+        private val CLI_FLAG_REGEX = Regex("""\s+-[a-zA-Z_]""")
+        private val QUERY_EXT_REGEX = Regex("""(?:^|[?&])extension=([a-zA-Z0-9]{2,6})(?:&|$)""", RegexOption.IGNORE_CASE)
+        private val PATH_EXT_REGEX = Regex("""\.([a-zA-Z0-9]{2,5})$""")
+        private val TRAIL_UNDER_DIGITS_REGEX = Regex("""^(\d+)_+$""")
+        private val QUERY_STREAM_ID_REGEX = Regex("""(?:^|[?&])stream=([a-zA-Z0-9._-]+)""")
+        private val PATH_MEDIA_ID_REGEX = Regex("""/(?:ch|live|movie|series)/(\d+)_?(?:$|[.?/])""", RegexOption.IGNORE_CASE)
+        private val FILE_ID_REGEX = Regex("""/file_(\d+)\.[a-zA-Z0-9]+""", RegexOption.IGNORE_CASE)
+        private val EXT_DIGITS_ID_REGEX = Regex("""/(\d+)\.(?:mpg|mp4|mkv|avi|ts|m3u8)(?:$|[?])""", RegexOption.IGNORE_CASE)
+        private val PLAY_TOKEN_PARAM_REGEX = Regex("""(?:^|[?&])(?:play_token|token)=([^&#]*)""", RegexOption.IGNORE_CASE)
+        private val COMMAND_PREFIXES = arrayOf(
+            "ffmpeg ", "auto ", "ffrt4 ", "ffrt3 ", "ffrt2 ", "ffrt ",
+            "solution ", "gst ", "curl ", "vlc ", "ext "
+        )
+        private val INVALID_EXT_TOKENS = hashSetOf("null", "undefined", "false", "none", "auto")
+        // Per-(portalId|mediaType) winning All-category query strategy ("all_channels", "*", "0", "", "*_omit")
+        private val winningAllStrategyCache = ConcurrentHashMap<String, String>()
 
         internal fun isSamePlayUrlIgnoringExtension(urlA: String?, urlB: String?): Boolean {
             if (urlA.isNullOrBlank() || urlB.isNullOrBlank()) return false
@@ -379,14 +398,10 @@ class StalkerPortalClient(
                 .trim()
             if (out.isEmpty()) return ""
 
-            val prefixes = listOf(
-                "ffmpeg ", "auto ", "ffrt4 ", "ffrt3 ", "ffrt2 ", "ffrt ",
-                "solution ", "gst ", "curl ", "vlc ", "ext "
-            )
             var changed = true
             while (changed) {
                 changed = false
-                for (prefix in prefixes) {
+                for (prefix in COMMAND_PREFIXES) {
                     if (out.startsWith(prefix, ignoreCase = true)) {
                         out = out.substring(prefix.length).trim()
                         changed = true
@@ -400,7 +415,7 @@ class StalkerPortalClient(
             val schemeIdx = findStreamSchemeIndex(out)
             if (schemeIdx >= 0) {
                 out = out.substring(schemeIdx)
-                val flagMatch = Regex("""\s+-[a-zA-Z_]""").find(out)
+                val flagMatch = CLI_FLAG_REGEX.find(out)
                 if (flagMatch != null) {
                     out = out.substring(0, flagMatch.range.first).trim()
                 }
@@ -520,46 +535,308 @@ class StalkerPortalClient(
             return cleanId == "0" && (cleanTitle.isEmpty() || cleanTitle.contains("all", ignoreCase = true))
         }
 
+        private fun readScalarString(reader: JsonReader): String {
+            return when (reader.peek()) {
+                JsonToken.NULL -> {
+                    reader.nextNull()
+                    ""
+                }
+                JsonToken.BOOLEAN -> reader.nextBoolean().toString()
+                JsonToken.NUMBER, JsonToken.STRING -> {
+                    val s = reader.nextString().trim()
+                    if (s.equals("null", ignoreCase = true) || s.equals("undefined", ignoreCase = true)) "" else s
+                }
+                else -> {
+                    reader.skipValue()
+                    ""
+                }
+            }
+        }
+
+        private fun readScalarInt(reader: JsonReader): Int {
+            return when (reader.peek()) {
+                JsonToken.NULL -> {
+                    reader.nextNull()
+                    0
+                }
+                JsonToken.NUMBER -> runCatching { reader.nextInt() }.getOrElse {
+                    runCatching { reader.nextDouble().toInt() }.getOrDefault(0)
+                }
+                JsonToken.STRING -> reader.nextString().trim().toIntOrNull() ?: 0
+                JsonToken.BOOLEAN -> if (reader.nextBoolean()) 1 else 0
+                else -> {
+                    reader.skipValue()
+                    0
+                }
+            }
+        }
+
+        private fun readScalarTruthy(reader: JsonReader): Boolean {
+            return when (reader.peek()) {
+                JsonToken.NULL -> {
+                    reader.nextNull()
+                    false
+                }
+                JsonToken.BOOLEAN -> reader.nextBoolean()
+                JsonToken.NUMBER -> runCatching { reader.nextInt() != 0 }.getOrDefault(false)
+                JsonToken.STRING -> {
+                    val s = reader.nextString().trim()
+                    s == "1" || s.equals("true", ignoreCase = true)
+                }
+                else -> {
+                    reader.skipValue()
+                    false
+                }
+            }
+        }
+
+        private fun readNestedCmdContainer(reader: JsonReader): Triple<Boolean, String, String> {
+            var hasNested = false
+            var firstUrl = ""
+            var firstFileId = ""
+
+            fun readContainerObj() {
+                reader.beginObject()
+                var u = ""
+                var c = ""
+                var id = ""
+                var fId = ""
+                while (reader.hasNext()) {
+                    when (reader.nextName()) {
+                        "url" -> u = readScalarString(reader)
+                        "cmd" -> c = readScalarString(reader)
+                        "id" -> id = readScalarString(reader)
+                        "file_id" -> fId = readScalarString(reader)
+                        else -> reader.skipValue()
+                    }
+                }
+                reader.endObject()
+                hasNested = true
+                val chosenUrl = u.ifBlank { c }
+                val chosenId = id.ifBlank { fId }
+                if (chosenId.isNotBlank() && firstFileId.isBlank()) firstFileId = chosenId
+                if (chosenUrl.isNotBlank()) {
+                    firstUrl = chosenUrl
+                } else if (chosenId.isNotBlank()) {
+                    firstUrl = "/media/file_$chosenId.mpg"
+                }
+            }
+
+            when (reader.peek()) {
+                JsonToken.BEGIN_ARRAY -> {
+                    reader.beginArray()
+                    var readFirst = false
+                    while (reader.hasNext()) {
+                        if (!readFirst) {
+                            when (reader.peek()) {
+                                JsonToken.STRING -> {
+                                    val s = readScalarString(reader)
+                                    if (s.isNotBlank()) {
+                                        hasNested = true
+                                        firstUrl = s
+                                    }
+                                    readFirst = true
+                                }
+                                JsonToken.BEGIN_OBJECT -> {
+                                    readContainerObj()
+                                    readFirst = true
+                                }
+                                else -> reader.skipValue()
+                            }
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    reader.endArray()
+                }
+                JsonToken.BEGIN_OBJECT -> {
+                    reader.beginObject()
+                    var readFirst = false
+                    while (reader.hasNext()) {
+                        reader.nextName()
+                        if (!readFirst && reader.peek() == JsonToken.BEGIN_OBJECT) {
+                            readContainerObj()
+                            readFirst = true
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                }
+                else -> reader.skipValue()
+            }
+            return Triple(hasNested, firstUrl, firstFileId)
+        }
+
+        private fun readSeriesNumbersStreaming(reader: JsonReader): List<Int> {
+            val out = ArrayList<Int>()
+            when (reader.peek()) {
+                JsonToken.BEGIN_ARRAY -> {
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        val n = readScalarInt(reader)
+                        if (n > 0) out.add(n)
+                    }
+                    reader.endArray()
+                }
+                JsonToken.BEGIN_OBJECT -> {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        val k = reader.nextName()
+                        val v = readScalarInt(reader)
+                        val n = if (v > 0) v else k.toIntOrNull() ?: -1
+                        if (n > 0) out.add(n)
+                    }
+                    reader.endObject()
+                    out.sort()
+                }
+                JsonToken.STRING -> {
+                    val trimmed = reader.nextString().trim().removePrefix("[").removeSuffix("]")
+                    if (trimmed.isNotEmpty()) {
+                        for (part in trimmed.split(",")) {
+                            part.trim().toIntOrNull()?.takeIf { it > 0 }?.let { out.add(it) }
+                        }
+                    }
+                }
+                else -> reader.skipValue()
+            }
+            return out
+        }
+
+        private fun readSubtitlesArrayStreaming(reader: JsonReader, portalOrigin: String): String? {
+            if (reader.peek() != JsonToken.BEGIN_ARRAY) {
+                reader.skipValue()
+                return null
+            }
+            var fallbackUrl: String? = null
+            var bestScore = Int.MAX_VALUE
+            reader.beginArray()
+            while (reader.hasNext()) {
+                when (reader.peek()) {
+                    JsonToken.STRING -> {
+                        val resolved = resolveAssetUrl(portalOrigin, readScalarString(reader))
+                        if (resolved != null && fallbackUrl == null) fallbackUrl = resolved
+                    }
+                    JsonToken.BEGIN_OBJECT -> {
+                        reader.beginObject()
+                        var url = ""
+                        var file = ""
+                        var src = ""
+                        var link = ""
+                        var lang = ""
+                        var language = ""
+                        var title = ""
+                        while (reader.hasNext()) {
+                            when (reader.nextName()) {
+                                "url" -> url = readScalarString(reader)
+                                "file" -> file = readScalarString(reader)
+                                "src" -> src = readScalarString(reader)
+                                "link" -> link = readScalarString(reader)
+                                "lang" -> lang = readScalarString(reader)
+                                "language" -> language = readScalarString(reader)
+                                "title" -> title = readScalarString(reader)
+                                else -> reader.skipValue()
+                            }
+                        }
+                        reader.endObject()
+                        val rawUrl = url.ifBlank { file }.ifBlank { src }.ifBlank { link }
+                        val resolved = resolveAssetUrl(portalOrigin, rawUrl) ?: continue
+                        val resolvedLang = lang.ifBlank { language }.ifBlank { title }
+                        val score = com.example.ai.SubtitleExtractor.languagePriorityScore(resolvedLang, resolvedLang)
+                        if (score < bestScore) {
+                            bestScore = score
+                            fallbackUrl = resolved
+                        }
+                    }
+                    else -> reader.skipValue()
+                }
+            }
+            reader.endArray()
+            return fallbackUrl
+        }
+
         fun parseCategoriesJson(jsonText: String, mediaType: StalkerMediaType): List<StalkerCategory> {
             val out = ArrayList<StalkerCategory>()
             val trimmed = jsonText.trim()
             if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return out
-            val arr: JSONArray = try {
-                if (trimmed.startsWith("[")) {
-                    JSONArray(trimmed)
-                } else {
-                    val root = JSONObject(trimmed)
-                    val jsAny = root.opt("js") ?: return out
-                    when (jsAny) {
-                        is JSONArray -> jsAny
-                        is JSONObject -> jsAny.optJSONArray("data") ?: JSONArray()
-                        else -> JSONArray()
+
+            fun readCategoriesArray(reader: JsonReader) {
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+                    var id = ""
+                    var titleVal = ""
+                    var nameVal = ""
+                    var alias = ""
+                    var censored = false
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "id" -> id = readScalarString(reader)
+                            "title" -> titleVal = readScalarString(reader)
+                            "name" -> nameVal = readScalarString(reader)
+                            "alias" -> alias = readScalarString(reader)
+                            "censored" -> censored = readScalarTruthy(reader)
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                    if (id.isBlank()) continue
+                    val title = titleVal.ifBlank { nameVal }.trim()
+                    if (title.isEmpty()) continue
+                    out.add(
+                        StalkerCategory(
+                            id = id,
+                            title = title,
+                            alias = alias,
+                            censored = censored,
+                            mediaType = mediaType,
+                            isAllCategory = isAllCategoryEntry(id, title, alias)
+                        )
+                    )
+                }
+                reader.endArray()
+            }
+
+            return try {
+                JsonReader(StringReader(trimmed)).apply { isLenient = true }.use { reader ->
+                    when (reader.peek()) {
+                        JsonToken.BEGIN_ARRAY -> readCategoriesArray(reader)
+                        JsonToken.BEGIN_OBJECT -> {
+                            reader.beginObject()
+                            while (reader.hasNext()) {
+                                if (reader.nextName() == "js") {
+                                    when (reader.peek()) {
+                                        JsonToken.BEGIN_ARRAY -> readCategoriesArray(reader)
+                                        JsonToken.BEGIN_OBJECT -> {
+                                            reader.beginObject()
+                                            while (reader.hasNext()) {
+                                                if (reader.nextName() == "data" && reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                                    readCategoriesArray(reader)
+                                                } else {
+                                                    reader.skipValue()
+                                                }
+                                            }
+                                            reader.endObject()
+                                        }
+                                        else -> reader.skipValue()
+                                    }
+                                } else {
+                                    reader.skipValue()
+                                }
+                            }
+                            reader.endObject()
+                        }
+                        else -> {}
                     }
                 }
+                out
             } catch (_: Throwable) {
-                return out
+                emptyList()
             }
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val id = optClean(obj, "id").ifBlank { continue }
-                val title = optClean(obj, "title").ifBlank { optClean(obj, "name") }.trim()
-                if (title.isEmpty()) continue
-                val alias = optClean(obj, "alias")
-                val censoredVal = obj.opt("censored")
-                val censored = censoredVal == 1 || censoredVal == true || censoredVal?.toString() == "1"
-                val isAll = isAllCategoryEntry(id, title, alias)
-                out.add(
-                    StalkerCategory(
-                        id = id,
-                        title = title,
-                        alias = alias,
-                        censored = censored,
-                        mediaType = mediaType,
-                        isAllCategory = isAll
-                    )
-                )
-            }
-            return out
         }
 
         fun parseOrderedListJson(
@@ -577,206 +854,346 @@ class StalkerPortalClient(
             if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
                 return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
             }
-            val arr: JSONArray
+
+            val cleanFallbackCmd = if (fallbackParentCmd.equals("null", ignoreCase = true)) "" else fallbackParentCmd
+            val inSpecificSeason = seasonIdContext.isNotBlank() && seasonIdContext != "0"
+            val skipSubtitles = (mediaType == StalkerMediaType.ITV)
+
             var rawTotalItems = 0
             var maxPageItems = 14
             var curPage = requestedPage.coerceAtLeast(1)
             var isUnpaginatedArray = false
+            var arrLength = 0
+            val items = ArrayList<StalkerMediaItem>()
+
+            fun readItemsArray(reader: JsonReader) {
+                reader.beginArray()
+                var rowIdx = 0
+                while (reader.hasNext()) {
+                    val idx = rowIdx++
+                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                        reader.skipValue()
+                        continue
+                    }
+
+                    var idPrimary = ""
+                    var chId = ""
+                    var streamIdAttr = ""
+                    var fileIdAttr = ""
+                    var nameAttr = ""
+                    var oNameAttr = ""
+                    var titleAttr = ""
+                    var fileNameAttr = ""
+                    var cmdAttr = ""
+                    var urlAttr = ""
+                    var cmdsTuple: Triple<Boolean, String, String>? = null
+                    var filesTuple: Triple<Boolean, String, String>? = null
+                    var isSeriesFlag = false
+                    var isSeasonFlag = false
+                    var isEpisodeFlag = false
+                    var isFolderFlag = false
+                    var typeAttr = ""
+                    var hasFilesFlag = false
+                    var contExt = ""
+                    var targetCont = ""
+                    var extAttr = ""
+                    var extShort = ""
+                    var seriesArr: List<Int> = emptyList()
+                    var episodeNumPrimary = 0
+                    var seriesNumFallback = 0
+                    var seasonNum = 0
+                    var screenshotUri = ""
+                    var posterUrl = ""
+                    var cover = ""
+                    var pic = ""
+                    var logo = ""
+                    var year = ""
+                    var ratingImdb = ""
+                    var ratingKino = ""
+                    var desc = ""
+                    var videoId = ""
+                    var movieIdAttr = ""
+                    var seasonIdAttr = ""
+                    var tvGenreId = ""
+                    var categoryIdAttr = ""
+                    var subUrlAttr = ""
+                    var subsUrlAttr = ""
+                    var subStrAttr = ""
+                    var subArrUrl: String? = null
+                    var srtAttr = ""
+                    var subShortAttr = ""
+                    var extSubAttr = ""
+                    var subsArrayUrl: String? = null
+
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        when (reader.nextName()) {
+                            "id" -> idPrimary = readScalarString(reader)
+                            "ch_id" -> chId = readScalarString(reader)
+                            "stream_id" -> streamIdAttr = readScalarString(reader)
+                            "file_id" -> fileIdAttr = readScalarString(reader)
+                            "name" -> nameAttr = readScalarString(reader)
+                            "o_name" -> oNameAttr = readScalarString(reader)
+                            "title" -> titleAttr = readScalarString(reader)
+                            "file_name" -> fileNameAttr = readScalarString(reader)
+                            "cmd" -> cmdAttr = readScalarString(reader)
+                            "url" -> urlAttr = readScalarString(reader)
+                            "cmds" -> cmdsTuple = readNestedCmdContainer(reader)
+                            "files" -> filesTuple = readNestedCmdContainer(reader)
+                            "is_series" -> isSeriesFlag = readScalarTruthy(reader)
+                            "is_season" -> isSeasonFlag = readScalarTruthy(reader)
+                            "is_episode" -> isEpisodeFlag = readScalarTruthy(reader)
+                            "is_folder" -> isFolderFlag = readScalarTruthy(reader)
+                            "type" -> typeAttr = readScalarString(reader)
+                            "has_files" -> hasFilesFlag = readScalarTruthy(reader)
+                            "container_extension" -> contExt = readScalarString(reader)
+                            "target_container" -> targetCont = readScalarString(reader)
+                            "extension" -> extAttr = readScalarString(reader)
+                            "ext" -> extShort = readScalarString(reader)
+                            "series" -> seriesArr = readSeriesNumbersStreaming(reader)
+                            "episode_number" -> episodeNumPrimary = readScalarInt(reader)
+                            "series_number" -> seriesNumFallback = readScalarInt(reader)
+                            "season_number" -> seasonNum = readScalarInt(reader)
+                            "screenshot_uri" -> screenshotUri = readScalarString(reader)
+                            "poster_url" -> posterUrl = readScalarString(reader)
+                            "cover" -> cover = readScalarString(reader)
+                            "pic" -> pic = readScalarString(reader)
+                            "logo" -> logo = readScalarString(reader)
+                            "year" -> year = readScalarString(reader)
+                            "rating_imdb" -> ratingImdb = readScalarString(reader)
+                            "rating_kinopoisk" -> ratingKino = readScalarString(reader)
+                            "description" -> desc = if (skipSubtitles) {
+                                reader.skipValue()
+                                ""
+                            } else {
+                                readScalarString(reader)
+                            }
+                            "video_id" -> videoId = readScalarString(reader)
+                            "movie_id" -> movieIdAttr = readScalarString(reader)
+                            "season_id" -> seasonIdAttr = readScalarString(reader)
+                            "tv_genre_id" -> tvGenreId = readScalarString(reader)
+                            "category_id" -> categoryIdAttr = readScalarString(reader)
+                            "subtitle_url" -> if (skipSubtitles) reader.skipValue() else subUrlAttr = readScalarString(reader)
+                            "subtitles_url" -> if (skipSubtitles) reader.skipValue() else subsUrlAttr = readScalarString(reader)
+                            "subtitle" -> if (skipSubtitles) {
+                                reader.skipValue()
+                            } else if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                subArrUrl = readSubtitlesArrayStreaming(reader, portalOrigin)
+                            } else {
+                                subStrAttr = readScalarString(reader)
+                            }
+                            "srt" -> if (skipSubtitles) reader.skipValue() else srtAttr = readScalarString(reader)
+                            "sub" -> if (skipSubtitles) reader.skipValue() else subShortAttr = readScalarString(reader)
+                            "ext_sub" -> if (skipSubtitles) reader.skipValue() else extSubAttr = readScalarString(reader)
+                            "subtitles" -> if (skipSubtitles) {
+                                reader.skipValue()
+                            } else {
+                                subsArrayUrl = readSubtitlesArrayStreaming(reader, portalOrigin)
+                            }
+                            else -> reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+
+                    val id = idPrimary
+                        .ifBlank { chId }
+                        .ifBlank { streamIdAttr }
+                        .ifBlank { fileIdAttr }
+                        .ifBlank { "row_$idx" }
+                    val name = nameAttr
+                        .ifBlank { oNameAttr }
+                        .ifBlank { titleAttr }
+                        .ifBlank { fileNameAttr }
+                        .trim()
+                    if (name.isEmpty()) continue
+
+                    var cmd = cmdAttr.ifBlank { urlAttr }
+                    var nestedFileId = ""
+                    var hasNestedCmds = false
+                    if (cmdsTuple != null && cmd.isBlank()) {
+                        if (cmdsTuple.first) hasNestedCmds = true
+                        if (cmdsTuple.third.isNotBlank()) nestedFileId = cmdsTuple.third
+                        cmd = cmdsTuple.second
+                    }
+                    if (filesTuple != null && cmd.isBlank()) {
+                        if (filesTuple.first) hasNestedCmds = true
+                        if (filesTuple.third.isNotBlank() && nestedFileId.isBlank()) nestedFileId = filesTuple.third
+                        cmd = filesTuple.second
+                    }
+
+                    val finalIsFolder = isFolderFlag || typeAttr.equals("folder", ignoreCase = true)
+                    val rawContainerExt = contExt
+                        .ifBlank { targetCont }
+                        .ifBlank { extAttr }
+                        .ifBlank { extShort }
+                        .ifBlank { extractExtensionFromText(cmd) }
+                    val containerExtension = normalizeExtension(rawContainerExt)
+                    val episodeNum = if (episodeNumPrimary > 0) episodeNumPrimary else seriesNumFallback
+
+                    val kind = when (mediaType) {
+                        StalkerMediaType.ITV -> StalkerItemKind.CHANNEL
+                        StalkerMediaType.VOD -> when {
+                            movieIdContext.isNotBlank() && isSeasonFlag -> StalkerItemKind.FOLDER
+                            movieIdContext.isNotBlank() && (isEpisodeFlag || inSpecificSeason || episodeNum > 0) -> StalkerItemKind.EPISODE
+                            finalIsFolder || isSeasonFlag -> StalkerItemKind.FOLDER
+                            isSeriesFlag || seriesArr.isNotEmpty() -> StalkerItemKind.SHOW
+                            else -> StalkerItemKind.MOVIE
+                        }
+                        StalkerMediaType.SERIES -> when {
+                            isSeasonFlag || finalIsFolder -> StalkerItemKind.FOLDER
+                            movieIdContext.isNotBlank() && !inSpecificSeason && (seriesArr.isNotEmpty() || seasonNum > 0) && !isEpisodeFlag ->
+                                StalkerItemKind.FOLDER
+                            isEpisodeFlag || inSpecificSeason -> StalkerItemKind.EPISODE
+                            movieIdContext.isNotBlank() -> {
+                                val looksPlayable = hasNestedCmds ||
+                                    hasFilesFlag ||
+                                    episodeNum > 0 ||
+                                    cmd.contains("/media/", ignoreCase = true) ||
+                                    hasPlayableScheme(cmd) ||
+                                    (containerExtension.isNotBlank() && seriesArr.isEmpty() && seasonNum <= 0) ||
+                                    (cmd.isNotBlank() && seriesArr.isEmpty() && seasonNum <= 0)
+                                if (looksPlayable && !isSeasonFlag && seriesArr.isEmpty()) {
+                                    StalkerItemKind.EPISODE
+                                } else {
+                                    StalkerItemKind.FOLDER
+                                }
+                            }
+                            else -> StalkerItemKind.SHOW
+                        }
+                    }
+
+                    val rawPoster = screenshotUri
+                        .ifBlank { posterUrl }
+                        .ifBlank { cover }
+                        .ifBlank { pic }
+                        .ifBlank { logo }
+                        .ifBlank { null }
+
+                    val resolvedPoster = resolveAssetUrl(portalOrigin, rawPoster, mediaType)
+                    val cleanYear = if (year.isNotBlank() && year != "0") year else ""
+                    val rawRating = ratingImdb.ifBlank { ratingKino }
+                    val cleanRating = if (rawRating.isNotBlank() && rawRating != "0" && rawRating != "N/A") rawRating else ""
+
+                    val resolvedMovieId = videoId
+                        .ifBlank { movieIdAttr }
+                        .ifBlank { movieIdContext.ifBlank { id } }
+                    val resolvedSeasonId = seasonIdAttr
+                        .ifBlank { if (kind == StalkerItemKind.FOLDER) id else seasonIdContext }
+                    val resolvedStreamId = streamIdAttr
+                        .ifBlank { chId }
+                        .ifBlank { nestedFileId }
+                        .ifBlank { extractStreamIdFromText(cmd) }
+                        .ifBlank { extractStreamIdFromText(id) }
+                        .ifBlank { if (!id.startsWith("row_")) id else "" }
+                    val itemCatId = tvGenreId
+                        .ifBlank { categoryIdAttr }
+                        .ifBlank { categoryId }
+
+                    val rawSubDirect = subUrlAttr
+                        .ifBlank { subsUrlAttr }
+                        .ifBlank { subStrAttr }
+                        .ifBlank { srtAttr }
+                        .ifBlank { subShortAttr }
+                        .ifBlank { extSubAttr }
+                    val rawSubUrl = if (rawSubDirect.isNotBlank() && !rawSubDirect.startsWith("{") && !rawSubDirect.startsWith("[")) {
+                        resolveAssetUrl(portalOrigin, rawSubDirect)
+                    } else {
+                        subsArrayUrl ?: subArrUrl
+                    }
+
+                    items.add(
+                        StalkerMediaItem(
+                            id = id,
+                            portalId = portalId,
+                            mediaType = mediaType,
+                            kind = kind,
+                            name = name,
+                            cmd = cmd,
+                            parentCmd = cleanFallbackCmd.ifBlank { cmd },
+                            logoUrl = resolvedPoster,
+                            categoryId = itemCatId,
+                            year = cleanYear,
+                            rating = cleanRating,
+                            description = desc,
+                            movieId = resolvedMovieId,
+                            seasonId = resolvedSeasonId,
+                            seriesNumbers = seriesArr,
+                            seriesNumber = episodeNum,
+                            hasFiles = hasFilesFlag,
+                            streamId = resolvedStreamId,
+                            containerExtension = containerExtension,
+                            subtitleUrl = rawSubUrl
+                        )
+                    )
+                }
+                reader.endArray()
+                arrLength = rowIdx
+            }
 
             try {
-                if (trimmed.startsWith("[")) {
-                    arr = JSONArray(trimmed)
-                    rawTotalItems = arr.length()
-                    maxPageItems = arr.length().coerceAtLeast(14)
-                    isUnpaginatedArray = true
-                } else {
-                    val root = JSONObject(trimmed)
-                    when (val jsAny = root.opt("js")) {
-                        is JSONObject -> {
-                            arr = jsAny.optJSONArray("data") ?: JSONArray()
-                            rawTotalItems = optIntSafe(jsAny, "total_items")
-                            maxPageItems = optIntSafe(jsAny, "max_page_items").takeIf { it > 0 } ?: 14
-                            val reportedPage = optIntSafe(jsAny, "cur_page")
-                            if (reportedPage > 0) {
-                                curPage = reportedPage.coerceAtLeast(requestedPage.coerceAtLeast(1))
-                            }
-                        }
-                        is JSONArray -> {
-                            arr = jsAny
-                            rawTotalItems = arr.length()
-                            maxPageItems = arr.length().coerceAtLeast(14)
+                JsonReader(StringReader(trimmed)).apply { isLenient = true }.use { reader ->
+                    when (reader.peek()) {
+                        JsonToken.BEGIN_ARRAY -> {
+                            readItemsArray(reader)
+                            rawTotalItems = arrLength
+                            maxPageItems = arrLength.coerceAtLeast(14)
                             isUnpaginatedArray = true
                         }
-                        else -> {
-                            return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
+                        JsonToken.BEGIN_OBJECT -> {
+                            var foundValidJs = false
+                            reader.beginObject()
+                            while (reader.hasNext()) {
+                                if (reader.nextName() == "js") {
+                                    when (reader.peek()) {
+                                        JsonToken.BEGIN_OBJECT -> {
+                                            foundValidJs = true
+                                            reader.beginObject()
+                                            while (reader.hasNext()) {
+                                                when (reader.nextName()) {
+                                                    "data" -> if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                                        readItemsArray(reader)
+                                                    } else {
+                                                        reader.skipValue()
+                                                    }
+                                                    "total_items" -> rawTotalItems = readScalarInt(reader)
+                                                    "max_page_items" -> {
+                                                        val v = readScalarInt(reader)
+                                                        if (v > 0) maxPageItems = v
+                                                    }
+                                                    "cur_page" -> {
+                                                        val rp = readScalarInt(reader)
+                                                        if (rp > 0) {
+                                                            curPage = rp.coerceAtLeast(requestedPage.coerceAtLeast(1))
+                                                        }
+                                                    }
+                                                    else -> reader.skipValue()
+                                                }
+                                            }
+                                            reader.endObject()
+                                        }
+                                        JsonToken.BEGIN_ARRAY -> {
+                                            foundValidJs = true
+                                            readItemsArray(reader)
+                                            rawTotalItems = arrLength
+                                            maxPageItems = arrLength.coerceAtLeast(14)
+                                            isUnpaginatedArray = true
+                                        }
+                                        else -> reader.skipValue()
+                                    }
+                                } else {
+                                    reader.skipValue()
+                                }
+                            }
+                            reader.endObject()
+                            if (!foundValidJs) {
+                                return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
+                            }
                         }
+                        else -> return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
                     }
                 }
             } catch (_: Throwable) {
                 return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
-            }
-
-            val cleanFallbackCmd = if (fallbackParentCmd.equals("null", ignoreCase = true)) "" else fallbackParentCmd
-            val inSpecificSeason = seasonIdContext.isNotBlank() && seasonIdContext != "0"
-
-            val items = ArrayList<StalkerMediaItem>(arr.length())
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val id = optClean(obj, "id")
-                    .ifBlank { optClean(obj, "ch_id") }
-                    .ifBlank { optClean(obj, "stream_id") }
-                    .ifBlank { optClean(obj, "file_id") }
-                    .ifBlank { "row_$i" }
-                val name = optClean(obj, "name")
-                    .ifBlank { optClean(obj, "o_name") }
-                    .ifBlank { optClean(obj, "title") }
-                    .ifBlank { optClean(obj, "file_name") }
-                    .trim()
-                if (name.isEmpty()) continue
-
-                var cmd = optClean(obj, "cmd")
-                if (cmd.isBlank()) {
-                    cmd = optClean(obj, "url")
-                }
-                var nestedFileId = ""
-                var hasNestedCmds = false
-                fun extractFromContainer(rawContainer: Any?): String {
-                    val firstObj: JSONObject? = when (rawContainer) {
-                        is JSONArray -> if (rawContainer.length() > 0) {
-                            val elem = rawContainer.opt(0)
-                            if (elem is String && elem.isNotBlank() && !elem.equals("null", ignoreCase = true)) {
-                                hasNestedCmds = true
-                                return elem.trim()
-                            }
-                            rawContainer.optJSONObject(0)
-                        } else null
-                        is JSONObject -> {
-                            val firstKey = rawContainer.keys().asSequence().firstOrNull()
-                            if (firstKey != null) rawContainer.optJSONObject(firstKey) else null
-                        }
-                        else -> null
-                    }
-                    if (firstObj == null) return ""
-                    hasNestedCmds = true
-                    val fUrl = optClean(firstObj, "url").ifBlank { optClean(firstObj, "cmd") }
-                    val fId = optClean(firstObj, "id").ifBlank { optClean(firstObj, "file_id") }
-                    if (fId.isNotBlank() && nestedFileId.isBlank()) nestedFileId = fId
-                    if (fUrl.isNotBlank()) return fUrl
-                    return if (fId.isNotBlank()) "/media/file_$fId.mpg" else ""
-                }
-                if (cmd.isBlank()) {
-                    cmd = extractFromContainer(obj.opt("cmds"))
-                }
-                if (cmd.isBlank()) {
-                    cmd = extractFromContainer(obj.opt("files"))
-                }
-
-                val isSeriesFlag = isTruthy(obj.opt("is_series"))
-                val isSeasonFlag = isTruthy(obj.opt("is_season"))
-                val isEpisodeFlag = isTruthy(obj.opt("is_episode"))
-                val isFolderFlag = isTruthy(obj.opt("is_folder")) || optClean(obj, "type").equals("folder", ignoreCase = true)
-                val hasFilesFlag = isTruthy(obj.opt("has_files")) || optClean(obj, "has_files") == "1"
-
-                val rawContainerExt = optClean(obj, "container_extension")
-                    .ifBlank { optClean(obj, "target_container") }
-                    .ifBlank { optClean(obj, "extension") }
-                    .ifBlank { optClean(obj, "ext") }
-                    .ifBlank { extractExtensionFromText(cmd) }
-                val containerExtension = normalizeExtension(rawContainerExt)
-
-                val seriesArr = parseSeriesArray(obj.opt("series"))
-                val episodeNum = optIntSafe(obj, "episode_number").takeIf { it > 0 }
-                    ?: optIntSafe(obj, "series_number")
-                val seasonNum = optIntSafe(obj, "season_number")
-
-                val kind = when (mediaType) {
-                    StalkerMediaType.ITV -> StalkerItemKind.CHANNEL
-                    StalkerMediaType.VOD -> when {
-                        movieIdContext.isNotBlank() && isSeasonFlag -> StalkerItemKind.FOLDER
-                        movieIdContext.isNotBlank() && (isEpisodeFlag || inSpecificSeason || episodeNum > 0) -> StalkerItemKind.EPISODE
-                        isFolderFlag || isSeasonFlag -> StalkerItemKind.FOLDER
-                        isSeriesFlag || seriesArr.isNotEmpty() -> StalkerItemKind.SHOW
-                        else -> StalkerItemKind.MOVIE
-                    }
-                    StalkerMediaType.SERIES -> when {
-                        isSeasonFlag || isFolderFlag -> StalkerItemKind.FOLDER
-                        movieIdContext.isNotBlank() && !inSpecificSeason && (seriesArr.isNotEmpty() || seasonNum > 0) && !isEpisodeFlag ->
-                            StalkerItemKind.FOLDER
-                        isEpisodeFlag || inSpecificSeason -> StalkerItemKind.EPISODE
-                        movieIdContext.isNotBlank() -> {
-                            val looksPlayable = hasNestedCmds ||
-                                hasFilesFlag ||
-                                episodeNum > 0 ||
-                                cmd.contains("/media/", ignoreCase = true) ||
-                                hasPlayableScheme(cmd) ||
-                                (containerExtension.isNotBlank() && seriesArr.isEmpty() && seasonNum <= 0) ||
-                                (cmd.isNotBlank() && seriesArr.isEmpty() && seasonNum <= 0)
-                            if (looksPlayable && !isSeasonFlag && seriesArr.isEmpty()) {
-                                StalkerItemKind.EPISODE
-                            } else {
-                                StalkerItemKind.FOLDER
-                            }
-                        }
-                        else -> StalkerItemKind.SHOW
-                    }
-                }
-
-                val rawPoster = listOf(
-                    optClean(obj, "screenshot_uri"),
-                    optClean(obj, "poster_url"),
-                    optClean(obj, "cover"),
-                    optClean(obj, "pic"),
-                    optClean(obj, "logo")
-                ).firstOrNull { it.isNotBlank() }
-
-                val resolvedPoster = resolveAssetUrl(portalOrigin, rawPoster, mediaType)
-                val year = optClean(obj, "year").takeIf { it.isNotBlank() && it != "0" } ?: ""
-                val rating = optClean(obj, "rating_imdb")
-                    .ifBlank { optClean(obj, "rating_kinopoisk") }
-                    .takeIf { it.isNotBlank() && it != "0" && it != "N/A" } ?: ""
-                val desc = optClean(obj, "description")
-                val resolvedMovieId = optClean(obj, "video_id")
-                    .ifBlank { optClean(obj, "movie_id") }
-                    .ifBlank { movieIdContext.ifBlank { id } }
-                val resolvedSeasonId = optClean(obj, "season_id")
-                    .ifBlank { if (kind == StalkerItemKind.FOLDER) id else seasonIdContext }
-                val resolvedStreamId = optClean(obj, "stream_id")
-                    .ifBlank { optClean(obj, "ch_id") }
-                    .ifBlank { nestedFileId }
-                    .ifBlank { extractStreamIdFromText(cmd) }
-                    .ifBlank { extractStreamIdFromText(id) }
-                    .ifBlank { if (!id.startsWith("row_")) id else "" }
-
-                val itemCatId = optClean(obj, "tv_genre_id")
-                    .ifBlank { optClean(obj, "category_id") }
-                    .ifBlank { categoryId }
-
-                val rawSubUrl = extractSubtitleUrlFromJson(obj, portalOrigin)
-
-                items.add(
-                    StalkerMediaItem(
-                        id = id,
-                        portalId = portalId,
-                        mediaType = mediaType,
-                        kind = kind,
-                        name = name,
-                        cmd = cmd,
-                        parentCmd = cleanFallbackCmd.ifBlank { cmd },
-                        logoUrl = resolvedPoster,
-                        categoryId = itemCatId,
-                        year = year,
-                        rating = rating,
-                        description = desc,
-                        movieId = resolvedMovieId,
-                        seasonId = resolvedSeasonId,
-                        seriesNumbers = seriesArr,
-                        seriesNumber = episodeNum,
-                        hasFiles = hasFilesFlag,
-                        streamId = resolvedStreamId,
-                        containerExtension = containerExtension,
-                        subtitleUrl = rawSubUrl
-                    )
-                )
             }
 
             val loadedCountEstimate = if (curPage > 0 && maxPageItems > 0) {
@@ -784,9 +1201,9 @@ class StalkerPortalClient(
             } else {
                 items.size
             }
-            val hasMore = !isUnpaginatedArray && arr.length() > 0 && (
+            val hasMore = !isUnpaginatedArray && arrLength > 0 && (
                 (rawTotalItems > loadedCountEstimate) ||
-                    (rawTotalItems <= 0 && maxPageItems > 0 && arr.length() >= maxPageItems)
+                    (rawTotalItems <= 0 && maxPageItems > 0 && arrLength >= maxPageItems)
                 )
             val reportedTotal = if (rawTotalItems > 0) {
                 rawTotalItems.coerceAtLeast(loadedCountEstimate)
@@ -838,16 +1255,16 @@ class StalkerPortalClient(
                 .trim()
                 .removePrefix(".")
                 .lowercase()
-            if (first in setOf("null", "undefined", "false", "none", "auto")) return ""
+            if (first in INVALID_EXT_TOKENS) return ""
             return if (first.length in 2..6 && first.all { it in 'a'..'z' || it in '0'..'9' }) first else ""
         }
 
         private fun extractExtensionFromText(text: String): String {
             if (text.isBlank()) return ""
-            val queryMatch = Regex("""(?:^|[?&])extension=([a-zA-Z0-9]{2,6})(?:&|$)""", RegexOption.IGNORE_CASE).find(text)
+            val queryMatch = QUERY_EXT_REGEX.find(text)
             if (queryMatch != null) return queryMatch.groupValues[1].lowercase()
             val pathPart = text.substringBefore('?').substringBefore(' ')
-            val extMatch = Regex("""\.([a-zA-Z0-9]{2,5})$""").find(pathPart)
+            val extMatch = PATH_EXT_REGEX.find(pathPart)
             return extMatch?.groupValues?.get(1)?.lowercase().orEmpty()
         }
 
@@ -855,20 +1272,14 @@ class StalkerPortalClient(
             val clean = text.trim()
             if (clean.isBlank()) return ""
             if (clean.all { it in '0'..'9' }) return clean
-            Regex("""^(\d+)_+$""").find(clean)?.let { return it.groupValues[1] }
-            Regex("""(?:^|[?&])stream=([a-zA-Z0-9._-]+)""").find(clean)?.let { match ->
+            TRAIL_UNDER_DIGITS_REGEX.find(clean)?.let { return it.groupValues[1] }
+            QUERY_STREAM_ID_REGEX.find(clean)?.let { match ->
                 val v = match.groupValues[1].substringBefore('.')
                 if (v.isNotBlank()) return v
             }
-            Regex("""/(?:ch|live|movie|series)/(\d+)_?(?:$|[.?/])""", RegexOption.IGNORE_CASE).find(clean)?.let {
-                return it.groupValues[1]
-            }
-            Regex("""/file_(\d+)\.[a-zA-Z0-9]+""", RegexOption.IGNORE_CASE).find(clean)?.let {
-                return it.groupValues[1]
-            }
-            Regex("""/(\d+)\.(?:mpg|mp4|mkv|avi|ts|m3u8)(?:$|[?])""", RegexOption.IGNORE_CASE).find(clean)?.let {
-                return it.groupValues[1]
-            }
+            PATH_MEDIA_ID_REGEX.find(clean)?.let { return it.groupValues[1] }
+            FILE_ID_REGEX.find(clean)?.let { return it.groupValues[1] }
+            EXT_DIGITS_ID_REGEX.find(clean)?.let { return it.groupValues[1] }
             return ""
         }
 
@@ -882,7 +1293,7 @@ class StalkerPortalClient(
 
         private fun needsPlayToken(url: String): Boolean {
             if (!isPlayPhpEndpoint(url)) return false
-            val match = Regex("""(?:^|[?&])(?:play_token|token)=([^&#]*)""", RegexOption.IGNORE_CASE).find(url)
+            val match = PLAY_TOKEN_PARAM_REGEX.find(url)
             return match == null || match.groupValues[1].trim().isBlank()
         }
 
@@ -938,7 +1349,7 @@ class StalkerPortalClient(
                 }
             } else {
                 val curStream = queryMap["stream"].orEmpty()
-                val streamHasExt = Regex("""\.[a-zA-Z0-9]{2,5}$""").containsMatchIn(curStream)
+                val streamHasExt = PATH_EXT_REGEX.containsMatchIn(curStream)
                 val curExtNorm = normalizeExtension(queryMap["extension"].orEmpty())
                 if (queryMap.containsKey("extension") && curExtNorm.isBlank()) {
                     queryMap["extension"] = normalizeExtension(fallbackExtension).ifBlank { "mp4" }
@@ -1490,12 +1901,51 @@ class StalkerPortalClient(
             }
         }
 
+        var currentPortal = portal
+        val strategyKey = "${portal.id}|${mediaType.apiType}"
+        val cachedStrategy = if (isAllRequest) winningAllStrategyCache[strategyKey] else null
+
+        // Fast path for ITV "All" without search: get_all_channels returns EVERY channel in a single
+        // HTTP roundtrip, instead of fetching only page 1 (14 channels) from get_ordered_list.
+        if (isAllRequest &&
+            mediaType == StalkerMediaType.ITV &&
+            safePage == 1 &&
+            searchQuery.isBlank() &&
+            cachedStrategy?.startsWith("ordered:") != true
+        ) {
+            val allParams = linkedMapOf(
+                "type" to "itv",
+                "action" to "get_all_channels",
+                "JsHttpRequest" to "1-xml"
+            )
+            val (allPortal, allBody) = executeAuthenticated(currentPortal, allParams, onSessionUpdated)
+            currentPortal = allPortal
+            val allParsed = parseCandidate(allPortal, allBody)
+            if (allParsed != null && allParsed.items.isNotEmpty()) {
+                winningAllStrategyCache[strategyKey] = "all_channels"
+                return allPortal to allBody
+            }
+        }
+
+        val initialParam = if (isAllRequest && cachedStrategy != null && cachedStrategy != "all_channels") {
+            cachedStrategy.removePrefix("ordered:").removeSuffix("_omit")
+        } else {
+            primaryId
+        }
+        val initialOmit = isAllRequest && cachedStrategy != null &&
+            (cachedStrategy.endsWith("_omit") || initialParam.isEmpty())
+
         var (updated, body) = executeAuthenticated(
-            portal,
-            buildRequestParams(primaryId),
+            currentPortal,
+            buildRequestParams(initialParam, omitOptionalFilters = initialOmit),
             onSessionUpdated
         )
         var parsed = parseCandidate(updated, body)
+
+        if (isAllRequest && parsed != null && parsed.items.isNotEmpty() && cachedStrategy == null) {
+            val token = if (initialOmit) "ordered:${initialParam}_omit" else "ordered:$initialParam"
+            winningAllStrategyCache[strategyKey] = token
+        }
 
         // Fallback: portals frequently expect type=vod for Series seasons/episodes or type=series for VOD shows
         if ((parsed == null || parsed.items.isEmpty()) &&
@@ -1517,23 +1967,25 @@ class StalkerPortalClient(
 
         // Fallback for "All" across ITV / VOD / SERIES when primary "*" or "0" yields empty items
         if ((parsed == null || parsed.items.isEmpty()) && isAllRequest) {
-            val allCandidates = listOf("*", "0", "").filter { it != primaryId }
+            val allCandidates = listOf("*", "0", "").filter { it != initialParam }
             for (cand in allCandidates) {
+                val omit = cand.isEmpty()
                 val (candPortal, candBody) = executeAuthenticated(
                     updated,
-                    buildRequestParams(cand, omitOptionalFilters = cand.isEmpty()),
+                    buildRequestParams(cand, omitOptionalFilters = omit),
                     onSessionUpdated
                 )
                 updated = candPortal
                 val candParsed = parseCandidate(candPortal, candBody)
                 if (candParsed != null && candParsed.items.isNotEmpty()) {
+                    winningAllStrategyCache[strategyKey] = if (omit) "ordered:${cand}_omit" else "ordered:$cand"
                     body = candBody
                     parsed = candParsed
                     break
                 }
             }
             // Some portals reject category="*" & genre="*" unless sortby/fav filters are omitted or all_channels is used
-            if ((parsed == null || parsed.items.isEmpty()) && primaryId == "*") {
+            if ((parsed == null || parsed.items.isEmpty()) && !initialOmit) {
                 val (cleanPortal, cleanBody) = executeAuthenticated(
                     updated,
                     buildRequestParams("*", omitOptionalFilters = true),
@@ -1542,22 +1994,11 @@ class StalkerPortalClient(
                 updated = cleanPortal
                 val cleanParsed = parseCandidate(cleanPortal, cleanBody)
                 if (cleanParsed != null && cleanParsed.items.isNotEmpty()) {
+                    winningAllStrategyCache[strategyKey] = "ordered:*_omit"
                     body = cleanBody
                     parsed = cleanParsed
                 }
             }
-        }
-
-        // Fallback: some ITV portals only respond on get_all_channels when get_ordered_list returns empty
-        if (mediaType == StalkerMediaType.ITV && safePage == 1 && searchQuery.isBlank() &&
-            (parsed == null || parsed.items.isEmpty())
-        ) {
-            val allParams = linkedMapOf(
-                "type" to "itv",
-                "action" to "get_all_channels",
-                "JsHttpRequest" to "1-xml"
-            )
-            return executeAuthenticated(updated, allParams, onSessionUpdated)
         }
 
         return updated to body
