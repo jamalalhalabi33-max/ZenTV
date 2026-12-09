@@ -372,7 +372,6 @@ class StalkerPortalClient(
             headers["User-Agent"] = profile.userAgent
             headers["X-User-Agent"] = profile.xUserAgent
             headers["Accept"] = "*/*"
-            headers["Connection"] = "keep-alive"
             val portalHost = extractHostKey(portal.endpointUrl ?: portal.portalUrl)
             val streamHost = if (!streamUrl.isNullOrBlank()) extractHostKey(streamUrl) else ""
             if (includeLiveSessionAuth) {

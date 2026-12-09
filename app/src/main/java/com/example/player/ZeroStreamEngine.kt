@@ -452,23 +452,25 @@ class ZeroStreamEngine(
                 .setBackBuffer(if (constrainedHeap) 5_000 else 10_000, true)
                 .build()
         } else {
+            val liveBuf = buildLiveBufferConfig(constrainedHeap)
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
                 .setBufferDurationsMs(
-                    if (constrainedHeap) 10_000 else 16_000,
-                    if (constrainedHeap) 20_000 else 32_000,
-                    1_200,
-                    2_000
+                    liveBuf.minBufferMs,
+                    liveBuf.maxBufferMs,
+                    liveBuf.bufferForPlaybackMs,
+                    liveBuf.bufferForPlaybackAfterRebufferMs
                 )
-                .setTargetBufferBytes(if (constrainedHeap) 14 * 1024 * 1024 else 32 * 1024 * 1024)
+                .setTargetBufferBytes(liveBuf.targetBufferBytes)
                 .setPrioritizeTimeOverSizeThresholds(true)
-                .setBackBuffer(0, false)
+                .setBackBuffer(liveBuf.backBufferMs, false)
                 .build()
         }
 
         val (capVideoW, capVideoH) = PlayerStreamHelpers.resolveDisplayCapSize(context)
         val downmixSurroundToStereo = PlayerStreamHelpers.shouldDownmixSurroundToStereo(context, forceStereoPcm)
         val isRealAmlogic = PlayerStreamHelpers.isAmlogicSoC()
+        val isTvDevice = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)
 
         val trackSelector = DefaultTrackSelector(context).apply {
             val builder = buildUponParameters()
@@ -493,6 +495,7 @@ class ZeroStreamEngine(
             preferUniversal8Bit = preferUniversal8Bit || forceSoftwareVideo,
             downmixSurroundToStereo = downmixSurroundToStereo,
             isRealAmlogic = isRealAmlogic,
+            isTvDevice = isTvDevice,
             silentAudioProcessor = silentAudioProcessor
         ).apply {
             setExtensionRendererMode(
@@ -505,7 +508,7 @@ class ZeroStreamEngine(
             setAllowedVideoJoiningTimeMs(5000L)
             setEnableDecoderFallback(true)
             setMediaCodecSelector(buildCodecSelector())
-            if (!isVodContent && !forceSoftwareVideo &&
+            if (!isVodContent && !forceSoftwareVideo && !isTvDevice &&
                 (!settings.amlogicFix || !isRealAmlogic) &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
             ) {
@@ -514,7 +517,7 @@ class ZeroStreamEngine(
         }
 
         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
-            .setInitialBitrateEstimate(20_000_000L)
+            .setInitialBitrateEstimate(if (isVodContent) 20_000_000L else 6_000_000L)
             .build()
 
         val audioAttributes = AudioAttributes.Builder()
@@ -532,7 +535,7 @@ class ZeroStreamEngine(
             .setPauseAtEndOfMediaItems(false)
             .setUsePlatformDiagnostics(false)
             .setVideoChangeFrameRateStrategy(
-                if (settings.autoFrameRate && !preferUniversal8Bit) {
+                if (settings.autoFrameRate && !preferUniversal8Bit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
                 } else {
                     C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
@@ -1398,6 +1401,7 @@ class ZeroStreamEngine(
         private val preferUniversal8Bit: Boolean,
         private val downmixSurroundToStereo: Boolean,
         private val isRealAmlogic: Boolean,
+        private val isTvDevice: Boolean,
         private val silentAudioProcessor: SilentAudioDetectorProcessor
     ) : DefaultRenderersFactory(context) {
         override fun buildAudioSink(
@@ -1406,8 +1410,8 @@ class ZeroStreamEngine(
             enableAudioTrackPlaybackParams: Boolean
         ): AudioSink {
             val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
-                .setMinPcmBufferDurationUs(200_000)
-                .setMaxPcmBufferDurationUs(600_000)
+                .setMinPcmBufferDurationUs(250_000)
+                .setMaxPcmBufferDurationUs(900_000)
                 .setPcmBufferMultiplicationFactor(4)
                 .build()
             val downmixProcessor = StereoDownmixAudioProcessor(enabled = downmixSurroundToStereo)
@@ -1455,8 +1459,8 @@ class ZeroStreamEngine(
                         deviceNeedsNoPostProcessWorkaround,
                         tunnelingAudioSessionId
                     )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isRealAmlogic) {
-                        // Priority 0 = realtime decoding clock without forcing 60-120fps operating-rate overdrive on low-end TVs
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isRealAmlogic && !isTvDevice) {
+                        // Priority 0 = realtime decoding clock on mobile without disturbing TV HDMI HAL scheduling
                         runCatching { mf.setInteger(MediaFormat.KEY_PRIORITY, 0) }
                     }
                     if (preferUniversal8Bit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -1499,6 +1503,26 @@ class ZeroStreamEngine(
                 maxRequestsPerHost = 16
             }
         }
+        internal data class LiveBufferConfig(
+            val minBufferMs: Int,
+            val maxBufferMs: Int,
+            val bufferForPlaybackMs: Int,
+            val bufferForPlaybackAfterRebufferMs: Int,
+            val targetBufferBytes: Int,
+            val backBufferMs: Int
+        )
+
+        internal fun buildLiveBufferConfig(constrainedHeap: Boolean): LiveBufferConfig {
+            return LiveBufferConfig(
+                minBufferMs = if (constrainedHeap) 12_000 else 16_000,
+                maxBufferMs = if (constrainedHeap) 24_000 else 32_000,
+                bufferForPlaybackMs = 1_500,
+                bufferForPlaybackAfterRebufferMs = 800,
+                targetBufferBytes = if (constrainedHeap) 20 * 1024 * 1024 else 32 * 1024 * 1024,
+                backBufferMs = if (constrainedHeap) 2_000 else 4_000
+            )
+        }
+
         private val liveSharedBaseClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .dns(FastDns)
@@ -1507,7 +1531,7 @@ class ZeroStreamEngine(
                 .retryOnConnectionFailure(true)
                 .followRedirects(true)
                 .followSslRedirects(true)
-                .protocols(listOf(Protocol.HTTP_1_1))
+                .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
                 .build()
         }
 

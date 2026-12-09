@@ -4295,7 +4295,11 @@ class MainActivity : FragmentActivity() {
                             return@launch
                         }
                         val m3u8Url = settingsManager.applyLiveM3u8Preference(streamUrl, isVod = false, forceM3u8 = true)
-                        val headers = StalkerPortalClient.buildStreamPlaybackHeaders(updatedPortal, m3u8Url)
+                        val headers = StalkerPortalClient.buildStreamPlaybackHeaders(
+                            updatedPortal,
+                            m3u8Url,
+                            includeLiveSessionAuth = true
+                        )
                         val playbackCtx = StalkerPlaybackContext.from(
                             portal = updatedPortal,
                             item = target.item,

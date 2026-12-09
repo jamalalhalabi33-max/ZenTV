@@ -55,6 +55,8 @@ object FastDns : Dns {
 
     fun prewarm(hostname: String) {
         if (hostname.isBlank()) return
+        val isIpLiteral = hostname.all { it.isDigit() || it == '.' } || hostname.contains(':')
+        if (isIpLiteral) return
         val existing = cache[hostname]
         if (existing != null && System.currentTimeMillis() - existing.timestampMs < TTL_MS) return
 

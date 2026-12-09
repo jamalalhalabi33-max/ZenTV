@@ -34,23 +34,9 @@ class AutoFrameRateHelper(private val activity: Activity) {
         Log.d(tag, "Applying Auto Frame Rate for video fps: $frameRate (surfaceValid=$hasValidSurface)")
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (hasValidSurface) {
-                try {
-                    val compatibility = Surface.FRAME_RATE_COMPATIBILITY_DEFAULT
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        surface!!.setFrameRate(
-                            frameRate,
-                            compatibility,
-                            Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS
-                        )
-                    } else {
-                        surface!!.setFrameRate(frameRate, compatibility)
-                    }
-                    lastAppliedFps = frameRate
-                } catch (e: Exception) {
-                    Log.w(tag, "Failed to set surface frame rate: ${e.message}")
-                }
-            }
+            // API 31+ uses ExoPlayer's native VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS;
+            // API 30 lacks seamless Surface.setFrameRate and causes HDMI stalls/black-frames on TVs.
+            lastAppliedFps = frameRate
             return
         }
 

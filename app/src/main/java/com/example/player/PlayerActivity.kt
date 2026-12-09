@@ -975,6 +975,7 @@ class PlayerActivity : AppCompatActivity() {
         stalkerStoppedNotified = false
 
         stalkerKeepAliveJob = lifecycleScope.launch(Dispatchers.IO) {
+            delay(650L)
             if (!isActive) return@launch
             val db = ZenDatabaseHelper.getInstance(applicationContext)
             var currentPortal = db.getStalkerPortalById(ctx.portalId) ?: ctx.toPortal()
@@ -992,7 +993,9 @@ class PlayerActivity : AppCompatActivity() {
                 watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(currentPortal.id),
                 stbModel = currentPortal.stbModel
             )
-            syncStalkerPlaybackHeaders(currentPortal)
+            if (currentPortal.endpointUrl != ctx.endpointUrl || currentPortal.lastToken != ctx.lastToken) {
+                syncStalkerPlaybackHeaders(currentPortal)
+            }
             var lastTelemetryElapsedMs = android.os.SystemClock.elapsedRealtime()
 
             while (isActive) {

@@ -6923,5 +6923,64 @@ class ExampleRobolectricTest {
         assertEquals("0-byte immediate EOF must refresh token on attempt 0", 1, tsResolverCalls)
         tsDs.close()
     }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun `Android TV live buffer config avoids 2s rebuffer stall loop and initializes cleanly on Leanback TV`() {
+        val tvConfig = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(constrainedHeap = true)
+        val highMemConfig = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(constrainedHeap = false)
+
+        assertTrue("TV constrained heap must keep at least 12s minBuffer", tvConfig.minBufferMs >= 12_000)
+        assertTrue("TV constrained heap must keep at least 20MB target buffer", tvConfig.targetBufferBytes >= 20 * 1024 * 1024)
+        assertTrue("TV constrained heap must keep positive back-buffer", tvConfig.backBufferMs >= 2_000)
+        assertTrue(
+            "Rebuffer resume threshold must stay under 1s so TV streams don't freeze 2-3s per underrun",
+            tvConfig.bufferForPlaybackAfterRebufferMs <= 1_000
+        )
+        assertTrue("High-memory config should keep >= TV buffer", highMemConfig.minBufferMs >= tvConfig.minBufferMs)
+
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
+        shadowPm.setSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK, true)
+        assertTrue(com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context))
+
+        val settings = com.example.settings.SettingsManager(context).getSettings()
+        val tvLiveEngine = com.example.player.ZeroStreamEngine(
+            context = context,
+            settings = settings,
+            isVodContent = false
+        )
+        val player = tvLiveEngine.initPlayer()
+        assertNotNull(player)
+        val m3u8Item = tvLiveEngine.buildMediaItem(android.net.Uri.parse("http://198.51.100.20/live/42.m3u8"))
+        assertEquals(androidx.media3.common.MimeTypes.APPLICATION_M3U8, m3u8Item.localConfiguration?.mimeType)
+        tvLiveEngine.release()
+    }
+
+    @Test
+    fun `StalkerPortalClient buildStreamPlaybackHeaders omits HTTP2-forbidden Connection header`() {
+        val portal = com.example.data.stalker.StalkerPortal(
+            id = "7",
+            name = "TestTV",
+            portalUrl = "http://portal.example.tv/c/",
+            endpointUrl = "http://portal.example.tv/stalker_portal/server/load.php",
+            macAddress = "00:1A:79:AA:BB:CC",
+            serialNumber = "SN123",
+            deviceId = "DEV123",
+            stbModel = "MAG254",
+            lastToken = "tok123"
+        )
+        val headers = com.example.data.stalker.StalkerPortalClient.buildStreamPlaybackHeaders(
+            portal = portal,
+            streamUrl = "https://portal.example.tv/live/10.m3u8",
+            includeLiveSessionAuth = true
+        )
+        assertFalse(
+            "Must not inject Connection: keep-alive header that violates HTTP/2 RFC 7540",
+            headers.keys.any { it.equals("Connection", ignoreCase = true) }
+        )
+        assertEquals("Bearer tok123", headers["Authorization"])
+        assertTrue(headers["Cookie"]?.contains("00:1A:79:AA:BB:CC") == true)
+    }
 }
 
