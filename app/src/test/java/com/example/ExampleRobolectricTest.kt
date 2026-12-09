@@ -6471,5 +6471,99 @@ class ExampleRobolectricTest {
         assertTrue(items.none { it is com.example.ui.adapter.FavoriteListItem.Header })
         assertTrue("Category must sit directly at index 0", items.firstOrNull() is com.example.ui.adapter.FavoriteListItem.CategoryItem)
     }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun `FastStreamFixingEngine detects stuck frame and immediately triggers micro-nudge or live edge snap with zero false positives`() {
+        var mockPlayWhenReady = true
+        var mockPlaybackState = androidx.media3.common.Player.STATE_READY
+        var mockCurrentPosition = 10_000L
+        var mockBufferedPosition = 10_200L
+        val seekToCalls = mutableListOf<Long>()
+        var seekToDefaultCalls = 0
+        var playCalls = 0
+        var refreshCalls = 0
+
+        val fakePlayer = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getPlayWhenReady" -> mockPlayWhenReady
+                "getPlaybackState" -> mockPlaybackState
+                "getCurrentPosition" -> mockCurrentPosition
+                "getBufferedPosition" -> mockBufferedPosition
+                "seekTo" -> {
+                    if (args != null && args.size == 1 && args[0] is Long) {
+                        seekToCalls.add(args[0] as Long)
+                    }
+                    null
+                }
+                "seekToDefaultPosition" -> {
+                    seekToDefaultCalls++
+                    null
+                }
+                "play" -> {
+                    playCalls++
+                    null
+                }
+                else -> null
+            }
+        } as androidx.media3.common.Player
+
+        val fixingEngine = com.example.player.FastStreamFixingEngine(
+            player = fakePlayer,
+            handler = android.os.Handler(android.os.Looper.getMainLooper()),
+            isLiveStream = { true },
+            onSeamlessRefreshNeeded = { refreshCalls++ }
+        )
+
+        // 1. Not started -> evaluate returns false
+        assertFalse(fixingEngine.evaluate(10_000L))
+
+        fixingEngine.start(10_000L)
+
+        // 2. Initial state before first frame: during initial grace period with STATE_BUFFERING, evaluate returns false
+        mockPlaybackState = androidx.media3.common.Player.STATE_BUFFERING
+        assertFalse(fixingEngine.evaluate(10_500L))
+
+        // 3. First frame rendered and in STATE_READY
+        mockPlaybackState = androidx.media3.common.Player.STATE_READY
+        fixingEngine.onFrameRendered(10_600L)
+
+        // 4. Normal playback advancing: position changes on each check -> returns false (zero false positives)
+        mockCurrentPosition = 10_100L
+        assertFalse(fixingEngine.evaluate(11_000L))
+        mockCurrentPosition = 10_350L
+        assertFalse(fixingEngine.evaluate(11_250L))
+
+        // 5. Stuck frame at live edge (buffer < 500ms): position does not advance for >= 900ms (11_250 -> 12_200 = 950ms)
+        mockBufferedPosition = 10_500L
+        val fixedLiveEdge = fixingEngine.evaluate(12_200L)
+        assertTrue("Stuck frame at live edge must trigger instant snap to live edge", fixedLiveEdge)
+        assertEquals(1, seekToDefaultCalls)
+        assertEquals(1, playCalls)
+
+        // 6. Anti-flapping cooldown: immediate next tick within 1.2s returns false
+        assertFalse(fixingEngine.evaluate(12_500L))
+
+        // 7. Stuck frame with buffer available ahead (>= 500ms):
+        mockBufferedPosition = 11_500L
+        val fixedDecoderNudge = fixingEngine.evaluate(13_500L)
+        assertTrue("Stuck frame with buffer available ahead must trigger micro-nudge", fixedDecoderNudge)
+        assertEquals(1, seekToCalls.size)
+        assertEquals(10_350L + 40L, seekToCalls[0])
+
+        // 8. Persistent stall (consecutiveFixCount >= 2 after repeated stall) -> triggers seamless refresh
+        val fixedRefresh = fixingEngine.evaluate(15_000L) // 1.5s after decoder nudge, consecutiveFixCount is 2
+        assertTrue("Persistent stuck frame after consecutive fixes must trigger seamless refresh", fixedRefresh)
+        assertEquals(1, refreshCalls)
+
+        // 9. User paused stream: playWhenReady = false -> evaluate returns false (no intervention)
+        mockPlayWhenReady = false
+        assertFalse(fixingEngine.evaluate(17_000L))
+
+        fixingEngine.stop()
+    }
 }
 

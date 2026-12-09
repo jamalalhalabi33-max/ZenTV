@@ -171,6 +171,9 @@ class ZeroStreamEngine(
     private var pendingErrorRetryRunnable: Runnable? = null
     private val silentAudioProcessor = SilentAudioDetectorProcessor()
     private var silentAudioWatchdog: SilentAudioWatchdog? = null
+    @androidx.annotation.VisibleForTesting
+    internal var streamFixingEngine: FastStreamFixingEngine? = null
+        private set
 
     private val watchdogRunnable = object : Runnable {
         override fun run() {
@@ -505,6 +508,17 @@ class ZeroStreamEngine(
                 triggerAudioSoftwareFallback(exo, reason)
             }
         ).also { it.start() }
+
+        if (!isVodContent) {
+            streamFixingEngine = FastStreamFixingEngine(
+                player = exo,
+                handler = handler,
+                isLiveStream = { !isVodContent && !isStaticLongVod(exo) },
+                onSeamlessRefreshNeeded = {
+                    triggerZeroMsRefresh(forceImmediate = true, resolveFreshUrl = false)
+                }
+            )
+        }
 
         setupPlayerListeners(exo)
         player = exo
@@ -891,6 +905,7 @@ class ZeroStreamEngine(
                 renderTimeMs: Long
             ) {
                 silentAudioWatchdog?.onVideoFrameRendered()
+                streamFixingEngine?.onFrameRendered()
             }
 
             override fun onAudioSinkError(
@@ -1129,6 +1144,7 @@ class ZeroStreamEngine(
             exo.playWhenReady = true
             if (!isVodContent) {
                 startWatchdog()
+                streamFixingEngine?.start()
             }
         }
     }
@@ -1285,6 +1301,8 @@ class ZeroStreamEngine(
         engineScope = null
         silentAudioWatchdog?.stop()
         silentAudioWatchdog = null
+        streamFixingEngine?.stop()
+        streamFixingEngine = null
         stopWatchdog()
         pendingErrorRetryRunnable = null
         handler.removeCallbacksAndMessages(null)
@@ -1447,8 +1465,8 @@ class ZeroStreamEngine(
             return LiveBufferConfig(
                 minBufferMs = if (constrainedHeap) 15_000 else 20_000,
                 maxBufferMs = if (constrainedHeap) 32_000 else 45_000,
-                bufferForPlaybackMs = 1_500,
-                bufferForPlaybackAfterRebufferMs = 1_000,
+                bufferForPlaybackMs = 1_000,
+                bufferForPlaybackAfterRebufferMs = 350,
                 targetBufferBytes = if (constrainedHeap) 24 * 1024 * 1024 else 40 * 1024 * 1024,
                 backBufferMs = if (constrainedHeap) 2_000 else 4_000
             )
