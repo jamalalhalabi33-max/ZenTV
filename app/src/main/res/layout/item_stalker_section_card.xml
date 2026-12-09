@@ -7,7 +7,7 @@
     android:background="@drawable/bg_card_channel"
     android:clickable="true"
     android:focusable="true"
-    android:focusableInTouchMode="true"
+    android:focusableInTouchMode="false"
     android:gravity="center"
     android:orientation="vertical"
     android:padding="18dp">

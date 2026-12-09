@@ -17,7 +17,6 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.R
-import com.example.ai.ChannelLogoEnricher
 import com.example.data.db.ZenDatabaseHelper
 import com.example.data.image.TvImageLoader
 import com.example.data.search.SearchMatcher
@@ -832,10 +831,6 @@ class StalkerController(
 
             if (useCachedCategoryMode && favId != null && hasLocalCatItems) {
                 displayCachedFavoriteCategory(favId, focusGrid = focusGrid)
-                ChannelLogoEnricher.enqueueMissingLogos(activity, activity.lifecycleScope, priorityFavCategoryId = favId) {
-                    refreshVisibleCachedCategoryLogos()
-                    onFavoritesDirty()
-                }
                 return@launch
             }
 
@@ -2225,14 +2220,6 @@ class StalkerController(
                         }
                         cacheStalkerFavoriteCategoryInBackground(fav.id, portal, cat)
                     }
-                    ChannelLogoEnricher.enqueueMissingLogos(
-                        context = activity,
-                        scope = activity.lifecycleScope,
-                        priorityFavCategoryId = fav.id
-                    ) {
-                        refreshVisibleCachedCategoryLogos()
-                        onFavoritesDirty()
-                    }
                 }
                 StalkerItemKind.FOLDER, StalkerItemKind.SHOW -> {
                     returnToFavoritesOnBack = true
@@ -2452,14 +2439,6 @@ class StalkerController(
                         }
                         .awaitAll()
                 }
-                ChannelLogoEnricher.enqueueMissingLogos(
-                    context = activity,
-                    scope = activity.lifecycleScope,
-                    priorityFavCategoryId = favKey
-                ) {
-                    refreshVisibleCachedCategoryLogos()
-                    onFavoritesDirty()
-                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
@@ -2668,10 +2647,6 @@ class StalkerController(
                     val imgHeaders = StalkerPortalClient.buildImageHeaders(portal)
                     activity.lifecycleScope.launch(Dispatchers.IO) {
                         loader.cacheFavoriteLogoPermanently(activity, result.logoUrl, imgHeaders)
-                        ChannelLogoEnricher.enqueueMissingLogos(activity, activity.lifecycleScope) {
-                            refreshVisibleCachedCategoryLogos()
-                            onFavoritesDirty()
-                        }
                     }
                 } else {
                     withContext(Dispatchers.IO) {
@@ -2729,14 +2704,6 @@ class StalkerController(
                         loader.cacheFavoriteLogo(activity, addRes.logoUrl)
                         activity.lifecycleScope.launch(Dispatchers.IO) {
                             loader.cacheFavoriteLogoPermanently(activity, addRes.logoUrl, headers)
-                            ChannelLogoEnricher.enqueueMissingLogos(
-                                context = activity,
-                                scope = activity.lifecycleScope,
-                                priorityFavCategoryId = dest.favCategoryId
-                            ) {
-                                refreshVisibleCachedCategoryLogos()
-                                onFavoritesDirty()
-                            }
                         }
                     }
                 }

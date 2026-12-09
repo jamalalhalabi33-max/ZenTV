@@ -1342,192 +1342,8 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `Settings Gemini API key for Channel Logo AI persists, PlayerAdapter shows SET KEY and CONFIGURED, and dialog Test plus Save work`() {
-        val context = androidx.appcompat.view.ContextThemeWrapper(
-            ApplicationProvider.getApplicationContext(),
-            R.style.Theme_ZenTV
-        )
-        val settingsManager = com.example.data.settings.SettingsManager(context)
-        settingsManager.setGeminiApiKey("")
-        assertEquals("", settingsManager.getGeminiApiKey())
-
-        val players = settingsManager.getInstalledVideoPlayers()
-        val adapter = com.example.ui.adapter.PlayerAdapter(onPlayerSelected = {})
-        adapter.submitData(
-            newList = players,
-            currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
-            liveM3u8Enabled = false,
-            geminiApiKey = ""
-        )
-
-        // 3 chunk section headers + installed players + 6 settings rows
-        assertEquals(players.size + 9, adapter.itemCount)
-        val geminiIdx = adapter.itemCount - 1
-        val parent = android.widget.FrameLayout(context)
-        val holder = adapter.onCreateViewHolder(parent, adapter.getItemViewType(geminiIdx))
-        adapter.onBindViewHolder(holder, geminiIdx)
-        val tvTitle = holder.itemView.findViewById<android.widget.TextView>(R.id.tv_player_name)
-        val tvBadge = holder.itemView.findViewById<android.widget.TextView>(R.id.tv_player_selected)
-        val ivChevron = holder.itemView.findViewById<android.view.View>(R.id.iv_setting_chevron)
-        assertEquals("SET KEY", tvBadge.text.toString())
-        assertEquals("Channel Logo AI", tvTitle.text.toString())
-        assertEquals(android.view.View.VISIBLE, ivChevron.visibility)
-
-        settingsManager.setGeminiApiKey("  AIzaSyDemoTestKey9876  ")
-        assertEquals("AIzaSyDemoTestKey9876", settingsManager.getGeminiApiKey())
-
-        adapter.updateGeminiApiKey(settingsManager.getGeminiApiKey())
-        adapter.onBindViewHolder(holder, geminiIdx)
-        assertEquals("CONFIGURED", tvBadge.text.toString())
-
-        // Verify GeminiApiKeyDialog Test Key (with google_search tool) & Save Key + GeminiApiWebSearchLogoProvider
-        var capturedApiKey = ""
-        var capturedReqBody = ""
-        val serverSocket = java.net.ServerSocket(0)
-        val port = serverSocket.localPort
-        val serverThread = Thread {
-            while (!serverSocket.isClosed) {
-                try {
-                    val sock = serverSocket.accept()
-                    val reader = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream()))
-                    var contentLength = 0
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isEmpty()) break
-                        if (line.startsWith("Content-Length:", ignoreCase = true)) {
-                            contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
-                        }
-                        if (line.startsWith("x-goog-api-key:", ignoreCase = true)) {
-                            capturedApiKey = line.substringAfter(":").trim()
-                        }
-                    }
-                    val bodyChars = CharArray(contentLength)
-                    var readTotal = 0
-                    while (readTotal < contentLength) {
-                        val r = reader.read(bodyChars, readTotal, contentLength - readTotal)
-                        if (r < 0) break
-                        readTotal += r
-                    }
-                    capturedReqBody = String(bodyChars, 0, readTotal)
-
-                    val (statusLine, respJson) = when {
-                        capturedApiKey == "INVALID_KEY" -> {
-                            "HTTP/1.1 400 Bad Request" to """{"error":{"code":400,"message":"API key not valid."}}"""
-                        }
-                        capturedReqBody.contains("Official transparent PNG", ignoreCase = true) ||
-                            capturedReqBody.contains("ESPN", ignoreCase = true) -> {
-                            "HTTP/1.1 200 OK" to """
-                                {
-                                  "candidates": [{
-                                    "content": {
-                                      "parts": [{"text": "https://github.com/tv-logo/tv-logos/blob/main/countries/united-states/espn-us.png"}]
-                                    },
-                                    "groundingMetadata": {
-                                      "groundingChunks": [
-                                        {"web": {"uri": "https://upload.wikimedia.org/wikipedia/commons/2/2f/ESPN_wordmark.png"}}
-                                      ]
-                                    }
-                                  }]
-                                }
-                            """.trimIndent()
-                        }
-                        else -> {
-                            "HTTP/1.1 200 OK" to """{"candidates":[{"content":{"parts":[{"text":"OK"}]}}]}"""
-                        }
-                    }
-
-                    val bytes = respJson.toByteArray(Charsets.UTF_8)
-                    val out = sock.getOutputStream()
-                    out.write(
-                        ("$statusLine\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n")
-                            .toByteArray(Charsets.UTF_8)
-                    )
-                    out.write(bytes)
-                    out.flush()
-                    sock.close()
-                } catch (_: Throwable) {
-                    break
-                }
-            }
-        }
-        serverThread.isDaemon = true
-        serverThread.start()
-
-        try {
-            val mockUrl = "http://127.0.0.1:$port/v1beta/models/gemini-3.1-flash-lite:generateContent"
-            assertEquals(
-                "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent",
-                com.example.ai.GeminiApiWebSearchLogoProvider.endpointForModel(
-                    com.example.ai.GeminiApiWebSearchLogoProvider.PRIMARY_MODEL
-                )
-            )
-
-            var savedKey = ""
-            val dialog = com.example.ui.dialog.GeminiApiKeyDialog(
-                context = context,
-                initialKey = "",
-                testEndpointOverride = mockUrl,
-                onSaveKey = { savedKey = it }
-            )
-            dialog.show()
-            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-
-            // D-pad DOWN from EditText jumps cleanly to Test button
-            dialog.etApiKey.requestFocus()
-            dialog.etApiKey.dispatchKeyEvent(
-                android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN)
-            )
-            assertTrue(dialog.btnTest.hasFocus())
-
-            dialog.etApiKey.setText("INVALID_KEY")
-            dialog.btnTest.performClick()
-            val failDeadline = System.currentTimeMillis() + 3000L
-            while (System.currentTimeMillis() < failDeadline &&
-                !dialog.tvStatus.text.toString().contains("API key not valid")
-            ) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-                Thread.sleep(25L)
-            }
-            assertTrue(dialog.tvStatus.text.toString().contains("API key not valid"))
-
-            dialog.etApiKey.setText("VALID_LOGO_KEY_31")
-            dialog.btnTest.performClick()
-            val okDeadline = System.currentTimeMillis() + 3000L
-            while (System.currentTimeMillis() < okDeadline &&
-                !dialog.tvStatus.text.toString().contains("Connected (gemini-3.1-flash-lite)")
-            ) {
-                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-                Thread.sleep(25L)
-            }
-            assertTrue(dialog.tvStatus.text.toString().contains("Connected (gemini-3.1-flash-lite)"))
-            assertEquals("VALID_LOGO_KEY_31", capturedApiKey)
-            assertTrue("Google Search grounding tool must be enabled", capturedReqBody.contains("\"google_search\""))
-
-            dialog.etApiKey.setText("  VALID_LOGO_KEY_31  ")
-            dialog.btnSave.performClick()
-            assertEquals("VALID_LOGO_KEY_31", savedKey)
-
-            // Verify GeminiApiWebSearchLogoProvider finds grounded PNGs and converts GitHub blob -> raw
-            val provider = com.example.ai.GeminiApiWebSearchLogoProvider(
-                apiKey = savedKey,
-                endpointOverride = mockUrl
-            )
-            val urls = kotlinx.coroutines.runBlocking {
-                provider.findPngLogoUrls("ESPN", "Sports")
-            }
-            assertTrue(urls.contains("https://raw.githubusercontent.com/tv-logo/tv-logos/main/countries/united-states/espn-us.png"))
-            assertTrue(urls.contains("https://upload.wikimedia.org/wikipedia/commons/2/2f/ESPN_wordmark.png"))
-            assertTrue(capturedReqBody.contains("\"google_search\""))
-        } finally {
-            runCatching { serverSocket.close() }
-        }
-    }
-
-    @Test
     fun `FastSubtitleTranslator translates rapidly without API key while preserving exact cue timings`() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val settingsManager = com.example.data.settings.SettingsManager(context)
-        settingsManager.setGeminiApiKey("")
 
         // Local mock HTTP translate server verifying FastSubtitleTranslator micro-batch + urgent streaming + marker recovery
         val batchesSeen = mutableListOf<String>()
@@ -2186,290 +2002,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `Favorite categories cache M3U & Stalker items offline and AI PNG enricher permanently caches missing logos once without overwriting provider logos`() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val db = ZenDatabaseHelper.getInstance(context)
-        val imageLoader = com.example.data.image.TvImageLoader.get(context)
-
-        // Valid 96x96 transparent PNG bytes (within 48..2048 px) + fake HTML page served on local HTTP server
-        val validPngBytes = run {
-            val bmp = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
-            val baos = java.io.ByteArrayOutputStream()
-            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, baos)
-            baos.toByteArray()
-        }
-        val fakeHtml = "<!DOCTYPE html><html><body>Not an image</body></html>".toByteArray(Charsets.UTF_8)
-
-        val serverSocket = java.net.ServerSocket(0)
-        val port = serverSocket.localPort
-        val serverThread = Thread {
-            while (!serverSocket.isClosed) {
-                try {
-                    val sock = serverSocket.accept()
-                    val reader = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream()))
-                    val reqLine = reader.readLine() ?: continue
-                    while (true) {
-                        val line = reader.readLine() ?: break
-                        if (line.isEmpty()) break
-                    }
-                    val path = reqLine.split(" ").getOrNull(1).orEmpty()
-                    val out = sock.getOutputStream()
-                    if (path.contains("broken.png")) {
-                        val hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: ${fakeHtml.size}\r\nConnection: close\r\n\r\n"
-                        out.write(hdr.toByteArray(Charsets.US_ASCII))
-                        out.write(fakeHtml)
-                    } else {
-                        val hdr = "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${validPngBytes.size}\r\nConnection: close\r\n\r\n"
-                        out.write(hdr.toByteArray(Charsets.US_ASCII))
-                        out.write(validPngBytes)
-                    }
-                    out.flush()
-                    sock.close()
-                } catch (_: Throwable) {
-                    break
-                }
-            }
-        }
-        serverThread.isDaemon = true
-        serverThread.start()
-
-        try {
-            db.writableDatabase.delete(ZenDatabaseHelper.TABLE_PLAYLISTS, null, null)
-            db.writableDatabase.delete(ZenDatabaseHelper.TABLE_FAVORITE_CHANNELS, null, null)
-            db.writableDatabase.delete(ZenDatabaseHelper.TABLE_FAVORITE_CATEGORIES, null, null)
-            db.writableDatabase.delete(ZenDatabaseHelper.TABLE_CACHED_FAV_CAT_ITEMS, null, null)
-            db.writableDatabase.delete(ZenDatabaseHelper.TABLE_CHANNEL_LOGO_AI_CACHE, null, null)
-            db.writableDatabase.delete(ZenDatabaseHelper.TABLE_STALKER_PORTALS, null, null)
-            db.writableDatabase.delete(ZenDatabaseHelper.TABLE_STALKER_FAVORITES, null, null)
-
-            val providerLogoUrl = "http://127.0.0.1:$port/provider_logo.png"
-            val brokenHtmlUrl = "http://127.0.0.1:$port/broken.png"
-            val aiResolvedUrl = "http://127.0.0.1:$port/espn_verified.png"
-
-            // M3U playlist with 1 direct fav missing logo, 1 M3U fav category with mixed provider + missing logo
-            val m3uPl = Playlist("pl_ai_test", "M3U Cache Pack", "URL", "http://example.com/pl.m3u", 3)
-            val m3uChWithLogo = Channel("m3u_1", m3uPl.id, m3uPl.name, "CNN HD", providerLogoUrl, "News", "http://s/1.ts", isFavorite = false, sortOrder = 1)
-            val m3uChMissing1 = Channel("m3u_2", m3uPl.id, m3uPl.name, "US: ESPN HD", null, "Sports", "http://s/2.ts", isFavorite = false, sortOrder = 2)
-            val m3uChDirectMissing = Channel("m3u_3", m3uPl.id, m3uPl.name, "ESPN FHD", null, "Sports", "http://s/3.ts", isFavorite = true, sortOrder = 3)
-            db.insertPlaylist(m3uPl, listOf(m3uChWithLogo, m3uChMissing1, m3uChDirectMissing))
-            db.setFavorite(m3uChDirectMissing.id, true)
-
-            val m3uFavCatId = db.buildFavoriteCategoryId(m3uPl.id, "Sports", false)
-            db.toggleFavoriteCategory(m3uPl.id, m3uPl.name, "Sports", false, 2)
-            db.saveCachedFavoriteCategoryM3uItems(m3uFavCatId, listOf(m3uChWithLogo, m3uChMissing1))
-
-            // Stalker portal + favorited category cached items
-            val portal = com.example.data.stalker.StalkerPortal(
-                id = "stk_ai_test",
-                name = "Stalker Pack",
-                portalUrl = "http://stk.example.com",
-                endpointUrl = null,
-                macAddress = "00:1A:79:00:00:01",
-                serialNumber = "S1",
-                deviceId = "D1",
-                lastToken = null
-            )
-            db.insertStalkerPortal(portal)
-            val stkFavCatId = db.buildStalkerFavoriteId(
-                portal.id,
-                com.example.data.stalker.StalkerMediaType.ITV,
-                com.example.data.stalker.StalkerItemKind.CATEGORY,
-                "cat_sports"
-            )
-            val stkWithLogo = com.example.data.stalker.StalkerMediaItem(
-                id = "s_1",
-                portalId = portal.id,
-                mediaType = com.example.data.stalker.StalkerMediaType.ITV,
-                kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
-                name = "BBC One",
-                cmd = "ffmpeg http://s/bbc.ts",
-                logoUrl = providerLogoUrl,
-                categoryId = "cat_sports"
-            )
-            val stkMissing = com.example.data.stalker.StalkerMediaItem(
-                id = "s_2",
-                portalId = portal.id,
-                mediaType = com.example.data.stalker.StalkerMediaType.ITV,
-                kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
-                name = "ESPN [4K]",
-                cmd = "ffmpeg http://s/espn.ts",
-                logoUrl = null,
-                categoryId = "cat_sports"
-            )
-            db.saveCachedFavoriteCategoryStalkerItems(stkFavCatId, portal, listOf(stkWithLogo, stkMissing))
-
-            // Candidate list must exclude provider-logo channels
-            val initialCandidates = db.getChannelsNeedingAiLogo(limit = 50)
-            assertFalse(initialCandidates.any { it.rowId == "${m3uFavCatId}::m3u::${m3uChWithLogo.id}" })
-            assertTrue(initialCandidates.any { it.rowId == m3uChDirectMissing.id })
-            assertTrue(initialCandidates.any { it.rowId == "${m3uFavCatId}::m3u::${m3uChMissing1.id}" })
-
-            // Atomic guard refuses to overwrite provider-logo row
-            assertFalse(
-                db.applyAiResolvedChannelLogo(
-                    ZenDatabaseHelper.TABLE_CACHED_FAV_CAT_ITEMS,
-                    "${m3uFavCatId}::m3u::${m3uChWithLogo.id}",
-                    aiResolvedUrl,
-                    ZenDatabaseHelper.LOGO_STATUS_RESOLVED
-                )
-            )
-
-            val searchCalls = java.util.concurrent.atomic.AtomicInteger(0)
-            val mockSearch = object : com.example.ai.LogoWebSearchProvider {
-                override suspend fun findPngLogoUrls(channelName: String, categoryHint: String?): List<String> {
-                    searchCalls.incrementAndGet()
-                    // Return HTML broken link first, then valid PNG link
-                    return listOf(brokenHtmlUrl, aiResolvedUrl)
-                }
-            }
-
-            // Without an API key (searchProvider == null), prewarm runs but missing channels remain UNCHECKED
-            val prewarmOnlyUpdated = kotlinx.coroutines.runBlocking {
-                com.example.ai.ChannelLogoEnricher.processPendingCandidates(
-                    context = context,
-                    db = db,
-                    imageLoader = imageLoader,
-                    searchProvider = null
-                )
-            }
-            assertEquals(0, prewarmOnlyUpdated)
-            assertEquals(initialCandidates.size, db.getChannelsNeedingAiLogo(limit = 50).size)
-
-            val updatedCount = kotlinx.coroutines.runBlocking {
-                com.example.ai.ChannelLogoEnricher.processPendingCandidates(
-                    context = context,
-                    db = db,
-                    imageLoader = imageLoader,
-                    searchProvider = mockSearch
-                )
-            }
-
-            // "US: ESPN HD", "ESPN FHD", "ESPN [4K]" normalize to "espn" -> ONLY 1 AI search call total!
-            assertEquals("Duplicate normalized names must trigger only 1 AI search", 1, searchCalls.get())
-            assertEquals("All 3 missing-logo favorite/cached rows should be enriched", 3, updatedCount)
-
-            // Verify verified PNG was saved permanently on disk (and fake HTML URL was NOT saved)
-            assertNull(imageLoader.getExistingPermanentLogoFile(context, brokenHtmlUrl))
-            val permFile = imageLoader.getExistingPermanentLogoFile(context, aiResolvedUrl)
-            assertNotNull("AI PNG logo must be stored permanently on disk", permFile)
-            assertTrue(permFile!!.exists() && permFile.length() >= validPngBytes.size)
-            val providerPermFile = imageLoader.getExistingPermanentLogoFile(context, providerLogoUrl)
-            assertNotNull("Provider favorite logo must also be prewarmed permanently", providerPermFile)
-
-            // Verify provider logo untouched & cached items hydrated with AI PNG logo
-            val cachedM3u = db.getCachedFavoriteCategoryM3uChannels(m3uFavCatId)
-            assertEquals(2, cachedM3u.size)
-            assertEquals(providerLogoUrl, cachedM3u.first { it.id == m3uChWithLogo.id }.logoUrl)
-            assertEquals(aiResolvedUrl, cachedM3u.first { it.id == m3uChMissing1.id }.logoUrl)
-
-            val cachedStk = db.getCachedFavoriteCategoryStalkerItems(stkFavCatId)
-            assertEquals(2, cachedStk.size)
-            assertEquals(providerLogoUrl, cachedStk.first { it.id == "s_1" }.logoUrl)
-            assertEquals(aiResolvedUrl, cachedStk.first { it.id == "s_2" }.logoUrl)
-
-            val favChannels = db.getFavorites()
-            assertEquals(aiResolvedUrl, favChannels.first { it.id == m3uChDirectMissing.id }.logoUrl)
-
-            // Second run must invoke 0 AI searches and 0 updates (strictly never re-adds/re-checks)
-            val secondUpdated = kotlinx.coroutines.runBlocking {
-                com.example.ai.ChannelLogoEnricher.processPendingCandidates(
-                    context = context,
-                    db = db,
-                    imageLoader = imageLoader,
-                    searchProvider = mockSearch
-                )
-            }
-            assertEquals("Re-running enricher must make 0 AI searches", 1, searchCalls.get())
-            assertEquals("Re-running enricher must modify 0 rows", 0, secondUpdated)
-        } finally {
-            runCatching { serverSocket.close() }
-        }
-    }
-
-    @Test
-    fun `AI logo batching queries 3 to 4 channels per request and parses JSON response with PNG and JPG fallbacks`() {
-        val candidates = listOf(
-            com.example.data.db.LogoEnrichmentCandidate("tbl", "1", "HBO East", "Movies", "P1"),
-            com.example.data.db.LogoEnrichmentCandidate("tbl", "2", "ESPN 2 HD", "Sports", "P1"),
-            com.example.data.db.LogoEnrichmentCandidate("tbl", "3", "CNN International", "News", "P1"),
-            com.example.data.db.LogoEnrichmentCandidate("tbl", "4", "Discovery Science", "Documentary", "P1")
-        )
-
-        // Verify JSON response with PNG and JPG/WebP fallbacks
-        val fakeJsonResponse = org.json.JSONObject().apply {
-            put(
-                "candidates",
-                org.json.JSONArray().put(
-                    org.json.JSONObject().apply {
-                        put(
-                            "content",
-                            org.json.JSONObject().apply {
-                                put(
-                                    "parts",
-                                    org.json.JSONArray().put(
-                                        org.json.JSONObject().put(
-                                            "text",
-                                            """
-                                            ```json
-                                            {
-                                              "results": [
-                                                {
-                                                  "channel": "HBO East",
-                                                  "urls": [
-                                                    "https://upload.wikimedia.org/wikipedia/commons/hbo.png",
-                                                    "https://example.com/hbo.jpg"
-                                                  ]
-                                                },
-                                                {
-                                                  "channel": "ESPN 2 HD",
-                                                  "urls": [
-                                                    "https://example.com/espn2.jpg"
-                                                  ]
-                                                },
-                                                {
-                                                  "channel": "CNN International",
-                                                  "urls": [
-                                                    "https://upload.wikimedia.org/wikipedia/commons/cnn.png"
-                                                  ]
-                                                },
-                                                {
-                                                  "channel": "Discovery Science",
-                                                  "urls": [
-                                                    "https://example.com/science.webp",
-                                                    "https://example.com/science.png"
-                                                  ]
-                                                }
-                                              ]
-                                            }
-                                            ```
-                                            """.trimIndent()
-                                        )
-                                    )
-                                )
-                            }
-                        )
-                    }
-                )
-            )
-        }
-
-        val parsed = com.example.ai.GeminiApiWebSearchLogoProvider.extractBatchCandidateUrlsFromResponse(
-            fakeJsonResponse,
-            candidates
-        )
-
-        assertEquals(4, parsed.size)
-        // HBO East has PNG first
-        assertTrue(parsed["HBO East"]!!.first().contains(".png"))
-        // ESPN 2 has clean JPG fallback
-        assertTrue(parsed["ESPN 2 HD"]!!.first().contains(".jpg"))
-        // CNN has PNG
-        assertTrue(parsed["CNN International"]!!.first().contains(".png"))
-        // Discovery Science: PNG is prioritized before WebP by orderUrlsPngFirst
-        assertTrue(parsed["Discovery Science"]!!.first().contains(".png"))
-    }
-
-    @Test
     fun `TvImageLoader enforces 48 to 2048 px resolution and converts JPEG or WebP raster logos to PNG`() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val loader = com.example.data.image.TvImageLoader.get(context)
@@ -2508,46 +2040,6 @@ class ExampleRobolectricTest {
         val savedFromJpeg = loader.savePermanentPngBytes(context, "https://example.com/logo.jpg", jpegBytes)
         assertNotNull("JPEG logo must be converted to PNG", savedFromJpeg)
         assertTrue(savedFromJpeg!!.exists() && savedFromJpeg.name.endsWith(".png"))
-    }
-
-    @Test
-    fun `Favorite category caching preserves previously AI-resolved logos and prioritizes current category`() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val db = ZenDatabaseHelper.getInstance(context)
-
-        val resolvedUrl = "https://images.example.com/sky_cinema.png"
-        val normSky = com.example.ai.ChannelLogoEnricher.normalizeChannelName("Sky Cinema Action")
-        db.putCachedAiLogoResult(normSky, resolvedUrl, ZenDatabaseHelper.LOGO_STATUS_RESOLVED)
-
-        val favCatId = "fav_cat_preservation_test"
-        val ch1 = com.example.data.model.Channel(
-            id = "sky_1",
-            playlistId = "p1",
-            playlistName = "Playlist 1",
-            name = "Sky Cinema Action",
-            logoUrl = null, // No provider logo!
-            groupTitle = "Cinema",
-            streamUrl = "http://stream/sky.ts"
-        )
-        val ch2 = com.example.data.model.Channel(
-            id = "sky_2",
-            playlistId = "p1",
-            playlistName = "Playlist 1",
-            name = "Unknown Channel",
-            logoUrl = null,
-            groupTitle = "Cinema",
-            streamUrl = "http://stream/unknown.ts"
-        )
-        db.saveCachedFavoriteCategoryM3uItems(favCatId, listOf(ch1, ch2))
-
-        val cachedChannels = db.getCachedFavoriteCategoryM3uChannels(favCatId)
-        val skyChannel = cachedChannels.first { it.id == "sky_1" }
-        assertEquals("Previously AI-resolved logo must be preserved upon caching category", resolvedUrl, skyChannel.logoUrl)
-
-        // getChannelsNeedingAiLogo with priorityFavCategoryId must place channels from that category first
-        val candidates = db.getChannelsNeedingAiLogo(limit = 10, priorityFavCategoryId = favCatId)
-        assertTrue(candidates.isNotEmpty())
-        assertEquals("${favCatId}::m3u::sky_2", candidates.first().rowId)
     }
 
     @Test
@@ -3141,145 +2633,6 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `frame blending and more experimental 60fps interpolation toggle mutually exclusively in Players tab`() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val prefs = context.getSharedPreferences("zentv_settings", android.content.Context.MODE_PRIVATE)
-        prefs.edit().clear().commit()
-
-        val settings = com.example.data.settings.SettingsManager(context)
-        assertEquals(
-            com.example.data.settings.LiveFrameMotionMode.OFF,
-            settings.getLiveFrameMotionMode()
-        )
-
-        var lastMode = com.example.data.settings.LiveFrameMotionMode.OFF
-        val adapter = com.example.ui.adapter.PlayerAdapter(
-            onPlayerSelected = {},
-            onLiveM3u8Toggled = {},
-            onLiveFrameMotionChanged = { mode ->
-                lastMode = mode
-                settings.setLiveFrameMotionMode(mode)
-            }
-        )
-        adapter.submitData(
-            newList = settings.getInstalledVideoPlayers(),
-            currentPrefPackage = settings.getPreferredPlayerPackage(),
-            liveM3u8Enabled = false,
-            liveFrameMotionMode = settings.getLiveFrameMotionMode(),
-            geminiApiKey = ""
-        )
-
-        val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
-            itemAnimator = null
-            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
-            this.adapter = adapter
-            measure(
-                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
-                android.view.View.MeasureSpec.makeMeasureSpec(1200, android.view.View.MeasureSpec.EXACTLY)
-            )
-            layout(0, 0, 800, 1200)
-        }
-
-        // Locate Frame Blending and Real 60fps Interpolation rows
-        var blendIdx = -1
-        var interpIdx = -1
-        for (i in 0 until rv.childCount) {
-            val child = rv.getChildAt(i)
-            when (child.tag) {
-                "setting_frame_blending" -> blendIdx = rv.getChildAdapterPosition(child)
-                "setting_frame_interpolation" -> interpIdx = rv.getChildAdapterPosition(child)
-            }
-        }
-        assertTrue("Frame Blending row must appear in Players tab", blendIdx >= 0)
-        assertTrue("Real 60fps Frame Interpolation row must appear in Players tab", interpIdx >= 0)
-
-        val blendView = rv.findViewHolderForAdapterPosition(blendIdx)!!.itemView
-        val interpView = rv.findViewHolderForAdapterPosition(interpIdx)!!.itemView
-        val blendBadge = blendView.findViewById<android.widget.TextView>(R.id.tv_player_selected)
-        val interpBadge = interpView.findViewById<android.widget.TextView>(R.id.tv_player_selected)
-        val interpTitle = interpView.findViewById<android.widget.TextView>(R.id.tv_player_name)
-
-        assertTrue(
-            "Interpolation setting must remain clean without verbose descriptions",
-            interpTitle.text.toString().contains("60fps Frame Interpolation", ignoreCase = true)
-        )
-        assertEquals("OFF", blendBadge.text.toString())
-        assertEquals("OFF", interpBadge.text.toString())
-
-        // Enable Frame Blending
-        blendView.performClick()
-        assertEquals(com.example.data.settings.LiveFrameMotionMode.FRAME_BLENDING, lastMode)
-        assertEquals(
-            com.example.data.settings.LiveFrameMotionMode.FRAME_BLENDING,
-            settings.getLiveFrameMotionMode()
-        )
-        org.robolectric.shadows.ShadowLooper.idleMainLooper()
-        rv.measure(
-            android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
-            android.view.View.MeasureSpec.makeMeasureSpec(1200, android.view.View.MeasureSpec.EXACTLY)
-        )
-        rv.layout(0, 0, 800, 1200)
-        assertEquals("ON", rv.findViewHolderForAdapterPosition(blendIdx)!!.itemView.findViewById<android.widget.TextView>(R.id.tv_player_selected).text.toString())
-        assertEquals("OFF", rv.findViewHolderForAdapterPosition(interpIdx)!!.itemView.findViewById<android.widget.TextView>(R.id.tv_player_selected).text.toString())
-
-        // Switching to Real 60fps Interpolation disables Frame Blending cleanly
-        rv.findViewHolderForAdapterPosition(interpIdx)!!.itemView.performClick()
-        assertEquals(com.example.data.settings.LiveFrameMotionMode.FRAME_INTERPOLATION_60FPS, lastMode)
-        assertEquals(
-            com.example.data.settings.LiveFrameMotionMode.FRAME_INTERPOLATION_60FPS,
-            settings.getLiveFrameMotionMode()
-        )
-        org.robolectric.shadows.ShadowLooper.idleMainLooper()
-        rv.measure(
-            android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
-            android.view.View.MeasureSpec.makeMeasureSpec(1200, android.view.View.MeasureSpec.EXACTLY)
-        )
-        rv.layout(0, 0, 800, 1200)
-        assertEquals("OFF", rv.findViewHolderForAdapterPosition(blendIdx)!!.itemView.findViewById<android.widget.TextView>(R.id.tv_player_selected).text.toString())
-        assertEquals("60FPS ON", rv.findViewHolderForAdapterPosition(interpIdx)!!.itemView.findViewById<android.widget.TextView>(R.id.tv_player_selected).text.toString())
-
-        prefs.edit().clear().commit()
-    }
-
-    @Test
-    fun `Settings list removes Test Video while preserving Frame Blending and 60fps Frame Interpolation`() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val settings = com.example.data.settings.SettingsManager(context)
-        val adapter = com.example.ui.adapter.PlayerAdapter(onPlayerSelected = {})
-        adapter.submitData(
-            newList = settings.getInstalledVideoPlayers(),
-            currentPrefPackage = settings.getPreferredPlayerPackage(),
-            liveFrameMotionMode = settings.getLiveFrameMotionMode()
-        )
-
-        val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
-            itemAnimator = null
-            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
-            this.adapter = adapter
-            measure(
-                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
-                android.view.View.MeasureSpec.makeMeasureSpec(1600, android.view.View.MeasureSpec.EXACTLY)
-            )
-            layout(0, 0, 800, 1600)
-        }
-
-        var hasBlending = false
-        var hasInterp = false
-        var hasTestVideo = false
-        for (i in 0 until rv.childCount) {
-            val child = rv.getChildAt(i)
-            when (child.tag) {
-                "setting_frame_blending" -> hasBlending = true
-                "setting_frame_interpolation" -> hasInterp = true
-                "setting_test_video" -> hasTestVideo = true
-            }
-        }
-        assertTrue("Frame Blending setting must remain", hasBlending)
-        assertTrue("60fps Frame Interpolation setting must remain", hasInterp)
-        assertFalse("Test Video setting must be removed", hasTestVideo)
-    }
-
-    @Test
     fun `Rapid tab switching across mobile portrait and TV settles cleanly with zero overlapping tabs`() {
         val scenarios = listOf(
             // Phone portrait
@@ -3368,91 +2721,6 @@ class ExampleRobolectricTest {
         } finally {
             context.resources.updateConfiguration(originalConfig, context.resources.displayMetrics)
         }
-    }
-
-    @Test
-    fun `LiveFramePhaseEstimator tracks 25fps 40fps 50fps intervals, clamps stalls, and bypasses 60fps`() {
-        val estimator = com.example.player.LiveFramePhaseEstimator()
-
-        // First frame pins cleanly at crisp native frame (1.0)
-        estimator.onFrameArrived(sourcePtsNs = 1_000_000_000L, arrivalElapsedNs = 100_000_000L)
-        assertEquals(1.0f, estimator.computeAlpha(108_000_000L), 0.001f)
-
-        // 40fps stream -> 25ms interval
-        estimator.onFrameArrived(sourcePtsNs = 1_025_000_000L, arrivalElapsedNs = 125_000_000L)
-        assertEquals(25_000_000L, estimator.estimatedSourceIntervalNs)
-        assertFalse(estimator.shouldBypassForHighFps())
-        assertEquals(0.0f, estimator.computeAlpha(125_000_000L), 0.001f)
-        assertEquals(0.5f, estimator.computeAlpha(137_500_000L), 0.02f)
-        // Reconnect / upstream stall clamps at 1.0f (sharp frozen last frame)
-        assertEquals(1.0f, estimator.computeAlpha(200_000_000L), 0.001f)
-
-        // 50fps stream -> 20ms interval (between 50fps and 60Hz)
-        estimator.reset()
-        estimator.onFrameArrived(1_000_000_000L, 100_000_000L)
-        estimator.onFrameArrived(1_020_000_000L, 120_000_000L)
-        estimator.onFrameArrived(1_040_000_000L, 140_000_000L)
-        assertFalse("50fps stream should still be interpolated to 60fps", estimator.shouldBypassForHighFps())
-        assertEquals(0.5f, estimator.computeAlpha(150_000_000L), 0.02f)
-
-        // Native 60fps stream -> ~16.6ms interval bypasses processing automatically
-        estimator.reset()
-        estimator.onFrameArrived(1_000_000_000L, 100_000_000L)
-        estimator.onFrameArrived(1_016_666_666L, 116_666_666L)
-        estimator.onFrameArrived(1_033_333_333L, 133_333_333L)
-        assertTrue("Native 60fps must bypass interpolation", estimator.shouldBypassForHighFps())
-        assertEquals(1.0f, estimator.computeAlpha(141_000_000L), 0.001f)
-    }
-
-    @Test
-    fun `PlayerActivity activates LiveFrameMotionSurfaceView only for Live TV and Matches, never VOD`() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val prefs = context.getSharedPreferences("zentv_settings", android.content.Context.MODE_PRIVATE)
-        prefs.edit().clear().commit()
-        val settings = com.example.data.settings.SettingsManager(context)
-        settings.setLiveFrameMotionMode(com.example.data.settings.LiveFrameMotionMode.FRAME_INTERPOLATION_60FPS)
-
-        // Live TV activates LiveFrameMotionSurfaceView
-        val liveIntent = android.content.Intent(context, com.example.player.PlayerActivity::class.java).apply {
-            data = android.net.Uri.parse("http://cdn.example.com/live/channel.ts")
-            putExtra(com.example.player.PlayerActivity.EXTRA_IS_VOD, false)
-        }
-        val liveController = org.robolectric.Robolectric.buildActivity(com.example.player.PlayerActivity::class.java, liveIntent)
-            .create().start().resume()
-        assertNotNull(
-            "Live TV must attach LiveFrameMotionSurfaceView when interpolation is enabled",
-            liveController.get().getLiveMotionSurfaceView()
-        )
-        liveController.pause().stop().destroy()
-
-        // Live Match activates LiveFrameMotionSurfaceView
-        val matchIntent = android.content.Intent(context, com.example.player.PlayerActivity::class.java).apply {
-            putExtra(com.example.player.PlayerActivity.EXTRA_IS_MATCH, true)
-            putExtra(com.example.player.PlayerActivity.EXTRA_MATCH_WATCH_URL, "https://sir-tv.com/match/test")
-            putExtra(com.example.player.PlayerActivity.EXTRA_MATCH_EXTERNAL_ID, "99")
-        }
-        val matchController = org.robolectric.Robolectric.buildActivity(com.example.player.PlayerActivity::class.java, matchIntent)
-            .create().start().resume()
-        assertNotNull(
-            "Matches player must attach LiveFrameMotionSurfaceView when interpolation is enabled",
-            matchController.get().getLiveMotionSurfaceView()
-        )
-        matchController.pause().stop().destroy()
-
-        // VOD must NEVER activate LiveFrameMotionSurfaceView
-        val vodIntent = android.content.Intent(context, com.example.player.PlayerActivity::class.java).apply {
-            data = android.net.Uri.parse("http://cdn.example.com/vod/movie.mp4")
-            putExtra(com.example.player.PlayerActivity.EXTRA_IS_VOD, true)
-        }
-        val vodController = org.robolectric.Robolectric.buildActivity(com.example.player.PlayerActivity::class.java, vodIntent)
-            .create().start().resume()
-        assertNull(
-            "VOD playback must remain completely unaffected by live frame motion modes",
-            vodController.get().getLiveMotionSurfaceView()
-        )
-        vodController.pause().stop().destroy()
-
-        prefs.edit().clear().commit()
     }
 
     @Test
@@ -3730,11 +2998,11 @@ class ExampleRobolectricTest {
         assertTrue("Starter App Tab setting row must appear inside Settings tab", starterIdx >= 0)
         val starterRow = rv.findViewHolderForAdapterPosition(starterIdx)!!.itemView
         assertEquals(
-            "FAVORITES",
+            "Favorites",
             starterRow.findViewById<android.widget.TextView>(R.id.tv_player_selected).text.toString()
         )
         starterRow.performClick()
-        assertTrue("Clicking Starter App Tab row must invoke picker callback", clicked)
+        assertTrue("Clicking Start screen row must invoke picker callback", clicked)
 
         settings.setStarterTab(com.example.data.settings.StarterTab.HOME)
         adapter.updateStarterTab(com.example.data.settings.StarterTab.HOME)
@@ -3745,7 +3013,7 @@ class ExampleRobolectricTest {
         )
         rv.layout(0, 0, 800, 1800)
         assertEquals(
-            "HOME",
+            "Home",
             rv.findViewHolderForAdapterPosition(starterIdx)!!.itemView
                 .findViewById<android.widget.TextView>(R.id.tv_player_selected).text.toString()
         )
@@ -4045,7 +3313,8 @@ class ExampleRobolectricTest {
             )
             layout(0, 0, 800, 1600)
         }
-        val lastRowView = linearLm.findViewByPosition(playerAdapter.itemCount - 1)!!
+        val lastFocusablePos = (playerAdapter.itemCount - 1 downTo 0).first { playerAdapter.isRowFocusable(it) }
+        val lastRowView = linearLm.findViewByPosition(lastFocusablePos)!!
         assertSame(
             "DPAD_DOWN at bottom of Settings list must stay on focused row",
             lastRowView,
@@ -4238,7 +3507,7 @@ class ExampleRobolectricTest {
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
         assertEquals("", etSearch.text.toString())
         val unfilteredSettingsCount = rvPlayers.adapter?.itemCount ?: 0
-        etSearch.setText("interpolat")
+        etSearch.setText("stream")
         org.robolectric.shadows.ShadowLooper.idleMainLooper(300L, java.util.concurrent.TimeUnit.MILLISECONDS)
         assertEquals(MainActivity.TAB_SETTINGS, flipper.displayedChild)
         val filteredSettingsCount = rvPlayers.adapter?.itemCount ?: 0
@@ -4312,51 +3581,6 @@ class ExampleRobolectricTest {
             Thread.sleep(20)
         }
         assertEquals(1, rvChannels.adapter?.itemCount)
-    }
-
-    @Test
-    fun `60fps motion interpolation and frame blend shaders maintain photometric guard and highp`() {
-        val interpShader = com.example.player.LiveFrameMotionShaders.FRAG_MOTION_INTERPOLATE_SHARP
-        val blendShader = com.example.player.LiveFrameMotionShaders.FRAG_FRAME_BLEND
-        val estShader = com.example.player.LiveFrameMotionShaders.FRAG_MOTION_ESTIMATE
-        val lumaShader = com.example.player.LiveFrameMotionShaders.FRAG_LUMA_DOWNSAMPLE
-
-        assertTrue("Interpolation shader must enable highp float when supported", interpShader.contains("precision highp float;"))
-        assertTrue("Luma downsample must compute spatial gradients", lumaShader.contains("avgLuma") && lumaShader.contains("gx") && lumaShader.contains("gy"))
-        assertTrue("Motion estimator must bound MAX_MV cleanly at 0.045", estShader.contains("MAX_MV = 0.045"))
-        assertTrue("Motion estimator must apply stripe length regularization", estShader.contains("* 0.16"))
-        assertTrue("Interpolation shader must define deadzone and goodWarp", interpShader.contains("deadzone") && interpShader.contains("goodWarp") && interpShader.contains("unwarped"))
-        assertFalse("Discontinuous nearestCrisp flip must be removed", interpShader.contains("nearestCrisp"))
-        assertTrue("Blend shader must use canonical zenSampleFrameBlend", blendShader.contains("zenSampleFrameBlend"))
-        assertEquals(128, com.example.player.LiveFrameMotionSurfaceView.MV_WIDTH)
-        assertEquals(72, com.example.player.LiveFrameMotionSurfaceView.MV_HEIGHT)
-    }
-
-    @Test
-    fun `LiveFramePhaseEstimator handles negative PTS and loop resets without corrupting 24fps interval`() {
-        val est = com.example.player.LiveFramePhaseEstimator()
-        val interval24 = 41_666_667L // ~24 fps
-
-        est.onFrameArrived(1_000_000_000L, 10_000_000_000L)
-        est.onFrameArrived(1_000_000_000L + interval24, 10_000_000_000L + interval24)
-        est.onFrameArrived(1_000_000_000L + interval24 * 2L, 10_000_000_000L + interval24 * 2L)
-        assertEquals(interval24, est.estimatedSourceIntervalNs)
-        assertFalse(est.shouldBypassForHighFps())
-
-        // FBO / ABR reset preserves calibrated source interval
-        est.resetBuffersKeepInterval()
-        assertEquals(interval24, est.estimatedSourceIntervalNs)
-        assertEquals(0, est.frameCount)
-
-        // Loop back to PTS=0 at next arrival: must not corrupt interval or trigger high-fps bypass
-        est.onFrameArrived(0L, 10_000_000_000L + interval24 * 3L)
-        // Negative / invalid PTS fallback uses arrival delta
-        est.onFrameArrived(-100L, 10_000_000_000L + interval24 * 4L)
-        assertTrue(
-            "Interval must stay near 24fps (~41.6ms), got ${est.estimatedSourceIntervalNs}",
-            est.estimatedSourceIntervalNs in 35_000_000L..50_000_000L
-        )
-        assertEquals(0.5f, est.computeAlpha(10_000_000_000L + interval24 * 4L + interval24 / 2L), 0.05f)
     }
 
     @Test
@@ -7284,6 +6508,158 @@ class ExampleRobolectricTest {
             com.example.data.matches.FootballTeamLogoResolver.clearCachesForTest()
             server.close()
         }
+    }
+
+    @Test
+    fun `Settings use renamed sections, spring switches, dim footnotes, grouped dividers, and sheet slide pickers`() {
+        val context = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext(),
+            R.style.Theme_ZenTV
+        )
+        val settings = com.example.data.settings.SettingsManager(context)
+        var toggledM3u8 = false
+        val adapter = com.example.ui.adapter.PlayerAdapter(
+            onPlayerSelected = {},
+            onLiveM3u8Toggled = { toggledM3u8 = it }
+        )
+        adapter.submitData(
+            newList = settings.getInstalledVideoPlayers(),
+            currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
+            liveM3u8Enabled = false,
+            starterTab = com.example.data.settings.StarterTab.FAVORITES,
+            matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT
+        )
+
+        val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
+            itemAnimator = null
+            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
+            this.adapter = adapter
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(2400, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 800, 2400)
+        }
+
+        val headers = mutableListOf<String>()
+        val footers = mutableListOf<String>()
+        val rowTitles = mutableListOf<String>()
+        var m3u8View: android.view.View? = null
+        var starterView: android.view.View? = null
+        var hasRemovedFeature = false
+        for (i in 0 until rv.childCount) {
+            val child = rv.getChildAt(i)
+            child.findViewById<android.widget.TextView?>(R.id.tv_settings_section_header)?.let {
+                headers.add(it.text.toString())
+            }
+            child.findViewById<android.widget.TextView?>(R.id.tv_settings_section_footer)?.let {
+                footers.add(it.text.toString())
+            }
+            child.findViewById<android.widget.TextView?>(R.id.tv_player_name)?.let {
+                rowTitles.add(it.text.toString())
+            }
+            when (child.tag) {
+                "setting_live_m3u8" -> m3u8View = child
+                "setting_starter_tab" -> starterView = child
+                "setting_frame_blending", "setting_frame_interpolation", "setting_gemini_logo_ai" -> hasRemovedFeature = true
+            }
+        }
+
+        assertEquals(listOf("Player", "Video", "General"), headers)
+        assertEquals(3, footers.size)
+        assertFalse("Video footer must not mention m3u8", footers[1].contains("m3u8", ignoreCase = true))
+        assertTrue("Video footer must keep HLS and MPEG-TS", footers[1].contains("HLS") && footers[1].contains("MPEG-TS"))
+        assertTrue(rowTitles.containsAll(listOf("Live stream mode", "Start screen", "Match source")))
+        assertFalse("Removed AI/frame interpolation settings must not exist", hasRemovedFeature)
+
+        val switchView = m3u8View!!.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
+        assertEquals(android.view.View.VISIBLE, switchView.visibility)
+        assertFalse(switchView.isChecked)
+
+        // Toggle OFF -> ON
+        m3u8View.performClick()
+        assertTrue(toggledM3u8)
+        assertTrue(switchView.isChecked)
+
+        // Immediate phantom bounce click must be ignored so switch stays cleanly at its new state
+        m3u8View.performClick()
+        assertTrue("Bounce click must not revert switch", toggledM3u8)
+
+        // Advance past debounce and toggle ON -> OFF (closing bug check)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS)
+        m3u8View.performClick()
+        assertFalse("Switch must close cleanly when clicked again", toggledM3u8)
+        assertFalse(switchView.isChecked)
+
+        // Starter row belongs to a multi-row group -> shows inset hairline divider above Match source
+        val starterDivider = starterView!!.findViewById<android.view.View>(R.id.v_settings_divider)
+        assertEquals(android.view.View.VISIBLE, starterDivider.visibility)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun `TV sidebar balances equal logo spacers, single-instance settings popups, and clean copy`() {
+        val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val navRail = activity.findViewById<android.widget.LinearLayout>(R.id.nav_rail)
+        val brandTitle = activity.findViewById<android.widget.TextView>(R.id.tv_brand_title)
+        val brandTopSpacer = activity.findViewById<android.view.View>(R.id.v_nav_brand_top_spacer)
+        val topSpacer = activity.findViewById<android.view.View>(R.id.v_nav_top_spacer)
+        val bottomSpacer = activity.findViewById<android.view.View>(R.id.v_nav_spacer)
+        val homeEmpty = activity.findViewById<android.widget.TextView>(R.id.tv_playlist_empty_sub)
+        val favEmpty = activity.findViewById<android.widget.TextView>(R.id.tv_favorites_empty_sub)
+
+        assertEquals("ZenTV", brandTitle.text.toString())
+        val spans = (brandTitle.text as android.text.Spanned).getSpans(3, 5, android.text.style.MetricAffectingSpan::class.java)
+        assertTrue("TV portion of ZenTV logo must have subtle italic skew span", spans.isNotEmpty())
+        assertEquals(android.view.View.VISIBLE, brandTopSpacer.visibility)
+        assertEquals(android.view.View.VISIBLE, topSpacer.visibility)
+        assertEquals(android.view.View.VISIBLE, bottomSpacer.visibility)
+
+        val d = activity.resources.displayMetrics.density
+        navRail.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec((222 * d).toInt(), android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec((540 * d).toInt(), android.view.View.MeasureSpec.EXACTLY)
+        )
+        navRail.layout(0, 0, (222 * d).toInt(), (540 * d).toInt())
+        assertTrue("Top brand spacer must have breathing room", brandTopSpacer.height > 0)
+        assertTrue(
+            "Top-to-logo and logo-to-search gaps must match within 1px",
+            kotlin.math.abs(brandTopSpacer.height - topSpacer.height) <= 1
+        )
+        assertTrue("Bottom spacer must sit larger so nav block sits comfortably higher", bottomSpacer.height > topSpacer.height)
+
+        assertEquals("Get started by adding a Playlist or Stalker Portal.", homeEmpty.text.toString())
+        assertEquals("Press and hold a channel or category to add it to your favorites.", favEmpty.text.toString())
+
+        // Calling Start screen picker twice must keep only one dialog open
+        val showStarter = MainActivity::class.java.getDeclaredMethod("showStarterTabPickerDialog").apply { isAccessible = true }
+        val activeDialogField = MainActivity::class.java.getDeclaredField("activeSettingsDialog").apply { isAccessible = true }
+        showStarter.invoke(activity)
+        val firstDialog = activeDialogField.get(activity) as android.app.Dialog
+        assertTrue(firstDialog.isShowing)
+        showStarter.invoke(activity)
+        assertSame("Second call must not replace or stack another popup", firstDialog, activeDialogField.get(activity))
+        firstDialog.dismiss()
+
+        val method = MainActivity::class.java.getDeclaredMethod(
+            "buildFavoriteItems",
+            List::class.java,
+            List::class.java,
+            List::class.java,
+            Map::class.java
+        ).apply { isAccessible = true }
+        val sampleCat = com.example.data.model.FavoriteCategory("c1", "p1", "Pl", "Sports", false, 5, 1L)
+        val sampleCh = com.example.data.model.Channel("ch1", "p1", "Pl", "CNN", null, "News", "http://s/1.ts", true, 1L)
+        @Suppress("UNCHECKED_CAST")
+        val items = method.invoke(
+            activity,
+            listOf(sampleCat),
+            listOf(sampleCh),
+            emptyList<com.example.data.stalker.StalkerFavorite>(),
+            emptyMap<String, Map<String, String>>()
+        ) as List<*>
+        assertTrue(items.none { it is com.example.ui.adapter.FavoriteListItem.Header })
+        assertTrue("Category must sit directly at index 0", items.firstOrNull() is com.example.ui.adapter.FavoriteListItem.CategoryItem)
     }
 }
 

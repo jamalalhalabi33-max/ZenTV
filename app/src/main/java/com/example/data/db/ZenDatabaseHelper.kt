@@ -1509,13 +1509,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     val (finalLogo, hasProv, status) = if (cleanLogo != null) {
                         Triple(cleanLogo, 1L, LOGO_STATUS_RESOLVED.toLong())
                     } else {
-                        val norm = com.example.ai.ChannelLogoEnricher.normalizeChannelName(ch.name)
-                        val cached = getCachedAiLogoResult(norm)
-                        if (cached != null && cached.status == LOGO_STATUS_RESOLVED && !cached.resolvedLogoUrl.isNullOrBlank()) {
-                            Triple(cached.resolvedLogoUrl, 0L, LOGO_STATUS_RESOLVED.toLong())
-                        } else {
-                            Triple(null, 0L, LOGO_STATUS_UNCHECKED.toLong())
-                        }
+                        Triple(null, 0L, LOGO_STATUS_UNCHECKED.toLong())
                     }
                     stmt.clearBindings()
                     stmt.bindString(1, "${favCategoryId}::m3u::${ch.id}")
@@ -1679,13 +1673,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     val (finalLogo, hasProv, status) = if (cleanLogo != null) {
                         Triple(cleanLogo, 1L, LOGO_STATUS_RESOLVED.toLong())
                     } else {
-                        val norm = com.example.ai.ChannelLogoEnricher.normalizeChannelName(item.name)
-                        val cached = getCachedAiLogoResult(norm)
-                        if (cached != null && cached.status == LOGO_STATUS_RESOLVED && !cached.resolvedLogoUrl.isNullOrBlank()) {
-                            Triple(cached.resolvedLogoUrl, 0L, LOGO_STATUS_RESOLVED.toLong())
-                        } else {
-                            Triple(null, 0L, LOGO_STATUS_UNCHECKED.toLong())
-                        }
+                        Triple(null, 0L, LOGO_STATUS_UNCHECKED.toLong())
                     }
                     val seriesArr = org.json.JSONArray()
                     item.seriesNumbers.forEach { seriesArr.put(it) }
@@ -2102,13 +2090,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val (finalLogo, hasProv, status) = if (cleanLogo != null) {
             Triple(cleanLogo, 1L, LOGO_STATUS_RESOLVED.toLong())
         } else {
-            val norm = com.example.ai.ChannelLogoEnricher.normalizeChannelName(channel.name)
-            val cached = getCachedAiLogoResult(norm)
-            if (cached != null && cached.status == LOGO_STATUS_RESOLVED && !cached.resolvedLogoUrl.isNullOrBlank()) {
-                Triple(cached.resolvedLogoUrl, 0L, LOGO_STATUS_RESOLVED.toLong())
-            } else {
-                Triple(null, 0L, LOGO_STATUS_UNCHECKED.toLong())
-            }
+            Triple(null, 0L, LOGO_STATUS_UNCHECKED.toLong())
         }
 
         var inserted = false
@@ -2190,13 +2172,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val (finalLogo, hasProv, status) = if (cleanLogo != null) {
             Triple(cleanLogo, 1L, LOGO_STATUS_RESOLVED.toLong())
         } else {
-            val norm = com.example.ai.ChannelLogoEnricher.normalizeChannelName(item.name)
-            val cached = getCachedAiLogoResult(norm)
-            if (cached != null && cached.status == LOGO_STATUS_RESOLVED && !cached.resolvedLogoUrl.isNullOrBlank()) {
-                Triple(cached.resolvedLogoUrl, 0L, LOGO_STATUS_RESOLVED.toLong())
-            } else {
-                Triple(null, 0L, LOGO_STATUS_UNCHECKED.toLong())
-            }
+            Triple(null, 0L, LOGO_STATUS_UNCHECKED.toLong())
         }
         val seriesArr = org.json.JSONArray()
         item.seriesNumbers.forEach { seriesArr.put(it) }

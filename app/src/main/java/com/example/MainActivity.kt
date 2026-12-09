@@ -5,6 +5,7 @@ import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
+import android.app.Dialog
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.Intent
@@ -18,9 +19,14 @@ import android.os.Environment
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.TextPaint
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.style.MetricAffectingSpan
 import android.util.Log
+import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.KeyEvent
@@ -43,6 +49,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.widget.TextViewCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.paging.LoadState
@@ -50,7 +57,6 @@ import androidx.paging.Pager
 import androidx.paging.PagingConfig
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.example.ai.ChannelLogoEnricher
 import com.example.ai.configureAppCheck
 import com.example.data.db.ChannelPagingSource
 import com.example.data.db.ZenDatabaseHelper
@@ -66,7 +72,6 @@ import com.example.data.model.FavoriteCategory
 import com.example.data.model.FavoriteCategorySort
 import com.example.data.model.Playlist
 import com.example.data.search.SearchMatcher
-import com.example.data.settings.LiveFrameMotionMode
 import com.example.data.settings.MatchSourceMode
 import com.example.data.settings.SettingsManager
 import com.example.data.settings.StarterTab
@@ -87,7 +92,6 @@ import com.example.ui.adapter.PagedChannelAdapter
 import com.example.ui.adapter.PlayerAdapter
 import com.example.ui.dialog.AddPlaylistDialog
 import com.example.ui.dialog.AddSourceTypeDialog
-import com.example.ui.dialog.GeminiApiKeyDialog
 import com.example.ui.dialog.MatchesSourceDialog
 import com.example.ui.dialog.StarterTabPickerDialog
 import com.example.ui.stalker.StalkerController
@@ -131,7 +135,8 @@ class MainActivity : FragmentActivity() {
     private lateinit var llNavTopRow: LinearLayout
     private lateinit var llNavHeader: LinearLayout
     private lateinit var tvBrandTitle: TextView
-    private lateinit var vBrandRule: View
+    private lateinit var vNavBrandTopSpacer: View
+    private lateinit var vNavTopSpacer: View
     private lateinit var flMobileSearchSlot: FrameLayout
     private lateinit var btnMobileSearchToggle: View
     private lateinit var llNavTabsContainer: LinearLayout
@@ -275,6 +280,8 @@ class MainActivity : FragmentActivity() {
     private var lastRenderedHomeKey: String? = null
     private var lastRenderedFavKey: String? = null
     private var lastRenderedSettingsKey: String? = null
+    private var activeSettingsDialog: Dialog? = null
+    private var isOpeningMatchesSourceDialog = false
     private val unboundedRegular by lazy { ResourcesCompat.getFont(this, R.font.unbounded) }
     private val russoOne by lazy { ResourcesCompat.getFont(this, R.font.russo_one) }
 
@@ -398,6 +405,9 @@ class MainActivity : FragmentActivity() {
         mobileSearchAnimator = null
         refreshSpinAnimator?.cancel()
         refreshSpinAnimator = null
+        activeSettingsDialog?.takeIf { it.isShowing }?.dismiss()
+        activeSettingsDialog = null
+        isOpeningMatchesSourceDialog = false
         if (isFinishing) {
             ZenTvApplication.hasActiveNavigationSession = false
         }
@@ -654,13 +664,18 @@ class MainActivity : FragmentActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
+            llNavHeader.gravity = Gravity.START or Gravity.CENTER_VERTICAL
             llNavHeader.setPadding(dpToPx(2f), 0, 0, 0)
+            TextViewCompat.setAutoSizeTextTypeWithDefaults(
+                tvBrandTitle,
+                TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE
+            )
+            tvBrandTitle.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            tvBrandTitle.gravity = Gravity.START or Gravity.CENTER_VERTICAL
             tvBrandTitle.textSize = if (screenWidthDp < 320) 24f else 28f
-            (vBrandRule.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-                lp.width = dpToPx(if (screenWidthDp < 320) 42f else 48f)
-                lp.height = dpToPx(3f)
-                vBrandRule.layoutParams = lp
-            }
 
             flMobileSearchSlot.visibility = View.VISIBLE
             flMobileSearchSlot.layoutParams = LinearLayout.LayoutParams(
@@ -708,6 +723,8 @@ class MainActivity : FragmentActivity() {
             btnRefreshMatches.minimumHeight = actionSquarePx
 
             // Bolder Bottom Navigation Dock
+            vNavBrandTopSpacer.visibility = View.GONE
+            vNavTopSpacer.visibility = View.GONE
             vNavSpacer.visibility = View.GONE
             navRail.setBackgroundResource(R.drawable.bg_mobile_bottom_nav)
             navRail.layoutParams = LinearLayout.LayoutParams(
@@ -776,31 +793,50 @@ class MainActivity : FragmentActivity() {
                 railWidthPx,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            val vPad = dpToPx(if (isShortLandscape) 10f else 18f)
+            val bPad = dpToPx(if (isShortLandscape) 10f else 16f)
             val hPad = dpToPx(if (isShortLandscape) 10f else 12f)
-            navRail.setPadding(hPad, vPad, hPad, vPad)
+            navRail.setPadding(hPad, 0, hPad, bPad)
 
-            if (llNavTopRow.parent !== navRail) {
+            vNavBrandTopSpacer.visibility = View.VISIBLE
+            if (navRail.indexOfChild(vNavBrandTopSpacer) != 0) {
+                navRail.removeView(vNavBrandTopSpacer)
+                navRail.addView(vNavBrandTopSpacer, 0)
+            }
+
+            if (llNavTopRow.parent !== navRail || navRail.indexOfChild(llNavTopRow) != 1) {
                 (llNavTopRow.parent as? ViewGroup)?.removeView(llNavTopRow)
-                navRail.addView(llNavTopRow, 0)
+                navRail.addView(llNavTopRow, 1)
             }
-            llNavTopRow.setPadding(0, dpToPx(2f), 0, dpToPx(if (isShortLandscape) 8f else 18f))
+            llNavTopRow.setPadding(0, 0, 0, 0)
             llNavHeader.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            llNavHeader.setPadding(dpToPx(10f), 0, 0, 0)
-            tvBrandTitle.textSize = if (isShortLandscape) 22f else 27f
-            (vBrandRule.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-                lp.width = dpToPx(if (isShortLandscape) 40f else 48f)
-                lp.height = dpToPx(3f)
-                vBrandRule.layoutParams = lp
-            }
+            llNavHeader.gravity = Gravity.CENTER
+            llNavHeader.setPadding(0, 0, 0, 0)
+            tvBrandTitle.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dpToPx(if (isShortLandscape) 40f else 52f)
+            )
+            tvBrandTitle.gravity = Gravity.CENTER
+            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                tvBrandTitle,
+                20,
+                if (isShortLandscape) 34 else 42,
+                1,
+                TypedValue.COMPLEX_UNIT_SP
+            )
             flMobileSearchSlot.visibility = View.GONE
             btnMobileSearchToggle.visibility = View.GONE
             btnMobileSearchToggle.alpha = 1f
             btnMobileSearchToggle.isClickable = true
 
-            if (llRailSearch.parent !== navRail) {
+            vNavTopSpacer.visibility = View.VISIBLE
+            if (navRail.indexOfChild(vNavTopSpacer) != 2) {
+                navRail.removeView(vNavTopSpacer)
+                navRail.addView(vNavTopSpacer, 2)
+            }
+
+            if (llRailSearch.parent !== navRail || navRail.indexOfChild(llRailSearch) != 3) {
                 (llRailSearch.parent as? ViewGroup)?.removeView(llRailSearch)
-                navRail.addView(llRailSearch, 1)
+                navRail.addView(llRailSearch, 3)
             }
             llRailSearch.alpha = 1f
             etSearchQuery.alpha = 1f
@@ -810,7 +846,7 @@ class MainActivity : FragmentActivity() {
                 dpToPx(if (isShortLandscape) 36f else 42f)
             ).apply {
                 topMargin = 0
-                bottomMargin = dpToPx(if (isShortLandscape) 6f else 12f)
+                bottomMargin = dpToPx(if (isShortLandscape) 8f else 12f)
             }
             llRailSearch.setPadding(dpToPx(10f), 0, dpToPx(4f), 0)
 
@@ -838,14 +874,15 @@ class MainActivity : FragmentActivity() {
             val tabMarginPx = dpToPx(if (isShortLandscape) 4f else 6f)
             val iconPx = dpToPx(if (isShortLandscape) 20f else 23f)
 
-            for ((tab, icon, label) in navTabs) {
+            for ((idx, triple) in navTabs.withIndex()) {
+                val (tab, icon, label) = triple
                 tab.setBackgroundResource(R.drawable.bg_nav_item)
                 tab.layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     tabHeightPx
                 ).apply {
                     marginEnd = 0
-                    bottomMargin = tabMarginPx
+                    bottomMargin = if (idx < navTabs.lastIndex) tabMarginPx else 0
                 }
                 tab.orientation = LinearLayout.HORIZONTAL
                 tab.gravity = Gravity.CENTER_VERTICAL
@@ -1184,11 +1221,22 @@ class MainActivity : FragmentActivity() {
         llNavTopRow = findViewById(R.id.ll_nav_top_row)
         llNavHeader = findViewById(R.id.ll_nav_header)
         tvBrandTitle = findViewById(R.id.tv_brand_title)
-        vBrandRule = findViewById(R.id.v_brand_rule)
+        vNavBrandTopSpacer = findViewById(R.id.v_nav_brand_top_spacer)
+        vNavTopSpacer = findViewById(R.id.v_nav_top_spacer)
         flMobileSearchSlot = findViewById(R.id.fl_mobile_search_slot)
         btnMobileSearchToggle = findViewById(R.id.btn_mobile_search_toggle)
         llNavTabsContainer = findViewById(R.id.ll_nav_tabs_container)
         vNavSpacer = findViewById(R.id.v_nav_spacer)
+        applyZenTvBrandLogo(tvBrandTitle)
+        if (MobileScreenHelper.isTelevisionDevice(this)) {
+            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
+                tvBrandTitle,
+                24,
+                44,
+                1,
+                TypedValue.COMPLEX_UNIT_SP
+            )
+        }
         mainContentContainer = findViewById(R.id.main_content_container)
         llRailSearch = findViewById(R.id.ll_rail_search)
         navTabHome = findViewById(R.id.nav_tab_home)
@@ -1645,28 +1693,8 @@ class MainActivity : FragmentActivity() {
             onLiveM3u8Toggled = { enabled ->
                 settingsManager.setLiveM3u8Enabled(enabled)
             },
-            onLiveFrameMotionChanged = { mode ->
-                settingsManager.setLiveFrameMotionMode(mode)
-            },
             onStarterTabClick = { showStarterTabPickerDialog() },
-            onMatchSourceClick = { showMatchesSourcePickerDialog() },
-            onGeminiApiKeyClick = {
-                GeminiApiKeyDialog(
-                    context = this,
-                    initialKey = settingsManager.getGeminiApiKey(),
-                    onCancelledOrDismissed = { rvPlayers.requestFocus() },
-                    onSaveKey = { newKey ->
-                        settingsManager.setGeminiApiKey(newKey)
-                        playerAdapter.updateGeminiApiKey(newKey)
-                        if (newKey.isNotBlank()) {
-                            ChannelLogoEnricher.resetNotFoundAndEnqueue(this, lifecycleScope) {
-                                refreshUiAfterLogoEnrichment()
-                            }
-                        }
-                        rvPlayers.requestFocus()
-                    }
-                ).show()
-            }
+            onMatchSourceClick = { showMatchesSourcePickerDialog() }
         )
         rvPlayers.adapter = playerAdapter
     }
@@ -3140,31 +3168,11 @@ class MainActivity : FragmentActivity() {
                 if (channels.isNotEmpty()) {
                     db.saveCachedFavoriteCategoryM3uItems(favCatId, channels)
                 }
-                ChannelLogoEnricher.enqueueMissingLogos(
-                    context = this@MainActivity,
-                    scope = lifecycleScope,
-                    priorityFavCategoryId = favCatId
-                ) {
-                    refreshUiAfterLogoEnrichment()
-                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
                 // Best-effort offline cache
             }
-        }
-    }
-
-    private fun refreshUiAfterLogoEnrichment() {
-        favoritesDirty = true
-        if (currentTab == TAB_FAVORITES) {
-            loadFavorites(focusGrid = false)
-        } else if (currentTab == TAB_HOME && homeMode == HomeMode.M3U && browseLevel == 2 && showingCachedFavoriteCategory != null) {
-            showingCachedFavoriteCategory?.let { favCat ->
-                displayCachedM3uFavoriteCategory(favCat, focusGrid = false)
-            }
-        } else if (currentTab == TAB_HOME && homeMode == HomeMode.STALKER) {
-            stalkerController.refreshVisibleCachedCategoryLogos()
         }
     }
 
@@ -3186,11 +3194,10 @@ class MainActivity : FragmentActivity() {
         }
 
         val items = ArrayList<FavoriteListItem>(
-            categories.size + channels.size + stalkerFavorites.size + 4
+            categories.size + channels.size + stalkerFavorites.size
         )
         val totalCats = categories.size + stkCategoriesOrFolders.size + stkShows.size
         if (totalCats > 0) {
-            items.add(FavoriteListItem.Header(getString(R.string.favorites_categories_header), totalCats))
             val allLabel = getString(R.string.category_all)
             val sortedBars = ArrayList<FavoriteListItem>(categories.size + stkCategoriesOrFolders.size).apply {
                 for (cat in categories) {
@@ -3219,23 +3226,16 @@ class MainActivity : FragmentActivity() {
                 items.add(FavoriteListItem.StalkerMediaPosterItem(fav, hdrs))
             }
         }
-        val totalChannels = channels.size + stkChannels.size
-        if (totalChannels > 0) {
-            items.add(FavoriteListItem.Header(getString(R.string.favorites_channels_header), totalChannels))
-            for (ch in channels) {
-                items.add(FavoriteListItem.ChannelItem(ch))
-            }
-            for (fav in stkChannels) {
-                val hdrs = stalkerHeadersByPortal[fav.portalId] ?: emptyMap()
-                items.add(FavoriteListItem.StalkerChannelItem(fav, hdrs))
-            }
+        for (ch in channels) {
+            items.add(FavoriteListItem.ChannelItem(ch))
         }
-        if (stkVod.isNotEmpty()) {
-            items.add(FavoriteListItem.Header("Favorite Movies & Shows", stkVod.size))
-            for (fav in stkVod) {
-                val hdrs = stalkerHeadersByPortal[fav.portalId] ?: emptyMap()
-                items.add(FavoriteListItem.StalkerMediaPosterItem(fav, hdrs))
-            }
+        for (fav in stkChannels) {
+            val hdrs = stalkerHeadersByPortal[fav.portalId] ?: emptyMap()
+            items.add(FavoriteListItem.StalkerChannelItem(fav, hdrs))
+        }
+        for (fav in stkVod) {
+            val hdrs = stalkerHeadersByPortal[fav.portalId] ?: emptyMap()
+            items.add(FavoriteListItem.StalkerMediaPosterItem(fav, hdrs))
         }
         return items
     }
@@ -3293,14 +3293,6 @@ class MainActivity : FragmentActivity() {
                 restorePosition = restorePosition,
                 restoreChannelId = restoreChannelId
             )
-            val hasAnyFavorites = rawData.categories.isNotEmpty() ||
-                rawData.channels.isNotEmpty() ||
-                rawData.stalkerFavs.isNotEmpty()
-            if (hasAnyFavorites) {
-                ChannelLogoEnricher.enqueueMissingLogos(this@MainActivity, lifecycleScope) {
-                    refreshUiAfterLogoEnrichment()
-                }
-            }
         }
     }
 
@@ -3497,13 +3489,6 @@ class MainActivity : FragmentActivity() {
             showingCachedFavoriteCategory = favCat
             updateContentTopBar()
             displayCachedM3uFavoriteCategory(favCat, focusGrid = true)
-            ChannelLogoEnricher.enqueueMissingLogos(
-                context = this@MainActivity,
-                scope = lifecycleScope,
-                priorityFavCategoryId = favCat.id
-            ) {
-                refreshUiAfterLogoEnrichment()
-            }
         }
     }
 
@@ -3965,13 +3950,6 @@ class MainActivity : FragmentActivity() {
                         loader.cacheFavoriteLogo(this@MainActivity, addRes.logoUrl)
                         lifecycleScope.launch(Dispatchers.IO) {
                             loader.cacheFavoriteLogoPermanently(this@MainActivity, addRes.logoUrl)
-                            ChannelLogoEnricher.enqueueMissingLogos(
-                                context = this@MainActivity,
-                                scope = lifecycleScope,
-                                priorityFavCategoryId = dest.favCategoryId
-                            ) {
-                                refreshUiAfterLogoEnrichment()
-                            }
                         }
                     }
                 }
@@ -4037,13 +4015,9 @@ class MainActivity : FragmentActivity() {
 
             val loader = TvImageLoader.get(this@MainActivity)
             if (result.isFavorite) {
-                // Load, cache permanently on disk, and enrich missing PNG logos strictly when added to Favorites
                 loader.cacheFavoriteLogo(this@MainActivity, result.logoUrl)
                 lifecycleScope.launch(Dispatchers.IO) {
                     loader.cacheFavoriteLogoPermanently(this@MainActivity, result.logoUrl)
-                    ChannelLogoEnricher.enqueueMissingLogos(this@MainActivity, lifecycleScope) {
-                        refreshUiAfterLogoEnrichment()
-                    }
                 }
             } else {
                 withContext(Dispatchers.IO) {
@@ -4352,6 +4326,31 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun applyZenTvBrandLogo(target: TextView) {
+        val raw = getString(R.string.app_name)
+        val idx = raw.indexOf("TV", ignoreCase = true)
+        if (idx < 0) {
+            target.text = raw
+            return
+        }
+        val spannable = SpannableString(raw)
+        spannable.setSpan(
+            object : MetricAffectingSpan() {
+                override fun updateDrawState(tp: TextPaint) {
+                    tp.textSkewX = -0.15f
+                }
+
+                override fun updateMeasureState(tp: TextPaint) {
+                    tp.textSkewX = -0.15f
+                }
+            },
+            idx,
+            idx + 2,
+            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+        )
+        target.setText(spannable, TextView.BufferType.SPANNABLE)
+    }
+
     // ==========================================
     // SETTINGS TAB
     // ==========================================
@@ -4362,24 +4361,20 @@ class MainActivity : FragmentActivity() {
         }
         val currentPref = settingsManager.getPreferredPlayerPackage()
         val liveM3u8 = settingsManager.isLiveM3u8Enabled()
-        val motionMode = settingsManager.getLiveFrameMotionMode()
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
-        val geminiKey = settingsManager.getGeminiApiKey()
         val query = currentSearchQuery.trim()
-        val settingsKey = "$currentPref|$liveM3u8|$motionMode|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$geminiKey|$query|${players.size}"
+        val settingsKey = "$currentPref|$liveM3u8|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
         if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
             lastRenderedSettingsKey = settingsKey
             playerAdapter.submitData(
                 newList = players,
                 currentPrefPackage = currentPref,
                 liveM3u8Enabled = liveM3u8,
-                liveFrameMotionMode = motionMode,
                 starterTab = starterTab,
                 matchSourceMode = matchSourceMode,
                 beinCategoryName = beinCatName,
-                geminiApiKey = geminiKey,
                 query = query
             )
         }
@@ -4389,54 +4384,72 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun showMatchesSourcePickerDialog(focusCategoriesImmediately: Boolean = false) {
+        if (isFinishing || isDestroyed) return
+        if (isOpeningMatchesSourceDialog || activeSettingsDialog?.isShowing == true) return
+        isOpeningMatchesSourceDialog = true
         lifecycleScope.launch {
-            val categories = withContext(Dispatchers.IO) {
-                BeinChannelResolver.loadFavoriteCategoryOptions(db)
-            }
-            if (isFinishing || isDestroyed) return@launch
-            MatchesSourceDialog(
-                context = this@MainActivity,
-                currentMode = settingsManager.getMatchSourceMode(),
-                currentBeinCategoryId = settingsManager.getBeinFavoriteCategoryId(),
-                favoriteCategories = categories,
-                onSourceSaved = { chosenMode, chosenCat ->
-                    settingsManager.setMatchSourceMode(chosenMode)
-                    if (chosenCat != null) {
-                        settingsManager.setBeinFavoriteCategory(chosenCat.id, chosenCat.displayTitle)
-                    }
-                    unfilteredMatches = emptyList()
-                    matchesAdapter.submitMatches(emptyList())
-                    val effectiveCatName = chosenCat?.displayTitle ?: settingsManager.getBeinFavoriteCategoryName()
-                    playerAdapter.updateMatchSource(chosenMode, effectiveCatName)
-                    lastRenderedSettingsKey = ""
-                    if (currentTab == TAB_SETTINGS) {
-                        rvPlayers.requestFocus()
-                    } else if (currentTab == TAB_MATCHES) {
-                        loadTodayMatches(focusGrid = true)
-                    }
-                },
-                onCancelled = {
-                    if (currentTab == TAB_SETTINGS) {
-                        rvPlayers.requestFocus()
-                    }
+            try {
+                val categories = withContext(Dispatchers.IO) {
+                    BeinChannelResolver.loadFavoriteCategoryOptions(db)
                 }
-            ).show(focusCategoriesImmediately = focusCategoriesImmediately)
+                if (isFinishing || isDestroyed) return@launch
+                if (activeSettingsDialog?.isShowing == true) return@launch
+                val sheet = MatchesSourceDialog(
+                    context = this@MainActivity,
+                    currentMode = settingsManager.getMatchSourceMode(),
+                    currentBeinCategoryId = settingsManager.getBeinFavoriteCategoryId(),
+                    favoriteCategories = categories,
+                    onSourceSaved = { chosenMode, chosenCat ->
+                        activeSettingsDialog = null
+                        settingsManager.setMatchSourceMode(chosenMode)
+                        if (chosenCat != null) {
+                            settingsManager.setBeinFavoriteCategory(chosenCat.id, chosenCat.displayTitle)
+                        }
+                        unfilteredMatches = emptyList()
+                        matchesAdapter.submitMatches(emptyList())
+                        val effectiveCatName = chosenCat?.displayTitle ?: settingsManager.getBeinFavoriteCategoryName()
+                        playerAdapter.updateMatchSource(chosenMode, effectiveCatName)
+                        lastRenderedSettingsKey = ""
+                        if (currentTab == TAB_SETTINGS) {
+                            rvPlayers.requestFocus()
+                        } else if (currentTab == TAB_MATCHES) {
+                            loadTodayMatches(focusGrid = true)
+                        }
+                    },
+                    onCancelled = {
+                        activeSettingsDialog = null
+                        if (currentTab == TAB_SETTINGS) {
+                            rvPlayers.requestFocus()
+                        }
+                    }
+                )
+                activeSettingsDialog = sheet.getDialogForTest()
+                sheet.show(focusCategoriesImmediately = focusCategoriesImmediately)
+            } finally {
+                isOpeningMatchesSourceDialog = false
+            }
         }
     }
 
     private fun showStarterTabPickerDialog() {
-        StarterTabPickerDialog(
+        if (isFinishing || isDestroyed) return
+        if (isOpeningMatchesSourceDialog || activeSettingsDialog?.isShowing == true) return
+        val sheet = StarterTabPickerDialog(
             context = this,
             currentTab = settingsManager.getStarterTab(),
             onTabSelected = { chosen ->
+                activeSettingsDialog = null
                 settingsManager.setStarterTab(chosen)
                 playerAdapter.updateStarterTab(chosen)
                 rvPlayers.requestFocus()
             },
             onCancelled = {
+                activeSettingsDialog = null
                 rvPlayers.requestFocus()
             }
-        ).show()
+        )
+        activeSettingsDialog = sheet.getDialogForTest()
+        sheet.show()
     }
 
     // ==========================================

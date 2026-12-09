@@ -1,5 +1,6 @@
 package com.example.ui.util
 
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -115,6 +116,32 @@ object FocusUtils {
                         v.animate().cancel()
                         v.scaleX = 1.0f
                         v.scaleY = 1.0f
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    fun applyDpadPressFeedback(view: View) {
+        view.setOnKeyListener { v, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
+                when (event.action) {
+                    KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0 && v.isClickable) {
+                        v.animate()
+                            .scaleX(0.98f)
+                            .scaleY(0.98f)
+                            .setDuration(60L)
+                            .setInterpolator(DecelerateInterpolator())
+                            .start()
+                    }
+                    KeyEvent.ACTION_UP -> {
+                        v.animate()
+                            .scaleX(1.0f)
+                            .scaleY(1.0f)
+                            .setDuration(90L)
+                            .setInterpolator(DecelerateInterpolator())
+                            .start()
                     }
                 }
             }

@@ -25,6 +25,15 @@
         <item name="windowNoTitle">true</item>
     </style>
 
+    <style name="ZenTV.WindowAnimation.SheetSlide" parent="@android:style/Animation.Dialog">
+        <item name="android:windowEnterAnimation">@anim/sheet_slide_in</item>
+        <item name="android:windowExitAnimation">@anim/sheet_slide_out</item>
+    </style>
+
+    <style name="Theme.ZenTV.SheetDialog" parent="Theme.ZenTV.Dialog">
+        <item name="android:windowAnimationStyle">@style/ZenTV.WindowAnimation.SheetSlide</item>
+    </style>
+
     <style name="Theme.Player" parent="Theme.AppCompat.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:colorBackground">@android:color/black</item>

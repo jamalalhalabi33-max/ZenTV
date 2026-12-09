@@ -32,18 +32,6 @@ enum class StarterTab(val tabIndex: Int) {
     }
 }
 
-enum class LiveFrameMotionMode {
-    OFF,
-    FRAME_BLENDING,
-    FRAME_INTERPOLATION_60FPS;
-
-    companion object {
-        fun fromStored(value: String?): LiveFrameMotionMode {
-            return entries.firstOrNull { it.name == value } ?: OFF
-        }
-    }
-}
-
 enum class MatchSourceMode {
     DEFAULT,
     BEIN_SPORTS_AR;
@@ -70,9 +58,7 @@ class SettingsManager(private val context: Context) {
         private const val KEY_PLAYER_ACTIVITY = "preferred_player_activity"
         private const val KEY_PLAYER_LABEL = "preferred_player_label"
         private const val KEY_LIVE_M3U8_ENABLED = "live_tv_use_m3u8"
-        private const val KEY_LIVE_FRAME_MOTION_MODE = "live_frame_motion_mode"
         private const val KEY_STARTER_TAB = "starter_app_tab"
-        private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_MATCH_SOURCE_MODE = "matches_source_mode"
         private const val KEY_BEIN_FAV_CAT_ID = "bein_fav_category_id"
         private const val KEY_BEIN_FAV_CAT_NAME = "bein_fav_category_name"
@@ -109,24 +95,6 @@ class SettingsManager(private val context: Context) {
     fun getPreferredPlayerLabel(): String? = prefs.getString(KEY_PLAYER_LABEL, null)
     fun isBuiltInPlayerSelected(): Boolean = getPreferredPlayerPackage() == PACKAGE_BUILT_IN
     fun isLiveM3u8Enabled(): Boolean = prefs.getBoolean(KEY_LIVE_M3U8_ENABLED, true)
-    fun getLiveFrameMotionMode(): LiveFrameMotionMode =
-        LiveFrameMotionMode.fromStored(prefs.getString(KEY_LIVE_FRAME_MOTION_MODE, null))
-
-    fun setLiveFrameMotionMode(mode: LiveFrameMotionMode) {
-        prefs.edit().putString(KEY_LIVE_FRAME_MOTION_MODE, mode.name).apply()
-    }
-
-    fun setFrameBlendingEnabled(enabled: Boolean): LiveFrameMotionMode {
-        val next = if (enabled) LiveFrameMotionMode.FRAME_BLENDING else LiveFrameMotionMode.OFF
-        setLiveFrameMotionMode(next)
-        return next
-    }
-
-    fun setFrameInterpolationEnabled(enabled: Boolean): LiveFrameMotionMode {
-        val next = if (enabled) LiveFrameMotionMode.FRAME_INTERPOLATION_60FPS else LiveFrameMotionMode.OFF
-        setLiveFrameMotionMode(next)
-        return next
-    }
 
     fun getStarterTab(): StarterTab =
         StarterTab.fromStored(prefs.getString(KEY_STARTER_TAB, null))
@@ -160,17 +128,6 @@ class SettingsManager(private val context: Context) {
             .remove(KEY_BEIN_FAV_CAT_ID)
             .remove(KEY_BEIN_FAV_CAT_NAME)
             .apply()
-    }
-
-    fun getGeminiApiKey(): String = prefs.getString(KEY_GEMINI_API_KEY, "")?.trim().orEmpty()
-
-    fun setGeminiApiKey(key: String) {
-        val clean = key.trim()
-        if (clean.isEmpty()) {
-            prefs.edit().remove(KEY_GEMINI_API_KEY).apply()
-        } else {
-            prefs.edit().putString(KEY_GEMINI_API_KEY, clean).apply()
-        }
     }
 
     fun setLiveM3u8Enabled(enabled: Boolean) {

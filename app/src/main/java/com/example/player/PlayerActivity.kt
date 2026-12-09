@@ -40,7 +40,6 @@ import com.example.ai.LiveCueCaptureBuffer
 import com.example.data.db.ZenDatabaseHelper
 import com.example.data.matches.MatchRepository
 import com.example.data.matches.MatchServer
-import com.example.data.settings.LiveFrameMotionMode
 import com.example.data.settings.SettingsManager as PlayerUiSettingsManager
 import com.example.data.stalker.StalkerPlaybackContext
 import com.example.data.stalker.StalkerPortal
@@ -87,17 +86,10 @@ class PlayerActivity : AppCompatActivity() {
 
     private var rawSurfaceView: SurfaceView? = null
     private var rawTextureView: TextureView? = null
-    private var liveMotionSurfaceView: LiveFrameMotionSurfaceView? = null
     private var vodPlayerView: PlayerView? = null
     private var aiSubtitleView: SubtitleView? = null
     private var rootContainer: FrameLayout? = null
     private var fallbackErrorDialog: AlertDialog? = null
-
-    @androidx.annotation.VisibleForTesting
-    internal fun getLiveMotionSurfaceView(): LiveFrameMotionSurfaceView? = liveMotionSurfaceView
-
-    private fun activeLiveFrameMotionMode(): LiveFrameMotionMode =
-        PlayerUiSettingsManager(this).getLiveFrameMotionMode()
 
     private var activeStreamUri: Uri? = null
     private var activeHeaders: Map<String, String> = emptyMap()
@@ -279,7 +271,6 @@ class PlayerActivity : AppCompatActivity() {
         forceSoftwareAudio: Boolean = false,
         forceStereoPcm: Boolean = false,
         useTextureView: Boolean = false,
-        forceStandardSurface: Boolean = false,
         recoveryTier: Int = 0
     ) {
         val container = rootContainer ?: return
@@ -294,12 +285,6 @@ class PlayerActivity : AppCompatActivity() {
                         window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
                     }
                 }
-            }
-
-            val motionMode = if (!forceStandardSurface && !useTextureView) {
-                activeLiveFrameMotionMode()
-            } else {
-                LiveFrameMotionMode.OFF
             }
 
             val pv = if (useTextureView) {
@@ -323,9 +308,6 @@ class PlayerActivity : AppCompatActivity() {
                 setShutterBackgroundColor(Color.TRANSPARENT)
             }
             vodPlayerView = pv
-            if (motionMode != LiveFrameMotionMode.OFF) {
-                pv.visibility = View.GONE
-            }
             container.addView(pv, 0)
 
             val controller = prevController ?: run {
@@ -366,7 +348,6 @@ class PlayerActivity : AppCompatActivity() {
                             forceSoftwareAudio = swAudio,
                             forceStereoPcm = stereoPcm,
                             useTextureView = recoveryTier >= 1,
-                            forceStandardSurface = forceStandardSurface,
                             recoveryTier = recoveryTier + 1
                         )
                     }
@@ -379,63 +360,13 @@ class PlayerActivity : AppCompatActivity() {
             )
             matchEngine = engine
             val exo = engine.initPlayer()
-
-            if (motionMode != LiveFrameMotionMode.OFF) {
-                val motionView = LiveFrameMotionSurfaceView(
-                    context = this,
-                    mode = motionMode,
-                    onSurfaceReady = { surface ->
-                        if (!isFinishing && !isDestroyed && matchEngine === engine) {
-                            exo.setVideoSurface(surface)
-                        }
-                    },
-                    onFallbackToStandardSurface = { reason ->
-                        Log.w(tag, "Match motion view fallback ($reason), reverting to standard PlayerView")
-                        if (!isFinishing && !isDestroyed && matchEngine === engine) {
-                            startMatchPlayback(
-                                watchUrl = watchUrl,
-                                externalMatchId = externalMatchId,
-                                forceSoftwareVideo = forceSoftwareVideo,
-                                forceSoftwareAudio = forceSoftwareAudio,
-                                forceStereoPcm = forceStereoPcm,
-                                useTextureView = useTextureView,
-                                forceStandardSurface = true,
-                                recoveryTier = recoveryTier
-                            )
-                        }
-                    }
-                ).apply {
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        android.view.Gravity.CENTER
-                    )
-                }
-                liveMotionSurfaceView = motionView
-                container.addView(motionView, 0)
-            } else {
-                pv.player = exo
-            }
+            pv.player = exo
 
             exo.addListener(object : Player.Listener {
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         currentVideoWidth = videoSize.width
                         currentVideoHeight = videoSize.height
-                        if ((videoSize.width > 1920 || videoSize.height > 1080) &&
-                            liveMotionSurfaceView != null &&
-                            PlayerStreamHelpers.isFhdOrSmallerDisplay(this@PlayerActivity)
-                        ) {
-                            bypassMotionViewToHardwareSurface(exo, pv)
-                        }
-                        liveMotionSurfaceView?.setVideoSize(videoSize.width, videoSize.height)
-                        if (liveMotionSurfaceView != null) {
-                            adjustAspectRatio(
-                                videoSize.width,
-                                videoSize.height,
-                                videoSize.pixelWidthHeightRatio
-                            )
-                        }
                     }
                 }
             })
@@ -498,15 +429,6 @@ class PlayerActivity : AppCompatActivity() {
         vodPlayerView = null
         vodEngine?.release()
         vodEngine = null
-        liveMotionSurfaceView?.let { mv ->
-            runCatching { matchEngine?.player?.setVideoSurface(null) }
-            runCatching { streamEngine?.player?.setVideoSurface(null) }
-            mv.release()
-            if (keepUiController) {
-                container.removeView(mv)
-            }
-        }
-        liveMotionSurfaceView = null
         matchEngine?.release()
         matchEngine = null
         streamEngine?.let { prior ->
@@ -675,11 +597,6 @@ class PlayerActivity : AppCompatActivity() {
         vodPlayerView = null
         vodEngine?.release()
         vodEngine = null
-        liveMotionSurfaceView?.let { mv ->
-            runCatching { streamEngine?.player?.setVideoSurface(null) }
-            mv.release()
-        }
-        liveMotionSurfaceView = null
         streamEngine?.let { prior ->
             rawSurfaceView?.let { runCatching { prior.player?.clearVideoSurfaceView(it) } }
             rawTextureView?.let { runCatching { prior.player?.clearVideoTextureView(it) } }
@@ -694,16 +611,13 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     /**
-     * Live TV: Preserves ZeroStreamEngine 0ms refresh engine, FastDns, watchdog, AFR,
-     * and switches cleanly between standard raw SurfaceView/TextureView and
-     * LiveFrameMotionSurfaceView when experimental Frame Blending or 60fps Interpolation is enabled.
+     * Live TV: Preserves ZeroStreamEngine 0ms refresh engine, FastDns, watchdog, and AFR.
      */
     private fun startLiveTvPlayback(
         streamUri: Uri,
         headers: Map<String, String>,
         forceSoftwareAudio: Boolean = false,
         forceStereoPcm: Boolean = false,
-        forceStandardSurface: Boolean = false,
         recoveryTier: Int = 0
     ) {
         streamUri.host?.let { FastDns.prewarm(it) }
@@ -743,7 +657,6 @@ class PlayerActivity : AppCompatActivity() {
                             headers = activeHeaders.ifEmpty { headers },
                             forceSoftwareAudio = req.forceSoftwareAudio,
                             forceStereoPcm = req.forceStereoPcm,
-                            forceStandardSurface = forceStandardSurface,
                             recoveryTier = recoveryTier + 1
                         )
                     }
@@ -812,44 +725,7 @@ class PlayerActivity : AppCompatActivity() {
             streamEngine = engine
             val exoPlayer = engine.initPlayer()
 
-            val motionMode = if (!forceStandardSurface) {
-                activeLiveFrameMotionMode()
-            } else {
-                LiveFrameMotionMode.OFF
-            }
-
-            if (motionMode != LiveFrameMotionMode.OFF) {
-                val motionView = LiveFrameMotionSurfaceView(
-                    context = this,
-                    mode = motionMode,
-                    onSurfaceReady = { surface ->
-                        if (!isFinishing && !isDestroyed && streamEngine === engine) {
-                            exoPlayer.setVideoSurface(surface)
-                        }
-                    },
-                    onFallbackToStandardSurface = { reason ->
-                        Log.w(tag, "Live TV motion view fallback ($reason), reverting to standard SurfaceView")
-                        if (!isFinishing && !isDestroyed && streamEngine === engine) {
-                            startLiveTvPlayback(
-                                streamUri = streamUri,
-                                headers = headers,
-                                forceSoftwareAudio = forceSoftwareAudio,
-                                forceStereoPcm = forceStereoPcm,
-                                forceStandardSurface = true,
-                                recoveryTier = recoveryTier
-                            )
-                        }
-                    }
-                ).apply {
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        android.view.Gravity.CENTER
-                    )
-                }
-                liveMotionSurfaceView = motionView
-                container.addView(motionView)
-            } else if (settings.useSurfaceView) {
+            if (settings.useSurfaceView) {
                 val surfaceView = SurfaceView(this).apply {
                     layoutParams = FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
@@ -894,20 +770,13 @@ class PlayerActivity : AppCompatActivity() {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         currentVideoWidth = videoSize.width
                         currentVideoHeight = videoSize.height
-                        if ((videoSize.width > 1920 || videoSize.height > 1080) &&
-                            liveMotionSurfaceView != null &&
-                            PlayerStreamHelpers.isFhdOrSmallerDisplay(this@PlayerActivity)
-                        ) {
-                            bypassLiveMotionToSurfaceView(exoPlayer, container)
-                        }
-                        liveMotionSurfaceView?.setVideoSize(videoSize.width, videoSize.height)
                         adjustAspectRatio(
                             videoSize.width,
                             videoSize.height,
                             videoSize.pixelWidthHeightRatio
                         )
                         val rawFps = exoPlayer.videoFormat?.frameRate ?: 0f
-                        if (liveMotionSurfaceView == null && settings.autoFrameRate && rawFps > 0f) {
+                        if (settings.autoFrameRate && rawFps > 0f) {
                             afrHelper?.applyFrameRate(rawFps, rawSurfaceView?.holder?.surface)
                         }
                     }
@@ -921,38 +790,6 @@ class PlayerActivity : AppCompatActivity() {
             Log.e(tag, "Live TV playback error caught safely: ${t.message}", t)
             showStandaloneDismissDialog(t.localizedMessage ?: getString(R.string.vod_error_playback))
         }
-    }
-
-    private fun bypassMotionViewToHardwareSurface(exo: androidx.media3.exoplayer.ExoPlayer, pv: PlayerView) {
-        val mv = liveMotionSurfaceView ?: return
-        Log.i(tag, "4K stream on <=1080p display: switching seamlessly to HWC PlayerView for 60fps playback")
-        liveMotionSurfaceView = null
-        pv.visibility = View.VISIBLE
-        pv.player = exo
-        runCatching { rootContainer?.removeView(mv) }
-        mv.release()
-    }
-
-    private fun bypassLiveMotionToSurfaceView(exo: androidx.media3.exoplayer.ExoPlayer, container: FrameLayout) {
-        val mv = liveMotionSurfaceView ?: return
-        Log.i(tag, "4K Live TV on <=1080p display: switching seamlessly to HWC SurfaceView for 60fps downscale")
-        liveMotionSurfaceView = null
-        val surfaceView = SurfaceView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                android.view.Gravity.CENTER
-            )
-            isClickable = false
-            isFocusable = false
-            holder.setKeepScreenOn(true)
-            holder.setFormat(PixelFormat.OPAQUE)
-        }
-        rawSurfaceView = surfaceView
-        container.addView(surfaceView, 0)
-        exo.setVideoSurfaceView(surfaceView)
-        runCatching { container.removeView(mv) }
-        mv.release()
     }
 
     private fun syncStalkerPlaybackHeaders(portal: StalkerPortal) {
@@ -1058,12 +895,6 @@ class PlayerActivity : AppCompatActivity() {
         matchResolveJob = null
         matchUiController?.release()
         matchUiController = null
-        liveMotionSurfaceView?.let { mv ->
-            runCatching { matchEngine?.player?.setVideoSurface(null) }
-            runCatching { streamEngine?.player?.setVideoSurface(null) }
-            mv.release()
-        }
-        liveMotionSurfaceView = null
         matchEngine?.release()
         matchEngine = null
         vodUiController?.release()
@@ -1140,7 +971,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun adjustAspectRatio(videoWidth: Int, videoHeight: Int, pixelWidthHeightRatio: Float) {
         if (videoWidth <= 0 || videoHeight <= 0) return
-        val videoView: View = liveMotionSurfaceView ?: rawSurfaceView ?: rawTextureView ?: return
+        val videoView: View = rawSurfaceView ?: rawTextureView ?: return
 
         videoView.post {
             val containerWidth = rootContainer?.width ?: 0
@@ -1310,12 +1141,6 @@ class PlayerActivity : AppCompatActivity() {
         fallbackErrorDialog = null
         matchUiController?.release()
         matchUiController = null
-        liveMotionSurfaceView?.let { mv ->
-            runCatching { matchEngine?.player?.setVideoSurface(null) }
-            runCatching { streamEngine?.player?.setVideoSurface(null) }
-            mv.release()
-        }
-        liveMotionSurfaceView = null
         matchEngine?.release()
         matchEngine = null
         vodUiController?.release()

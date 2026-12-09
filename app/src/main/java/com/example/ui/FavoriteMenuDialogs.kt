@@ -470,7 +470,7 @@ internal object FavoriteMenuDialogs {
             minHeight = dp(44)
         }
         val btnSave = Button(activity).apply {
-            text = activity.getString(R.string.gemini_btn_save)
+            text = activity.getString(R.string.action_save)
             setBackgroundResource(R.drawable.bg_button)
             setTextColor(0xFF121212.toInt())
             textSize = 12.5f

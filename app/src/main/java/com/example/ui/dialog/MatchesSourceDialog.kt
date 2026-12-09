@@ -2,6 +2,7 @@ package com.example.ui.dialog
 
 import android.app.Dialog
 import android.content.Context
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -30,7 +31,7 @@ class MatchesSourceDialog(
     private val onSourceSaved: (mode: MatchSourceMode, selectedCategory: BeinFavoriteCategoryOption?) -> Unit,
     private val onCancelled: () -> Unit = {}
 ) {
-    private val dialog: Dialog = Dialog(context, R.style.Theme_ZenTV_Dialog)
+    private val dialog: Dialog = Dialog(context, R.style.Theme_ZenTV_SheetDialog)
 
     private val cardDefault: View
     private val cardBein: View
@@ -79,6 +80,7 @@ class MatchesSourceDialog(
             options = favoriteCategories,
             selectedId = currentBeinCategoryId,
             onPick = { option ->
+                if (saved) return@CategoryOptionAdapter
                 saved = true
                 dialog.dismiss()
                 onSourceSaved(MatchSourceMode.BEIN_SPORTS_AR, option)
@@ -86,6 +88,7 @@ class MatchesSourceDialog(
         )
 
         cardDefault.setOnClickListener {
+            if (saved) return@setOnClickListener
             saved = true
             dialog.dismiss()
             onSourceSaved(MatchSourceMode.DEFAULT, null)
@@ -148,6 +151,10 @@ class MatchesSourceDialog(
         }
     }
 
+    fun isShowing(): Boolean = dialog.isShowing
+
+    fun getDialogForTest(): Dialog = dialog
+
     fun show(focusCategoriesImmediately: Boolean = false) {
         if (focusCategoriesImmediately) {
             activeTabMode = MatchSourceMode.BEIN_SPORTS_AR
@@ -157,7 +164,11 @@ class MatchesSourceDialog(
         dialog.window?.let { window ->
             MobileScreenHelper.applyImmersiveFullscreen(window, context)
             val dm = context.resources.displayMetrics
-            val targetWidth = minOf((480 * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
+            val targetWidth = minOf((480 * dm.density).toInt(), (dm.widthPixels * 0.94f).toInt())
+            window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            window.attributes = window.attributes.apply {
+                y = (16 * dm.density).toInt()
+            }
             window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         val initialFocus: View = when {
