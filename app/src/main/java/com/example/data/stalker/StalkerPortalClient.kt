@@ -268,6 +268,9 @@ class StalkerPortalClient(
             }
             path = path.trimEnd('/')
 
+            val rawLowerPath = (uri.path ?: "").trimEnd('/').lowercase()
+            val explicitCPortalPath = rawLowerPath == "/c" || rawLowerPath == "/c/index.html"
+
             if (path.isNotEmpty()) {
                 if (path.endsWith("/stalker_portal", ignoreCase = true)) {
                     candidates.add("$origin$path/server/load.php")
@@ -279,6 +282,9 @@ class StalkerPortalClient(
                 }
             }
 
+            if (explicitCPortalPath) {
+                candidates.add("$origin/c/portal.php")
+            }
             candidates.add("$origin/stalker_portal/server/load.php")
             candidates.add("$origin/portal.php")
             candidates.add("$origin/server/load.php")
@@ -1346,7 +1352,7 @@ class StalkerPortalClient(
             fallbackStreamId: String = "",
             fallbackExtension: String = "",
             tokenFromJson: String = "",
-            preferLiveM3u8: Boolean = false
+            preferLiveM3u8: Boolean = true
         ): String {
             if (!isPlayPhpEndpoint(url)) return url
             val qIdx = url.indexOf('?')
@@ -1422,7 +1428,7 @@ class StalkerPortalClient(
             mediaType: StalkerMediaType = StalkerMediaType.ITV,
             fallbackStreamId: String = "",
             fallbackExtension: String = "",
-            preferLiveM3u8: Boolean = false
+            preferLiveM3u8: Boolean = true
         ): String? {
             try {
                 val trimmed = jsonText.trim()
@@ -1673,6 +1679,7 @@ class StalkerPortalClient(
                         "type" to "stb",
                         "action" to "handshake",
                         "token" to "",
+                        "mac" to portal.macAddress,
                         "prehash" to "0",
                         "JsHttpRequest" to "1-xml"
                     )
@@ -1683,6 +1690,7 @@ class StalkerPortalClient(
                             "type" to "stb",
                             "action" to "handshake",
                             "token" to "",
+                            "mac" to portal.macAddress,
                             "prehash" to computedPrehash,
                             "JsHttpRequest" to "1-xml"
                         )
@@ -2092,7 +2100,7 @@ class StalkerPortalClient(
         fallbackStreamId: String,
         fallbackExtension: String,
         extraParams: Map<String, String> = emptyMap(),
-        preferLiveM3u8: Boolean = false,
+        preferLiveM3u8: Boolean = true,
         onSessionUpdated: ((HandshakeResult) -> Unit)?
     ): Pair<StalkerPortal, String?> {
         if (cmd.isBlank()) return portal to null
@@ -2225,7 +2233,7 @@ class StalkerPortalClient(
         item: StalkerMediaItem,
         forceSessionRefresh: Boolean = false,
         avoidStaleUrl: String? = null,
-        preferLiveM3u8: Boolean = false,
+        preferLiveM3u8: Boolean = true,
         onSessionUpdated: ((HandshakeResult) -> Unit)? = null
     ): Pair<StalkerPortal, String?> {
         var current = portal
@@ -2821,7 +2829,11 @@ class StalkerPortalClient(
     ): String {
         val sep = if (baseUrl.contains('?')) '&' else '?'
         val query = params.entries.joinToString("&") { (k, v) ->
-            "${encodeQueryComponent(k)}=${encodeQueryComponent(v)}"
+            if (k.equals("mac", ignoreCase = true)) {
+                "${encodeQueryComponent(k)}=${sanitizeHeaderValue(v).replace(" ", "%20")}"
+            } else {
+                "${encodeQueryComponent(k)}=${encodeQueryComponent(v)}"
+            }
         }
         val fullUrl = "$baseUrl$sep$query"
         val reqBuilder = Request.Builder().url(fullUrl).get()

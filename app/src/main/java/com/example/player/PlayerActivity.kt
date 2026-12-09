@@ -50,8 +50,6 @@ import com.example.ui.util.MobileScreenHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -101,9 +99,6 @@ class PlayerActivity : AppCompatActivity() {
     private var activeMatchServerIdx: Int = 0
     private var matchResolveJob: Job? = null
     private var activeStalkerContext: StalkerPlaybackContext? = null
-    private var activeStalkerSessionSeq: Long? = null
-    private var stalkerKeepAliveJob: Job? = null
-    private var stalkerStoppedNotified = false
     private val stalkerPortalClient by lazy { StalkerPortalClient() }
     private val sharedLiveCueBuffer = LiveCueCaptureBuffer()
 
@@ -201,9 +196,6 @@ class PlayerActivity : AppCompatActivity() {
     private fun startPlaybackFromIntent(targetIntent: Intent?) {
         matchResolveJob?.cancel()
         matchResolveJob = null
-        stalkerKeepAliveJob?.cancel()
-        stalkerKeepAliveJob = null
-        stalkerStoppedNotified = false
 
         isMatchPlayback = targetIntent?.getBooleanExtra(EXTRA_IS_MATCH, false) ?: false
         isVodPlayback = !isMatchPlayback && (targetIntent?.getBooleanExtra(EXTRA_IS_VOD, false) ?: false)
@@ -213,13 +205,6 @@ class PlayerActivity : AppCompatActivity() {
         activeStalkerContext = StalkerPlaybackContext.fromJsonString(
             targetIntent?.getStringExtra(EXTRA_STALKER_CONTEXT)
         )
-        activeStalkerSessionSeq = activeStalkerContext?.let { ctx ->
-            if (!isVodPlayback && !isMatchPlayback) {
-                StalkerPortalClient.markPlaybackSessionActive(ctx.portalId)
-            } else {
-                null
-            }
-        }
 
         if (isMatchPlayback) {
             val watchUrl = targetIntent?.getStringExtra(EXTRA_MATCH_WATCH_URL)?.trim().orEmpty()
@@ -785,109 +770,10 @@ class PlayerActivity : AppCompatActivity() {
 
             val mediaItem = engine.buildMediaItem(streamUri)
             engine.playStream(mediaItem)
-            startStalkerKeepAliveIfNeeded()
         } catch (t: Throwable) {
             Log.e(tag, "Live TV playback error caught safely: ${t.message}", t)
             showStandaloneDismissDialog(t.localizedMessage ?: getString(R.string.vod_error_playback))
         }
-    }
-
-    private fun syncStalkerPlaybackHeaders(portal: StalkerPortal) {
-        val streamUrl = activeStreamUri?.toString() ?: return
-        val freshHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
-            portal = portal,
-            streamUrl = streamUrl,
-            includeLiveSessionAuth = true
-        )
-        activeHeaders = freshHeaders
-        val origin = StalkerPortalClient.extractPortalOrigin(portal.endpointUrl ?: portal.portalUrl)
-        val portalHost = runCatching { Uri.parse(origin).host?.lowercase() }.getOrNull()
-        streamEngine?.updateDynamicHeaders(freshHeaders, portalHost)
-    }
-
-    private fun startStalkerKeepAliveIfNeeded() {
-        val ctx = activeStalkerContext ?: return
-        if (isVodPlayback || isMatchPlayback) return
-        if (stalkerKeepAliveJob?.isActive == true) return
-        stalkerStoppedNotified = false
-
-        stalkerKeepAliveJob = lifecycleScope.launch(Dispatchers.IO) {
-            delay(650L)
-            if (!isActive) return@launch
-            val db = ZenDatabaseHelper.getInstance(applicationContext)
-            var currentPortal = db.getStalkerPortalById(ctx.portalId) ?: ctx.toPortal()
-            val mediaItem = ctx.toMediaItem()
-            currentPortal = stalkerPortalClient.notifyPlaybackStarted(
-                portal = currentPortal,
-                item = mediaItem,
-                curPlayType = 1
-            ) { hs ->
-                db.updateStalkerPortalSession(currentPortal.id, hs.endpointUrl, hs.token, hs.stbModel)
-            }
-            activeStalkerContext = ctx.copy(
-                endpointUrl = currentPortal.endpointUrl,
-                lastToken = currentPortal.lastToken,
-                watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(currentPortal.id),
-                stbModel = currentPortal.stbModel
-            )
-            if (currentPortal.endpointUrl != ctx.endpointUrl || currentPortal.lastToken != ctx.lastToken) {
-                syncStalkerPlaybackHeaders(currentPortal)
-            }
-            var lastTelemetryElapsedMs = android.os.SystemClock.elapsedRealtime()
-
-            while (isActive) {
-                val wdSec = StalkerPortalClient.getWatchdogTimeoutSec(currentPortal.id)
-                    .takeIf { it > 0 } ?: ctx.watchdogTimeoutSec
-                val intervalMs = (wdSec / 2L).coerceIn(10L, 20L) * 1000L
-                delay(intervalMs)
-                if (!isActive) break
-                try {
-                    val priorToken = currentPortal.lastToken
-                    currentPortal = stalkerPortalClient.sendWatchdogHeartbeat(
-                        portal = currentPortal,
-                        curPlayType = 1,
-                        init = 0
-                    ) { hs ->
-                        db.updateStalkerPortalSession(currentPortal.id, hs.endpointUrl, hs.token, hs.stbModel)
-                    }
-                    activeStalkerContext = (activeStalkerContext ?: ctx).copy(
-                        endpointUrl = currentPortal.endpointUrl,
-                        lastToken = currentPortal.lastToken,
-                        watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(currentPortal.id),
-                        stbModel = currentPortal.stbModel
-                    )
-                    if (currentPortal.lastToken != priorToken) {
-                        syncStalkerPlaybackHeaders(currentPortal)
-                    }
-                    val now = android.os.SystemClock.elapsedRealtime()
-                    if (now - lastTelemetryElapsedMs >= 45_000L) {
-                        lastTelemetryElapsedMs = now
-                        currentPortal = stalkerPortalClient.sendLiveTelemetryPing(
-                            portal = currentPortal,
-                            item = mediaItem
-                        ) { hs ->
-                            db.updateStalkerPortalSession(currentPortal.id, hs.endpointUrl, hs.token, hs.stbModel)
-                        }
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    Log.w(tag, "Stalker watchdog ping hiccup: ${t.message}")
-                }
-            }
-        }
-    }
-
-    private fun notifyStalkerStoppedAsync() {
-        val ctx = activeStalkerContext ?: return
-        if (isVodPlayback || isMatchPlayback || stalkerStoppedNotified) return
-        stalkerStoppedNotified = true
-        val portalSnapshot = ctx.toPortal()
-        val itemSnapshot = ctx.toMediaItem()
-        val seqSnapshot = activeStalkerSessionSeq
-        Thread({
-            runCatching { stalkerPortalClient.notifyPlaybackStopped(portalSnapshot, seqSnapshot, itemSnapshot) }
-        }, "stalker-stop-notify").apply { isDaemon = true }.start()
     }
 
     private fun releaseActiveEngines(container: FrameLayout) {
@@ -1100,9 +986,6 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        if (!isVodPlayback && !isMatchPlayback && streamEngine != null && activeStalkerContext != null) {
-            startStalkerKeepAliveIfNeeded()
-        }
     }
 
     override fun onStop() {
@@ -1115,8 +998,6 @@ class PlayerActivity : AppCompatActivity() {
                     finish()
                 }
             } else {
-                stalkerKeepAliveJob?.cancel()
-                stalkerKeepAliveJob = null
                 vodEngine?.player?.pause()
                 streamEngine?.player?.pause()
             }
@@ -1133,9 +1014,6 @@ class PlayerActivity : AppCompatActivity() {
     private fun releaseAllPlayers() {
         matchResolveJob?.cancel()
         matchResolveJob = null
-        stalkerKeepAliveJob?.cancel()
-        stalkerKeepAliveJob = null
-        notifyStalkerStoppedAsync()
         runCatching { afrHelper?.restore() }
         runCatching { fallbackErrorDialog?.dismiss() }
         fallbackErrorDialog = null

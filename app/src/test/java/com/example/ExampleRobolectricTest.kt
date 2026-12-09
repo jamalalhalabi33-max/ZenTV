@@ -834,7 +834,7 @@ class ExampleRobolectricTest {
             fallbackStreamId = "1141382"
         )
         assertEquals(
-            "http://main.light-ott.net:80/play/live.php?mac=A0:BB:3E:02:40:2B&stream=1141382&extension=ts&play_token=i6n5CjcEVj",
+            "http://main.light-ott.net:80/play/live.php?mac=A0:BB:3E:02:40:2B&stream=1141382&extension=m3u8&play_token=i6n5CjcEVj",
             repairedLive
         )
 
@@ -921,7 +921,7 @@ class ExampleRobolectricTest {
             )
             val (_, resolvedItv) = client.resolvePlaybackUrl(portal, itvItem)
             assertEquals(
-                "http://main.light-ott.net:80/play/live.php?mac=A0:BB:3E:02:40:2B&stream=1141382&extension=ts&play_token=i6n5CjcEVj",
+                "http://main.light-ott.net:80/play/live.php?mac=A0:BB:3E:02:40:2B&stream=1141382&extension=m3u8&play_token=i6n5CjcEVj",
                 resolvedItv
             )
             assertTrue(
@@ -2616,7 +2616,7 @@ class ExampleRobolectricTest {
         liveEngine.initPlayer()
         val liveHlsItem = liveEngine.buildMediaItem(android.net.Uri.parse("http://cdn.example.com/live/ch1.m3u8"))
         assertEquals(androidx.media3.common.MimeTypes.APPLICATION_M3U8, liveHlsItem.localConfiguration?.mimeType)
-        assertEquals(8_000L, liveHlsItem.liveConfiguration.targetOffsetMs)
+        assertEquals(androidx.media3.common.C.TIME_UNSET, liveHlsItem.liveConfiguration.targetOffsetMs)
         assertEquals(1.0f, liveHlsItem.liveConfiguration.minPlaybackSpeed)
         assertEquals(1.0f, liveHlsItem.liveConfiguration.maxPlaybackSpeed)
         liveEngine.release()
@@ -4395,64 +4395,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun `ContinuousLiveDataSource reconnects seamlessly on early EOF with TS sync and StalkerClient guards session seq`() {
-        // 1. TS packet 0x47 alignment helper finds synced 188-byte cadence after garbage prefix
-        val tsPayload = ByteArray(188 * 2 + 12)
-        tsPayload[0] = 0x11
-        tsPayload[12] = 0x47
-        tsPayload[12 + 188] = 0x47
-        assertEquals(12, com.example.player.ContinuousLiveDataSource.findTsPacketSyncOffset(tsPayload, tsPayload.size))
-
-        // 2. Fake upstream DataSource that yields EOF once after a 188-byte TS packet, then serves refreshed stream
-        val tsPacket1 = ByteArray(188).apply { this[0] = 0x47; this[1] = 0x01 }
-        val tsPacket2 = ByteArray(188).apply { this[0] = 0x47; this[1] = 0x02 }
-        var openCount = 0
-        var resolverCalled = 0
-        var lastOpenedUri: android.net.Uri? = null
-
-        val fakeUpstream = object : androidx.media3.datasource.BaseDataSource(/* isNetwork = */ true) {
-            private var served = false
-            override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-                openCount++
-                lastOpenedUri = dataSpec.uri
-                served = false
-                return androidx.media3.common.C.LENGTH_UNSET.toLong()
-            }
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                if (served) return androidx.media3.common.C.RESULT_END_OF_INPUT
-                served = true
-                val src = if (openCount == 1) tsPacket1 else tsPacket2
-                val count = minOf(length, src.size)
-                System.arraycopy(src, 0, buffer, offset, count)
-                return count
-            }
-            override fun getUri(): android.net.Uri? = lastOpenedUri
-            override fun close() {}
-        }
-
-        val ds = com.example.player.ContinuousLiveDataSource(
-            upstream = fakeUpstream,
-            liveSourceResolver = {
-                resolverCalled++
-                android.net.Uri.parse("http://live.example.com/play/live.php?stream=101&extension=ts&play_token=fresh") to emptyMap()
-            }
-        )
-        ds.open(androidx.media3.datasource.DataSpec(android.net.Uri.parse("http://live.example.com/play/live.php?stream=101&extension=ts&play_token=initial")))
-        val readBuf = ByteArray(512)
-        val first = ds.read(readBuf, 0, readBuf.size)
-        assertEquals(188, first)
-        assertEquals(0x01.toByte(), readBuf[1])
-
-        // Second read hits EOF on upstream -> triggers seamless reconnect + resolver without throwing!
-        val second = ds.read(readBuf, 0, readBuf.size)
-        assertEquals(188, second)
-        assertEquals(0x02.toByte(), readBuf[1])
-        assertEquals(1, resolverCalled)
-        assertEquals(2, openCount)
-        ds.close()
-
-        // 3. StalkerPortalClient session sequence guard & auth failure response recognition
+    fun `StalkerClient guards session seq and recognizes auth errors`() {
         val seq1 = com.example.data.stalker.StalkerPortalClient.markPlaybackSessionActive("p_guard")
         val seq2 = com.example.data.stalker.StalkerPortalClient.markPlaybackSessionActive("p_guard")
         assertFalse(com.example.data.stalker.StalkerPortalClient.isPlaybackSessionCurrent("p_guard", seq1))
@@ -4904,50 +4847,52 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun `ContinuousLiveDataSource streams bounded live TS chunks inline with TS packet alignment`() {
-        val partialChunk1 = ByteArray(200).apply { this[0] = 0x47; this[1] = 0x11; this[188] = 0x47 }
-        val chunk2 = ByteArray(188).apply { this[0] = 0x47; this[1] = 0x22 }
-        var openCount = 0
-
-        val fakeUpstream = object : androidx.media3.datasource.BaseDataSource(true) {
-            private var pos = 0
-            private var currentData = partialChunk1
-            override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-                openCount++
-                pos = 0
-                currentData = if (openCount == 1) partialChunk1 else chunk2
-                return currentData.size.toLong()
-            }
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                if (pos >= currentData.size) return androidx.media3.common.C.RESULT_END_OF_INPUT
-                val count = minOf(length, currentData.size - pos)
-                System.arraycopy(currentData, pos, buffer, offset, count)
-                pos += count
-                return count
-            }
-            override fun getUri(): android.net.Uri = android.net.Uri.parse("http://live.example.tv/10.ts")
-            override fun close() {}
-        }
-
-        val ds = com.example.player.ContinuousLiveDataSource(
-            upstream = fakeUpstream,
-            assumeContinuousLive = true
+    fun `StalkerPortalClient handshake includes unencoded mac in query params and c portal path is prioritized`() {
+        val client = com.example.data.stalker.StalkerPortalClient()
+        val portal = com.example.data.stalker.StalkerPortal(
+            id = "light_ott_test",
+            name = "Light OTT",
+            portalUrl = "http://main.light-ott.net:80/c/",
+            endpointUrl = null,
+            macAddress = "00:1A:79:A0:E1:74",
+            serialNumber = "SN1",
+            deviceId = "DEV1",
+            lastToken = ""
         )
-        val openedLen = ds.open(androidx.media3.datasource.DataSpec(android.net.Uri.parse("http://live.example.tv/10.ts")))
-        assertEquals(androidx.media3.common.C.LENGTH_UNSET.toLong(), openedLen)
+        val candidates = com.example.data.stalker.StalkerPortalClient.buildEndpointCandidates(portal.portalUrl)
+        assertEquals("http://main.light-ott.net:80/c/portal.php", candidates[0])
 
-        val buf = ByteArray(512)
-        assertEquals(200, ds.read(buf, 0, buf.size))
-        // Reconnect pads remainder of 200-byte read (188 * 2 - 200 = 176 bytes of 0xFF) before chunk2 starts aligned at 0x47
-        val padRead = ds.read(buf, 0, buf.size)
-        assertEquals(176, padRead)
-        assertEquals(0xFF.toByte(), buf[0])
-        val nextChunkRead = ds.read(buf, 0, buf.size)
-        assertEquals(188, nextChunkRead)
-        assertEquals(0x47.toByte(), buf[0])
-        assertEquals(0x22.toByte(), buf[1])
-        ds.close()
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val recordedRequests = java.util.Collections.synchronizedList(ArrayList<String>())
+        val serverThread = Thread {
+            try {
+                val s = server.accept()
+                s.use { sock ->
+                    val reader = sock.getInputStream().bufferedReader()
+                    val reqLine = reader.readLine().orEmpty()
+                    recordedRequests.add(reqLine)
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val body = """{"js":{"token":"TOK123"}}"""
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    val resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                    sock.getOutputStream().write(resp.toByteArray(Charsets.US_ASCII))
+                    sock.getOutputStream().write(bytes)
+                    sock.getOutputStream().flush()
+                }
+            } catch (_: Exception) {}
+        }
+        serverThread.isDaemon = true
+        serverThread.start()
+
+        val hsPortal = portal.copy(portalUrl = "http://127.0.0.1:$port/c/", endpointUrl = "http://127.0.0.1:$port/c/portal.php")
+        val hsResult = client.connectAndHandshake(hsPortal)
+        assertEquals("TOK123", hsResult.token)
+        assertTrue(recordedRequests.any { it.contains("mac=00:1A:79:A0:E1:74") && !it.contains("mac=00%3A1A") })
+        server.close()
     }
 
     @Test
@@ -5204,67 +5149,7 @@ class ExampleRobolectricTest {
         assertEquals(150L, hlsPolicy.getRetryDelayMsFor(androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(ev, mld, e404, 2)))
         assertEquals(androidx.media3.common.C.TIME_UNSET, hlsPolicy.getRetryDelayMsFor(androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(ev, mld, e403, 1)))
 
-        // SmartLiveHlsDataSource bypasses buffering for .m3u8 manifests
-        assertTrue(com.example.player.SmartLiveHlsDataSource.isManifestOrSmallMetadataUri("http://cdn.tv/play/live.php?stream=1&extension=m3u8"))
-        assertFalse(com.example.player.SmartLiveHlsDataSource.isManifestOrSmallMetadataUri("http://cdn.tv/hls/seg_100.ts"))
-
-        // 4. ContinuousLiveDataSource skips backward 2s PES PTS overlap after TS reconnect
-        fun buildPesTsPacket(pidMarker: Byte, pts90kHz: Long): ByteArray {
-            val pkt = ByteArray(188)
-            pkt[0] = 0x47
-            pkt[1] = 0x41 // PUSI = 1
-            pkt[2] = pidMarker
-            pkt[3] = 0x10 // payload only
-            // PES start code + stream_id + length + flags(PTS=1)
-            pkt[4] = 0x00; pkt[5] = 0x00; pkt[6] = 0x01; pkt[7] = 0xE0.toByte()
-            pkt[8] = 0x00; pkt[9] = 0x00
-            pkt[10] = 0x80.toByte(); pkt[11] = 0x80.toByte(); pkt[12] = 0x05
-            // Encode 33-bit PTS
-            pkt[13] = (0x21 or (((pts90kHz ushr 29) and 0x0E).toInt())).toByte()
-            pkt[14] = ((pts90kHz ushr 22) and 0xFF).toInt().toByte()
-            pkt[15] = (0x01 or (((pts90kHz ushr 14) and 0xFE).toInt())).toByte()
-            pkt[16] = ((pts90kHz ushr 7) and 0xFF).toInt().toByte()
-            pkt[17] = (0x01 or (((pts90kHz shl 1) and 0xFE).toInt())).toByte()
-            return pkt
-        }
-
-        val initialPts = 900_000L // 10.0s
-        val pktBefore = buildPesTsPacket(0x10, initialPts)
-        val pktOverlapMinus2s = buildPesTsPacket(0x11, initialPts - 180_000L) // t = 8.0s (backward pre-roll!)
-        val pktOverlapMinus1s = buildPesTsPacket(0x12, initialPts - 90_000L)  // t = 9.0s (backward pre-roll!)
-        val pktContinuousNext = buildPesTsPacket(0x13, initialPts + 3_600L)  // t = 10.04s (continuous!)
-        val chunk1 = pktBefore
-        val chunk2 = pktOverlapMinus2s + pktOverlapMinus1s + pktContinuousNext
-        var tsOpen = 0
-        val overlapUpstream = object : androidx.media3.datasource.BaseDataSource(true) {
-            private var pos = 0
-            override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-                tsOpen++
-                pos = 0
-                return androidx.media3.common.C.LENGTH_UNSET.toLong()
-            }
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                val src = if (tsOpen == 1) chunk1 else chunk2
-                if (pos >= src.size) return androidx.media3.common.C.RESULT_END_OF_INPUT
-                val n = minOf(length, src.size - pos)
-                System.arraycopy(src, pos, buffer, offset, n)
-                pos += n
-                return n
-            }
-            override fun getUri(): android.net.Uri = android.net.Uri.parse("http://live.tv/ch.ts")
-            override fun close() {}
-        }
-
-        val continuousDs = com.example.player.ContinuousLiveDataSource(overlapUpstream, assumeContinuousLive = true)
-        continuousDs.open(androidx.media3.datasource.DataSpec(android.net.Uri.parse("http://live.tv/ch.ts")))
-        val readBuf = ByteArray(1024)
-        assertEquals(188, continuousDs.read(readBuf, 0, readBuf.size))
-        assertEquals(0x10.toByte(), readBuf[2])
-
-        val afterReconnect = continuousDs.read(readBuf, 0, readBuf.size)
-        assertEquals("Backward pre-roll packets must be skipped cleanly", 188, afterReconnect)
-        assertEquals("Should resume at continuous +40ms packet 0x13 instead of jumping -2s backward", 0x13.toByte(), readBuf[2])
-        continuousDs.close()
+        // 4. BroadcastVolumeNormalizerAudioProcessor produces valid boosted PCM16 output cleanly
 
         // 5. BroadcastVolumeNormalizerAudioProcessor produces valid boosted PCM16 output cleanly
         val norm = com.example.player.BroadcastVolumeNormalizerAudioProcessor()
@@ -5815,72 +5700,28 @@ class ExampleRobolectricTest {
 
     @Test
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun `ContinuousLiveDataSource avoids attempt-0 session refresh on tokenized URLs and survives 60s encoder PTS resets`() {
-        fun buildPesTsPacket(pidMarker: Byte, pts90kHz: Long): ByteArray {
-            val pkt = ByteArray(188)
-            pkt[0] = 0x47
-            pkt[1] = 0x41
-            pkt[2] = pidMarker
-            pkt[3] = 0x10
-            pkt[4] = 0x00; pkt[5] = 0x00; pkt[6] = 0x01; pkt[7] = 0xE0.toByte()
-            pkt[8] = 0x00; pkt[9] = 0x00
-            pkt[10] = 0x80.toByte(); pkt[11] = 0x80.toByte(); pkt[12] = 0x05
-            pkt[13] = (0x21 or (((pts90kHz ushr 29) and 0x0E).toInt())).toByte()
-            pkt[14] = ((pts90kHz ushr 22) and 0xFF).toInt().toByte()
-            pkt[15] = (0x01 or (((pts90kHz ushr 14) and 0xFE).toInt())).toByte()
-            pkt[16] = ((pts90kHz ushr 7) and 0xFF).toInt().toByte()
-            pkt[17] = (0x01 or (((pts90kHz shl 1) and 0xFE).toInt())).toByte()
-            return pkt
-        }
-
-        val pkt1 = buildPesTsPacket(0x31, 900_000L) // t = 10s
-        val pktDiscontinuous = buildPesTsPacket(0x32, 9_000L) // t = 0.1s -> clock reset (> 30s jump vs 10s backward/forward wait: 10s - 0.1s = 9.9s; use 90s = 8_100_000L)
-        val pktAfterReset = buildPesTsPacket(0x33, 9_000_000L) // +100s jump (> 30s DISCONTINUITY_JUMP_TICKS)
-
-        var openCount = 0
-        var resolverCalls = 0
-        val playPathUri = android.net.Uri.parse("http://portal.example.tv/play/live.php?stream=10")
-
-        val upstream = object : androidx.media3.datasource.BaseDataSource(true) {
-            private var pos = 0
-            override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-                openCount++
-                pos = 0
-                return androidx.media3.common.C.LENGTH_UNSET.toLong()
-            }
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                val src = if (openCount == 1) pkt1 else pktAfterReset
-                if (pos >= src.size) return androidx.media3.common.C.RESULT_END_OF_INPUT
-                val n = minOf(length, src.size - pos)
-                System.arraycopy(src, pos, buffer, offset, n)
-                pos += n
-                return n
-            }
-            override fun getUri(): android.net.Uri = playPathUri
-            override fun close() {}
-        }
-
-        val ds = com.example.player.ContinuousLiveDataSource(
-            upstream = upstream,
-            liveSourceResolver = {
-                resolverCalls++
-                playPathUri to emptyMap()
-            },
-            assumeContinuousLive = true
+    fun `ZeroStreamEngine sanitizes Host header and avoids live target offset clamp for rolling HLS`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val settings = com.example.settings.SettingsManager(context).getSettings()
+        val engine = com.example.player.ZeroStreamEngine(
+            context = context,
+            settings = settings,
+            extraHeaders = mapOf(
+                "Host" to "main.light-ott.net:80",
+                "Connection" to "keep-alive",
+                "User-Agent" to "CustomUA/1.0"
+            )
         )
-        ds.open(androidx.media3.datasource.DataSpec(playPathUri))
+        engine.initPlayer()
+        assertFalse(engine.sanitizedHeaders.containsKey("Host"))
+        assertFalse(engine.sanitizedHeaders.containsKey("Connection"))
+        assertEquals("CustomUA/1.0", engine.sanitizedHeaders["User-Agent"])
 
-        val buf = ByteArray(512)
-        assertEquals(188, ds.read(buf, 0, buf.size))
-        assertEquals(0x31.toByte(), buf[2])
-
-        // Reconnect succeeds on attempt == 0 without resetting Stalker session AND without aborting on >30s PTS reset
-        val afterJump = ds.read(buf, 0, buf.size)
-        assertEquals("Upstream >30s PTS jump must emit cleanly instead of aborting live TS playback", 188, afterJump)
-        assertEquals(0x33.toByte(), buf[2])
-        assertEquals("Attempt 0 reopen of tokenized URL must NOT invoke portal handshake/token resolver", 0, resolverCalls)
-        assertEquals(pktDiscontinuous.size, 188)
-        ds.close()
+        val m3u8Uri = android.net.Uri.parse("http://main.light-ott.net:80/play/live.php?mac=00:1A:79:A0:E1:74&stream=242288&extension=m3u8")
+        val item = engine.buildMediaItem(m3u8Uri)
+        assertEquals(androidx.media3.common.MimeTypes.APPLICATION_M3U8, item.localConfiguration?.mimeType)
+        assertNotEquals(8_000L, item.liveConfiguration.targetOffsetMs)
+        engine.release()
     }
 
     @Test
@@ -6044,108 +5885,77 @@ class ExampleRobolectricTest {
 
     @Test
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun `SmartLiveHlsDataSource refreshes expired m3u8 manifest inline and ContinuousLiveDataSource refreshes on zero-byte EOF`() {
-        val expiredM3u8 = android.net.Uri.parse("http://edge.example.tv/live/10.m3u8?play_token=expired")
-        val freshM3u8 = android.net.Uri.parse("http://edge.example.tv/live/10.m3u8?play_token=fresh99")
-        val playlistBody = "#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg1.ts\n".toByteArray(Charsets.UTF_8)
+    fun `ZeroStreamEngine follows 302 cross-host redirects for HLS rolling playlists`() {
+        val server = java.net.ServerSocket(0)
+        val serverPort = server.localPort
+        val playlistPort = serverPort + 1
+        val playlistServer = java.net.ServerSocket(playlistPort)
 
-        var m3u8ResolverCalls = 0
-        val fakeHlsUpstream = object : androidx.media3.datasource.BaseDataSource(true) {
-            private var pos = 0
-            private var activeUri: android.net.Uri? = null
-            override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-                if (dataSpec.uri == expiredM3u8) {
-                    throw androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
-                        403,
-                        "Forbidden",
-                        null,
-                        emptyMap(),
-                        dataSpec,
-                        ByteArray(0)
-                    )
+        val serverThread = Thread {
+            try {
+                val s = server.accept()
+                s.use { sock ->
+                    val reader = sock.getInputStream().bufferedReader()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val resp = "HTTP/1.1 302 Found\r\n" +
+                        "Location: http://127.0.0.1:$playlistPort/live/play/token/242288.m3u8\r\n" +
+                        "Content-Length: 0\r\n" +
+                        "Connection: close\r\n\r\n"
+                    sock.getOutputStream().write(resp.toByteArray(Charsets.US_ASCII))
+                    sock.getOutputStream().flush()
                 }
-                activeUri = dataSpec.uri
-                pos = 0
-                return playlistBody.size.toLong()
-            }
-
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                if (pos >= playlistBody.size) return androidx.media3.common.C.RESULT_END_OF_INPUT
-                val n = minOf(length, playlistBody.size - pos)
-                System.arraycopy(playlistBody, pos, buffer, offset, n)
-                pos += n
-                return n
-            }
-
-            override fun getUri(): android.net.Uri? = activeUri
-            override fun close() {}
+            } catch (_: Exception) {}
         }
+        serverThread.isDaemon = true
+        serverThread.start()
 
-        val sharedHlsState = com.example.player.SharedHlsLiveTargetState().apply {
-            reset(expiredM3u8, mapOf("User-Agent" to "MAG420"))
+        val playlistThread = Thread {
+            try {
+                val s = playlistServer.accept()
+                s.use { sock ->
+                    val reader = sock.getInputStream().bufferedReader()
+                    val reqLine = reader.readLine().orEmpty()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val body = "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXT-X-MEDIA-SEQUENCE:445\n#EXTINF:10.0,\nseg445.ts\n"
+                    val bytes = body.toByteArray(Charsets.UTF_8)
+                    val resp = "HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: application/x-mpegURL\r\n" +
+                        "Content-Length: ${bytes.size}\r\n" +
+                        "Connection: close\r\n\r\n"
+                    val out = sock.getOutputStream()
+                    out.write(resp.toByteArray(Charsets.US_ASCII))
+                    out.write(bytes)
+                    out.flush()
+                }
+            } catch (_: Exception) {}
         }
-        val hlsDs = com.example.player.SmartLiveHlsDataSource(
-            upstream = fakeHlsUpstream,
-            liveSourceResolver = {
-                m3u8ResolverCalls++
-                freshM3u8 to mapOf("Authorization" to "Bearer FRESH_TOK")
-            },
-            sharedTargetState = sharedHlsState
-        )
+        playlistThread.isDaemon = true
+        playlistThread.start()
 
-        // First poll hits HTTP 403 on expired token -> refreshes inline without crashing HlsMediaSource!
-        hlsDs.open(androidx.media3.datasource.DataSpec(expiredM3u8))
-        assertEquals(freshM3u8, hlsDs.uri)
-        assertEquals(1, m3u8ResolverCalls)
-        val out = ByteArray(256)
-        val n1 = hlsDs.read(out, 0, out.size)
-        assertEquals(playlistBody.size, n1)
-        hlsDs.close()
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val settings = com.example.settings.SettingsManager(context).getSettings()
+        val engine = com.example.player.ZeroStreamEngine(context = context, settings = settings)
+        engine.initPlayer()
 
-        // Subsequent poll requesting original MediaItem URI seamlessly routes to freshM3u8 without extra refresh calls!
-        hlsDs.open(androidx.media3.datasource.DataSpec(expiredM3u8))
-        assertEquals(freshM3u8, hlsDs.uri)
-        assertEquals(1, m3u8ResolverCalls)
-        hlsDs.close()
+        val client = engine.httpClient
+        assertNotNull(client)
+        val initialUrl = "http://127.0.0.1:$serverPort/play/live.php?mac=00:1A:79:A0:E1:74&stream=242288&extension=m3u8"
+        val req = okhttp3.Request.Builder().url(initialUrl).get().build()
+        val response = client!!.newCall(req).execute()
+        assertEquals(200, response.code)
+        val responseBody = response.body?.string().orEmpty()
+        assertTrue(responseBody.contains("#EXT-X-TARGETDURATION:10"))
+        assertTrue(responseBody.contains("seg445.ts"))
 
-        // ContinuousLiveDataSource: immediate 0-byte EOF on /play/ URL triggers attempt-0 token refresh!
-        val tsPacket = ByteArray(188).apply { this[0] = 0x47; this[1] = 0x55 }
-        val staleTsUrl = android.net.Uri.parse("http://portal.example.tv/play/live.php?stream=10")
-        val freshTsUrl = android.net.Uri.parse("http://portal.example.tv/play/live.php?stream=10&play_token=new")
-        var tsResolverCalls = 0
-        val fakeTsUpstream = object : androidx.media3.datasource.BaseDataSource(true) {
-            private var openedUri: android.net.Uri = staleTsUrl
-            private var served = false
-            override fun open(dataSpec: androidx.media3.datasource.DataSpec): Long {
-                openedUri = dataSpec.uri
-                served = false
-                return androidx.media3.common.C.LENGTH_UNSET.toLong()
-            }
-            override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-                if (openedUri == staleTsUrl || served) return androidx.media3.common.C.RESULT_END_OF_INPUT
-                served = true
-                val n = minOf(length, tsPacket.size)
-                System.arraycopy(tsPacket, 0, buffer, offset, n)
-                return n
-            }
-            override fun getUri(): android.net.Uri = openedUri
-            override fun close() {}
-        }
-        val tsDs = com.example.player.ContinuousLiveDataSource(
-            upstream = fakeTsUpstream,
-            liveSourceResolver = {
-                tsResolverCalls++
-                freshTsUrl to emptyMap()
-            },
-            assumeContinuousLive = true
-        )
-        tsDs.open(androidx.media3.datasource.DataSpec(staleTsUrl))
-        val tsBuf = ByteArray(256)
-        val recoveredBytes = tsDs.read(tsBuf, 0, tsBuf.size)
-        assertEquals(188, recoveredBytes)
-        assertEquals(0x55.toByte(), tsBuf[1])
-        assertEquals("0-byte immediate EOF must refresh token on attempt 0", 1, tsResolverCalls)
-        tsDs.close()
+        engine.release()
+        runCatching { server.close() }
+        runCatching { playlistServer.close() }
     }
 
     @Test

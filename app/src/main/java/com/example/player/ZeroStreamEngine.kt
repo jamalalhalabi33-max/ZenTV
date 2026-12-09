@@ -146,7 +146,6 @@ class ZeroStreamEngine(
     private var hlsMediaSourceFactory: HlsMediaSource.Factory? = null
     private var httpDataSourceFactory: OkHttpDataSource.Factory? = null
     private var sessionCookieStore: HostScopedCookieJar? = null
-    private var sharedHlsTargetState: SharedHlsLiveTargetState? = null
     private var currentMediaItem: MediaItem? = null
     private var currentStreamUri: Uri? = null
 
@@ -291,7 +290,7 @@ class ZeroStreamEngine(
             liveSharedBaseClient.newBuilder()
                 .cookieJar(cookieJar)
                 .connectTimeout(8000, TimeUnit.MILLISECONDS)
-                .readTimeout(20000, TimeUnit.MILLISECONDS)
+                .readTimeout(15000, TimeUnit.MILLISECONDS)
                 .writeTimeout(8000, TimeUnit.MILLISECONDS)
                 .addNetworkInterceptor { chain ->
                     val orig = chain.request()
@@ -334,68 +333,13 @@ class ZeroStreamEngine(
         }
         httpDataSourceFactory = httpFactory
 
-        val hlsTargetState = if (!isVodContent && onRefreshLiveSource != null) {
-            SharedHlsLiveTargetState()
-        } else {
-            null
-        }
-        sharedHlsTargetState = hlsTargetState
-
         val baseUpstreamFactory: DataSource.Factory = DefaultDataSource.Factory(context, httpFactory)
-        val liveSourceRefreshBlocking: (() -> Pair<Uri, Map<String, String>>?)? =
-            if (!isVodContent && onRefreshLiveSource != null) {
-                {
-                    if (engineReleased) {
-                        null
-                    } else {
-                        runCatching {
-                            kotlinx.coroutines.runBlocking {
-                                kotlinx.coroutines.withTimeoutOrNull(8000L) {
-                                    onRefreshLiveSource?.invoke()
-                                }
-                            }
-                        }.getOrNull()?.also { (freshUri, freshHeaders) ->
-                            val clean = sanitizeHeaders(freshHeaders)
-                            if (clean.isNotEmpty()) {
-                                sanitizedHeaders = clean
-                                (clean["User-Agent"] ?: clean["user-agent"])?.let { ua ->
-                                    httpDataSourceFactory?.setUserAgent(ua)
-                                }
-                                httpDataSourceFactory?.setDefaultRequestProperties(clean)
-                                val targetHost = normalizedPortalHost ?: freshUri.host?.lowercase()
-                                val hdrCookie = clean["Cookie"] ?: clean["cookie"]
-                                sessionCookieStore?.seedCookiesForHost(
-                                    targetHost,
-                                    hdrCookie,
-                                    com.example.data.stalker.StalkerPortalClient.getSessionCookiesForHost(targetHost)
-                                )
-                            }
-                            currentStreamUri = freshUri
-                            hlsTargetState?.updateTarget(freshUri, clean.ifEmpty { sanitizedHeaders })
-                        }
-                    }
-                }
-            } else {
-                null
-            }
         val progressiveUpstreamFactory: DataSource.Factory = if (isVodContent) {
             baseUpstreamFactory
         } else {
-            ContinuousLiveDataSource.Factory(
-                baseUpstreamFactory,
-                liveSourceRefreshBlocking,
-                assumeContinuousLive = true
-            )
+            LiveBufferedDataSource.Factory(baseUpstreamFactory)
         }
-        val hlsUpstreamFactory: DataSource.Factory = if (isVodContent) {
-            baseUpstreamFactory
-        } else {
-            SmartLiveHlsDataSource.Factory(
-                upstreamFactory = baseUpstreamFactory,
-                liveSourceResolver = liveSourceRefreshBlocking,
-                sharedTargetState = hlsTargetState
-            )
-        }
+        val hlsUpstreamFactory: DataSource.Factory = baseUpstreamFactory
 
         val tsFlags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
             DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS or
@@ -419,11 +363,6 @@ class ZeroStreamEngine(
             hlsMediaSourceFactory = null
         } else {
             factory.setLoadErrorHandlingPolicy(liveLoadErrorPolicy!!)
-                .setLiveTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
-                .setLiveMinOffsetMs(LIVE_MIN_OFFSET_MS)
-                .setLiveMaxOffsetMs(LIVE_MAX_OFFSET_MS)
-                .setLiveMinSpeed(1.0f)
-                .setLiveMaxSpeed(1.0f)
 
             // Must probe first TS segment (allowChunklessPreparation = false) so muxed MP2/AC3/E-AC3
             // audio tracks omitted from HLS master/variant manifests are never silently dropped.
@@ -667,9 +606,6 @@ class ZeroStreamEngine(
                 com.example.data.stalker.StalkerPortalClient.getSessionCookiesForHost(targetHost)
             )
         }
-        currentStreamUri?.let { uri ->
-            sharedHlsTargetState?.updateTarget(uri, clean)
-        }
     }
 
     fun buildMediaItem(uri: Uri): MediaItem {
@@ -723,14 +659,8 @@ class ZeroStreamEngine(
         if (!isVodContent &&
             (resolvedMimeType == MimeTypes.APPLICATION_M3U8 || resolvedMimeType == MimeTypes.APPLICATION_MPD)
         ) {
-            if (resolvedMimeType == MimeTypes.APPLICATION_M3U8) {
-                sharedHlsTargetState?.reset(uri, sanitizedHeaders)
-            }
             builder.setLiveConfiguration(
                 MediaItem.LiveConfiguration.Builder()
-                    .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
-                    .setMinOffsetMs(LIVE_MIN_OFFSET_MS)
-                    .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
                     .setMinPlaybackSpeed(1.0f)
                     .setMaxPlaybackSpeed(1.0f)
                     .build()
@@ -917,6 +847,12 @@ class ZeroStreamEngine(
             val key = k.trim()
             val value = v.trim()
             if (key.isNotEmpty() && value.isNotEmpty()) {
+                if (key.equals("Host", ignoreCase = true) ||
+                    key.equals("Connection", ignoreCase = true) ||
+                    key.equals("Content-Length", ignoreCase = true)
+                ) {
+                    continue
+                }
                 val keyValid = key.all { it.code in 33..126 && it != ':' }
                 val valValid = value.all { it.code in 32..126 }
                 if (keyValid && valValid) {
@@ -1046,7 +982,7 @@ class ZeroStreamEngine(
                     consecutiveErrorCount = 0
                     lastPlaybackAdvanceElapsedMs = now
                     lastBufferAdvanceElapsedMs = now
-                    if (behindLiveWindowStreak >= 2 && onRefreshLiveSource != null && settings.zeroRefreshEngine) {
+                    if (behindLiveWindowStreak >= 4 && onRefreshLiveSource != null && settings.zeroRefreshEngine) {
                         Log.w(tag, "Repeated BEHIND_LIVE_WINDOW ($behindLiveWindowStreak) — refreshing live stream token")
                         behindLiveWindowStreak = 0
                         triggerZeroMsRefresh(forceImmediate = true, resolveFreshUrl = true)
@@ -1243,7 +1179,6 @@ class ZeroStreamEngine(
                                 com.example.data.stalker.StalkerPortalClient.getSessionCookiesForHost(targetHost)
                             )
                         }
-                        sharedHlsTargetState?.updateTarget(freshUri, clean.ifEmpty { sanitizedHeaders })
                         buildMediaItem(freshUri).also { currentMediaItem = it }
                     } else {
                         item
@@ -1358,7 +1293,6 @@ class ZeroStreamEngine(
         hlsMediaSourceFactory = null
         httpDataSourceFactory = null
         sessionCookieStore = null
-        sharedHlsTargetState = null
         currentMediaItem = null
     }
 
@@ -1485,17 +1419,14 @@ class ZeroStreamEngine(
         private const val MAX_RECOVERY_TIERS = 2
         private const val WATCHDOG_INTERVAL_MS = 1_000L
         private const val MIN_WATCHDOG_REFRESH_GAP_MS = 8_000L
-        private const val DEAD_BUFFERING_STALL_MS = 14_000L
-        private const val MAX_BUFFERING_STALL_MS = 22_000L
-        private const val READY_FREEZE_STALL_MS = 10_000L
-        private const val LIVE_TARGET_OFFSET_MS = 8_000L
-        private const val LIVE_MIN_OFFSET_MS = 2_500L
-        private const val LIVE_MAX_OFFSET_MS = 45_000L
+        private const val DEAD_BUFFERING_STALL_MS = 20_000L
+        private const val MAX_BUFFERING_STALL_MS = 30_000L
+        private const val READY_FREEZE_STALL_MS = 12_000L
 
         private val CODEC_NAME_REGEX = Regex("""Decoder(?:\s+init)?\s+failed:\s*([^\s,]+)""", RegexOption.IGNORE_CASE)
 
         private val liveConnectionPool by lazy {
-            ConnectionPool(8, 30, TimeUnit.SECONDS)
+            ConnectionPool(8, 15, TimeUnit.SECONDS)
         }
         private val liveDispatcher by lazy {
             Dispatcher().apply {
@@ -1514,11 +1445,11 @@ class ZeroStreamEngine(
 
         internal fun buildLiveBufferConfig(constrainedHeap: Boolean): LiveBufferConfig {
             return LiveBufferConfig(
-                minBufferMs = if (constrainedHeap) 12_000 else 16_000,
-                maxBufferMs = if (constrainedHeap) 24_000 else 32_000,
+                minBufferMs = if (constrainedHeap) 15_000 else 20_000,
+                maxBufferMs = if (constrainedHeap) 32_000 else 45_000,
                 bufferForPlaybackMs = 1_500,
-                bufferForPlaybackAfterRebufferMs = 800,
-                targetBufferBytes = if (constrainedHeap) 20 * 1024 * 1024 else 32 * 1024 * 1024,
+                bufferForPlaybackAfterRebufferMs = 1_000,
+                targetBufferBytes = if (constrainedHeap) 24 * 1024 * 1024 else 40 * 1024 * 1024,
                 backBufferMs = if (constrainedHeap) 2_000 else 4_000
             )
         }
