@@ -4089,15 +4089,34 @@ class MainActivity : FragmentActivity() {
 
         matchesLoadJob = lifecycleScope.launch {
             try {
-                val result = when (settingsManager.getMatchSourceMode()) {
-                    MatchSourceMode.BEIN_SPORTS_AR -> BeinArabicEpgRepository.fetchTodayBeinMatches()
+                val mode = settingsManager.getMatchSourceMode()
+                if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
+                    com.example.player.FastDns.prewarm("www.yallakora.com")
+                    com.example.player.FastDns.prewarm("www.bing.com")
+                }
+                val result = when (mode) {
+                    MatchSourceMode.BEIN_SPORTS_AR -> BeinArabicEpgRepository.fetchTodayBeinMatches { progressiveList ->
+                        withContext(Dispatchers.Main) {
+                            if (currentTab != TAB_MATCHES || isFinishing || isDestroyed) return@withContext
+                            val wasEmpty = matchesAdapter.itemCount == 0
+                            unfilteredMatches = progressiveList
+                            applyMatchesFilter(
+                                focusGrid = focusGrid && wasEmpty,
+                                restorePosition = if (wasEmpty) restorePosition else RecyclerView.NO_POSITION
+                            )
+                        }
+                    }
                     MatchSourceMode.DEFAULT -> MatchRepository.fetchTodayMatches()
                 }
                 if (currentTab != TAB_MATCHES || isFinishing || isDestroyed) return@launch
 
                 result.onSuccess { list ->
+                    val wasEmpty = matchesAdapter.itemCount == 0
                     unfilteredMatches = list
-                    applyMatchesFilter(focusGrid = focusGrid, restorePosition = restorePosition)
+                    applyMatchesFilter(
+                        focusGrid = focusGrid && wasEmpty,
+                        restorePosition = if (wasEmpty) restorePosition else RecyclerView.NO_POSITION
+                    )
                 }.onFailure { err ->
                     Log.w("ZenTV", "Failed loading today matches: ${err.message}")
                     if (matchesAdapter.itemCount == 0) {

@@ -53,12 +53,17 @@ object FootballTeamLogoResolver {
     internal const val WIKIMEDIA_USER_AGENT =
         "ZenTV/1.0 (https://github.com/jamalalhalabi33-max/zentv-final; AndroidTV)"
     internal const val WIKI_LOGO_THUMB_PX = 200
+    internal const val WEB_LOGO_TARGET_MAX_PX = 256
+    internal const val MIN_ACCEPTABLE_LOGO_PX = 96
 
     private const val ESPN_CDN_BASE = "https://a.espncdn.com/i/teamlogos/soccer/500/"
     private const val SCOREBOARD_CACHE_TTL_MS = 10L * 60_000L
     private const val DISK_CACHE_PREFS = "zentv_wiki_team_logos_v1"
+    private const val WEB_DISK_CACHE_PREFS = "zentv_web_png_logos_v2"
     private const val DISK_CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
     private const val WIKI_BATCH_LIMIT = 35
+    private const val MAX_WEB_LOGO_PROBE_BYTES = 16384
+    private const val MAX_WEB_LOGO_CONTENT_BYTES = 12_000_000L
 
     @Volatile
     internal var enWikiBaseUrl: String = "https://en.wikipedia.org"
@@ -73,12 +78,20 @@ object FootballTeamLogoResolver {
     internal var commonsBaseUrl: String = "https://commons.wikimedia.org"
 
     @Volatile
+    internal var bingImageSearchBaseUrl: String = "https://www.bing.com"
+
+    @Volatile
+    internal var duckduckgoImageBaseUrl: String = "https://duckduckgo.com"
+
+    @Volatile
     private var appContext: Context? = null
 
     private val logoCache = ConcurrentHashMap<String, String>()
     private val wikiLogoCache = ConcurrentHashMap<String, String>()
+    private val webLogoCache = ConcurrentHashMap<String, String>()
     private val notFoundCache = ConcurrentHashMap<String, Long>()
     private val wikiNotFoundCache = ConcurrentHashMap<String, Long>()
+    private val webNotFoundCache = ConcurrentHashMap<String, Long>()
 
     @Volatile
     private var cachedScoreboardDate: String = ""
@@ -145,15 +158,51 @@ object FootballTeamLogoResolver {
         }
     }
 
+    private fun webPrefs(): SharedPreferences? {
+        val ctx = appContext ?: return null
+        return runCatching { ctx.getSharedPreferences(WEB_DISK_CACHE_PREFS, Context.MODE_PRIVATE) }.getOrNull()
+    }
+
+    private fun readDiskWebCache(cacheKey: String): String? {
+        val sp = webPrefs() ?: return null
+        val raw = sp.getString(cacheKey, null) ?: return null
+        val sep = raw.indexOf('|')
+        if (sep <= 0 || sep + 1 >= raw.length) return null
+        val savedAt = raw.substring(0, sep).toLongOrNull() ?: return null
+        if (System.currentTimeMillis() - savedAt > DISK_CACHE_TTL_MS) {
+            return null
+        }
+        val url = raw.substring(sep + 1)
+        val pathLower = url.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        return url.takeIf {
+            it.startsWith("http") &&
+                !pathLower.endsWith(".svg") &&
+                !pathLower.endsWith(".jpg") &&
+                !pathLower.endsWith(".jpeg") &&
+                !pathLower.endsWith(".jfif")
+        }
+    }
+
+    private fun writeDiskWebCache(cacheKey: String, url: String) {
+        if (cacheKey.isBlank() || url.isBlank()) return
+        val sp = webPrefs() ?: return
+        runCatching {
+            sp.edit().putString(cacheKey, "${System.currentTimeMillis()}|$url").apply()
+        }
+    }
+
     fun clearCachesForTest() {
         logoCache.clear()
         wikiLogoCache.clear()
+        webLogoCache.clear()
         notFoundCache.clear()
         wikiNotFoundCache.clear()
+        webNotFoundCache.clear()
         cachedScoreboardDate = ""
         cachedScoreboardAtMs = 0L
         cachedScoreboardFixtures = emptyList()
         prefs()?.edit()?.clear()?.commit()
+        webPrefs()?.edit()?.clear()?.commit()
     }
 
     fun normalizeTeamName(raw: String): String {
@@ -1284,6 +1333,675 @@ object FootballTeamLogoResolver {
             return ""
         }
         return normalized
+    }
+
+    internal data class WebImageCandidate(
+        val url: String,
+        val thumbUrl: String = "",
+        val title: String = "",
+        val pageUrl: String = "",
+        val width: Int = 0,
+        val height: Int = 0,
+        val declaredFormat: String = ""
+    )
+
+    internal data class PngHeaderInfo(
+        val width: Int,
+        val height: Int,
+        val colorType: Int,
+        val hasAlphaOrTransparency: Boolean
+    )
+
+    private val BING_DIM_HINT_REGEX = Regex("""\b(\d{2,5})\s*[×xX]\s*(\d{2,5})\b""")
+    private val DDG_VQD_REGEX = Regex("""vqd(?:=|:["'])\s*["']?([0-9a-zA-Z_-]+)""")
+    private val GOOGLE_USERCONTENT_SIZE_REGEX = Regex("""=([sw])(\d{3,4})\b""")
+
+    private val BLOCKED_STOCK_WATERMARK_HOSTS = listOf(
+        "shutterstock.", "istockphoto.", "alamy.", "123rf.", "depositphotos.",
+        "gettyimages.", "dreamstime.", "vecteezy.", "pngtree.", "cleanpng.",
+        "pngkey.", "pngitem.", "kissclipart.", "favpng."
+    )
+
+    private val BAD_WEB_LOGO_KEYWORDS = listOf(
+        "wallpaper", "stadium", "arena", "jersey", "kit", "shirt", "t-shirt", "tshirt",
+        "player", "lineup", "formation", "poster", "banner", "scoreboard", "mockup",
+        "meme", "sticker", "wallpaper", "4k-wallpaper", "desktop", "cover", "thumbnail",
+        "checkerboard", "checkered", "grid-background", "transparent-background-texture",
+        "flag_of_", "fifa_2", "ea_fc", "dream_league", "kits"
+    )
+
+    internal fun buildWebLogoQuery(rawTeamName: String): String {
+        val cleaned = rawTeamName
+            .replace(MULTISPACE_REGEX, " ")
+            .trim()
+        if (cleaned.isEmpty()) return ""
+        return "$cleaned logo"
+    }
+
+    /**
+     * Zero-network 0ms lookup for cached whole-web transparent PNG team logo URLs.
+     */
+    fun getCachedWebPngLogoUrl(rawTeamName: String): String {
+        if (rawTeamName.isBlank()) return ""
+        val norm = normalizeTeamName(rawTeamName)
+        if (norm.isEmpty()) return ""
+        webLogoCache[norm]?.let { return it }
+        readDiskWebCache(norm)?.let { disk ->
+            webLogoCache[norm] = disk
+            return disk
+        }
+        return ""
+    }
+
+    /**
+     * Batch-resolves transparent PNG logos across the whole web for beIN Matches mode.
+     * Searches `"[team name] logo"` with PNG + transparent background filters, enforces
+     * acceptable minimum quality (`>= 96px`), caps oversized 4K assets down to crisp TV/mobile
+     * resolution, and caches resolved URLs for 7 days on disk.
+     */
+    suspend fun prefetchWebPngLogos(
+        client: OkHttpClient,
+        rawTeamNames: Collection<String>,
+        onBatchProgress: (suspend () -> Unit)? = null
+    ) = coroutineScope {
+        if (rawTeamNames.isEmpty()) return@coroutineScope
+
+        val pendingByNorm = LinkedHashMap<String, String>()
+        for (raw in rawTeamNames) {
+            if (raw.isBlank()) continue
+            val norm = normalizeTeamName(raw)
+            if (norm.isEmpty()) continue
+            if (getCachedWebPngLogoUrl(raw).isNotEmpty()) continue
+            val lastMiss = webNotFoundCache[norm] ?: 0L
+            if (System.currentTimeMillis() - lastMiss < 90_000L) continue
+            pendingByNorm.putIfAbsent(norm, raw.trim())
+        }
+        if (pendingByNorm.isEmpty()) return@coroutineScope
+
+        val sem = Semaphore(12)
+        val completedCount = java.util.concurrent.atomic.AtomicInteger(0)
+        pendingByNorm.entries.map { (_, raw) ->
+            async(Dispatchers.IO) {
+                sem.withPermit {
+                    resolveWebPngLogoUrl(client, raw)
+                }
+                val done = completedCount.incrementAndGet()
+                if (onBatchProgress != null && done % 3 == 0) {
+                    onBatchProgress()
+                }
+            }
+        }.awaitAll()
+    }
+
+    /**
+     * Whole-web PNG + transparent-background logo search for a single team using `"[team name] logo"`.
+     */
+    fun resolveWebPngLogoUrl(
+        client: OkHttpClient,
+        rawTeamName: String
+    ): String {
+        if (rawTeamName.isBlank()) return ""
+        val norm = normalizeTeamName(rawTeamName)
+        if (norm.isEmpty()) return ""
+
+        getCachedWebPngLogoUrl(rawTeamName).takeIf { it.isNotEmpty() }?.let { return it }
+
+        val lastMiss = webNotFoundCache[norm] ?: 0L
+        if (System.currentTimeMillis() - lastMiss < 90_000L) {
+            return ""
+        }
+
+        val queries = ArrayList<String>(2)
+        val primaryQuery = buildWebLogoQuery(rawTeamName)
+        if (primaryQuery.isNotEmpty()) {
+            queries.add(primaryQuery)
+        }
+        val altTeam = toSearchQuery(rawTeamName).trim()
+        if (altTeam.isNotEmpty() && !altTeam.equals(rawTeamName.trim(), ignoreCase = true)) {
+            val altQuery = buildWebLogoQuery(altTeam)
+            if (altQuery.isNotEmpty() && altQuery !in queries) {
+                queries.add(altQuery)
+            }
+        }
+
+        for (query in queries) {
+            val resolved = searchWholeWebForTransparentPng(client, query, rawTeamName)
+            if (resolved.isNotEmpty()) {
+                webLogoCache[norm] = resolved
+                writeDiskWebCache(norm, resolved)
+                return resolved
+            }
+        }
+
+        webNotFoundCache[norm] = System.currentTimeMillis()
+        return ""
+    }
+
+    private fun searchWholeWebForTransparentPng(
+        client: OkHttpClient,
+        searchQuery: String,
+        rawTeamName: String
+    ): String {
+        val encodedQ = Uri.encode(searchQuery)
+        val bingBase = bingImageSearchBaseUrl.trimEnd('/')
+
+        // 1. Primary whole-web search: Bing Images with explicit PNG + Transparent Background filters
+        val qftStrict = Uri.encode("+filterui:photo-transparent+filterui:filetype-png")
+        val strictUrl = "$bingBase/images/async?q=$encodedQ&qft=$qftStrict&first=1&count=16&mmasync=1"
+        var candidates = fetchHtmlSafe(client, strictUrl, referer = "$bingBase/images/search")
+            ?.let { parseBingAsyncImageCandidates(it) }
+            .orEmpty()
+
+        // 2. Broader Bing transparent filter if strict filetype=png returned empty (some CDNs serve PNG without .png path)
+        if (candidates.isEmpty()) {
+            val qftTransparent = Uri.encode("+filterui:photo-transparent")
+            val broadUrl = "$bingBase/images/async?q=$encodedQ&qft=$qftTransparent&first=1&count=16&mmasync=1"
+            candidates = fetchHtmlSafe(client, broadUrl, referer = "$bingBase/images/search")
+                ?.let { parseBingAsyncImageCandidates(it) }
+                .orEmpty()
+        }
+
+        // 3. Secondary whole-web fallback: DuckDuckGo transparent image search (`f=,,type:transparent,,`)
+        if (candidates.isEmpty()) {
+            candidates = searchDuckDuckGoTransparentImages(client, searchQuery)
+        }
+
+        if (candidates.isEmpty()) return ""
+
+        val scored = candidates
+            .distinctBy { it.url }
+            .mapNotNull { cand ->
+                val score = scoreWebLogoCandidate(cand, rawTeamName)
+                if (score <= Int.MIN_VALUE / 2) null else cand to score
+            }
+            .sortedByDescending { it.second }
+
+        for ((cand, _) in scored.take(6)) {
+            val cappedUrl = capOversizedLogoUrl(cand.url)
+            if (probeAndVerifyTransparentPng(client, cappedUrl)) {
+                return cappedUrl
+            }
+        }
+        return ""
+    }
+
+    private fun searchDuckDuckGoTransparentImages(
+        client: OkHttpClient,
+        searchQuery: String
+    ): List<WebImageCandidate> {
+        val ddgBase = duckduckgoImageBaseUrl.trimEnd('/')
+        val landingUrl = "$ddgBase/?q=${Uri.encode(searchQuery)}&ia=images&iax=images"
+        val html = fetchHtmlSafe(client, landingUrl, referer = "$ddgBase/") ?: return emptyList()
+        val vqd = DDG_VQD_REGEX.find(html)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        if (vqd.isEmpty()) return emptyList()
+
+        val ijsUrl =
+            "$ddgBase/i.js?q=${Uri.encode(searchQuery)}&o=json&l=wt-wt&vqd=${Uri.encode(vqd)}" +
+                "&f=${Uri.encode(",,type:transparent,,")}&p=1"
+        val json = fetchHtmlSafe(client, ijsUrl, referer = "$ddgBase/", accept = "application/json")
+            ?: return emptyList()
+        return parseDuckDuckGoImageCandidates(json)
+    }
+
+    internal fun parseBingAsyncImageCandidates(html: String): List<WebImageCandidate> {
+        if (html.isBlank()) return emptyList()
+        val out = ArrayList<WebImageCandidate>(16)
+        var searchPos = 0
+        while (searchPos < html.length && out.size < 24) {
+            val idx = html.indexOf("iusc", startIndex = searchPos)
+            if (idx < 0) break
+            val tagStart = html.lastIndexOf('<', idx).takeIf { it >= 0 } ?: idx
+            val tagEnd = html.indexOf('>', idx).let { if (it > tagStart) it else minOf(html.length, idx + 2048) }
+            val tagSlice = html.substring(tagStart, tagEnd)
+            searchPos = tagEnd + 1
+
+            val mJsonRaw = extractHtmlAttribute(tagSlice, "m") ?: continue
+            val mJsonClean = unescapeHtmlJson(mJsonRaw)
+            val mObj = runCatching { JSONObject(mJsonClean) }.getOrNull() ?: continue
+            val murl = normalizeLogoCandidateUrl(mObj.optString("murl"))
+            if (murl.isEmpty()) continue
+
+            val turl = normalizeLogoCandidateUrl(mObj.optString("turl"))
+            val title = mObj.optString("t").ifBlank { mObj.optString("desc") }.trim()
+            val pageUrl = mObj.optString("purl").trim()
+            var w = mObj.optInt("w", 0)
+            var h = mObj.optInt("h", 0)
+            var imgFormat = mObj.optString("imgformat").trim()
+
+            if (w <= 0 || h <= 0) {
+                val madRaw = extractHtmlAttribute(tagSlice, "mad")
+                if (!madRaw.isNullOrBlank()) {
+                    val madObj = runCatching { JSONObject(unescapeHtmlJson(madRaw)) }.getOrNull()
+                    if (madObj != null) {
+                        if (w <= 0) w = madObj.optInt("w", madObj.optInt("mw", 0))
+                        if (h <= 0) h = madObj.optInt("h", madObj.optInt("mh", 0))
+                    }
+                }
+            }
+            if (w <= 0 || h <= 0 || imgFormat.isEmpty()) {
+                val infoEnd = minOf(html.length, tagEnd + 420)
+                val nearbyInfo = html.substring(tagEnd, infoEnd)
+                if (w <= 0 || h <= 0) {
+                    val dimMatch = BING_DIM_HINT_REGEX.find(nearbyInfo)
+                    if (dimMatch != null) {
+                        w = dimMatch.groupValues[1].toIntOrNull() ?: 0
+                        h = dimMatch.groupValues[2].toIntOrNull() ?: 0
+                    }
+                }
+                if (imgFormat.isEmpty() && nearbyInfo.contains("png", ignoreCase = true)) {
+                    imgFormat = "png"
+                }
+            }
+
+            out.add(
+                WebImageCandidate(
+                    url = murl,
+                    thumbUrl = turl,
+                    title = title,
+                    pageUrl = pageUrl,
+                    width = w,
+                    height = h,
+                    declaredFormat = imgFormat
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun parseDuckDuckGoImageCandidates(jsonText: String): List<WebImageCandidate> {
+        if (jsonText.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONObject(jsonText).optJSONArray("results") ?: return@runCatching emptyList()
+            val out = ArrayList<WebImageCandidate>(minOf(arr.length(), 20))
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val image = normalizeLogoCandidateUrl(obj.optString("image"))
+                if (image.isEmpty()) continue
+                out.add(
+                    WebImageCandidate(
+                        url = image,
+                        thumbUrl = normalizeLogoCandidateUrl(obj.optString("thumbnail")),
+                        title = obj.optString("title").trim(),
+                        pageUrl = obj.optString("url").trim(),
+                        width = obj.optInt("width", 0),
+                        height = obj.optInt("height", 0),
+                        declaredFormat = if (image.substringBefore('?').lowercase(Locale.US).endsWith(".png")) "png" else ""
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun extractHtmlAttribute(tag: String, attrName: String): String? {
+        val dqPrefix = " $attrName=\""
+        val dqStart = tag.indexOf(dqPrefix)
+        if (dqStart >= 0) {
+            val valStart = dqStart + dqPrefix.length
+            val valEnd = tag.indexOf('"', valStart)
+            if (valEnd > valStart) return tag.substring(valStart, valEnd)
+        }
+        val sqPrefix = " $attrName='"
+        val sqStart = tag.indexOf(sqPrefix)
+        if (sqStart >= 0) {
+            val valStart = sqStart + sqPrefix.length
+            val valEnd = tag.indexOf('\'', valStart)
+            if (valEnd > valStart) return tag.substring(valStart, valEnd)
+        }
+        return null
+    }
+
+    private fun unescapeHtmlJson(raw: String): String {
+        return raw
+            .replace("&quot;", "\"")
+            .replace("&#34;", "\"")
+            .replace("&amp;", "&")
+            .replace("&#38;", "&")
+            .replace("&#x2F;", "/")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+    }
+
+    private fun normalizeLogoCandidateUrl(raw: String): String {
+        return sanitizeLogoUrl(
+            raw = raw.replace("\\/", "/"),
+            allowSvgThumbConvert = true,
+            rejectOpaqueJpeg = true
+        )
+    }
+
+    internal fun scoreWebLogoCandidate(
+        candidate: WebImageCandidate,
+        teamQuery: String
+    ): Int {
+        val urlLower = candidate.url.lowercase(Locale.US)
+        val pathLower = urlLower.substringBefore('?').substringBefore('#')
+        val titleLower = candidate.title.lowercase(Locale.US)
+        val combinedLower = "$urlLower $titleLower ${candidate.pageUrl.lowercase(Locale.US)}"
+
+        if (pathLower.endsWith(".jpg") || pathLower.endsWith(".jpeg") || pathLower.endsWith(".jfif") ||
+            pathLower.endsWith(".gif") || pathLower.endsWith(".bmp") || pathLower.endsWith(".ico")
+        ) {
+            return Int.MIN_VALUE
+        }
+        if (candidate.declaredFormat.equals("jpeg", ignoreCase = true) ||
+            candidate.declaredFormat.equals("jpg", ignoreCase = true)
+        ) {
+            return Int.MIN_VALUE
+        }
+        for (stockHost in BLOCKED_STOCK_WATERMARK_HOSTS) {
+            if (urlLower.contains(stockHost) || candidate.pageUrl.lowercase(Locale.US).contains(stockHost)) {
+                return Int.MIN_VALUE
+            }
+        }
+        for (bad in BAD_WEB_LOGO_KEYWORDS) {
+            if (combinedLower.contains(bad)) {
+                return Int.MIN_VALUE
+            }
+        }
+
+        val w = candidate.width
+        val h = candidate.height
+        if ((w in 1 until MIN_ACCEPTABLE_LOGO_PX) || (h in 1 until MIN_ACCEPTABLE_LOGO_PX)) {
+            return Int.MIN_VALUE
+        }
+        if (w > 0 && h > 0) {
+            val longEdge = maxOf(w, h).toFloat()
+            val shortEdge = minOf(w, h).toFloat().coerceAtLeast(1f)
+            if (longEdge / shortEdge > 2.6f) {
+                return Int.MIN_VALUE
+            }
+        }
+
+        var score = 0
+        if (pathLower.endsWith(".png") || candidate.declaredFormat.equals("png", ignoreCase = true) ||
+            urlLower.contains("format=png") || urlLower.contains("fm=png")
+        ) {
+            score += 90
+        }
+        if (combinedLower.contains("transparent") || combinedLower.contains("png")) score += 45
+        if (combinedLower.contains("logo") || combinedLower.contains("crest") ||
+            combinedLower.contains("badge") || combinedLower.contains("emblem") ||
+            combinedLower.contains("شعار")
+        ) {
+            score += 40
+        }
+        if (urlLower.contains("wikimedia.org") || urlLower.contains("espncdn.com") ||
+            urlLower.contains("thesportsdb.com") || urlLower.contains("fotmob") ||
+            urlLower.contains("sofascore") || urlLower.contains("transfermarkt") ||
+            urlLower.contains("logos-world") || urlLower.contains("seeklogo")
+        ) {
+            score += 35
+        }
+
+        // Quality sweet spot & 4K handling:
+        // Prefer crisp 200..1024px logos first, still allow >1600px (including 4K) so 4K logos appear and get capped!
+        val maxDim = maxOf(w, h)
+        score += when {
+            maxDim in 200..900 -> 120
+            maxDim in 901..1600 -> 85
+            maxDim > 1600 -> 50
+            maxDim in MIN_ACCEPTABLE_LOGO_PX..199 -> 25
+            else -> 15
+        }
+
+        val teamNorm = normalizeTeamName(teamQuery)
+        val altNorm = normalizeTeamName(toSearchQuery(teamQuery))
+        val tokens = (teamNorm.split(' ') + altNorm.split(' '))
+            .filter { it.length >= 3 && it !in GENERIC_MATCH_TOKENS }
+            .distinct()
+        val matchHits = tokens.count { tok ->
+            normalizeTeamName(candidate.title).contains(tok) || urlLower.contains(tok)
+        }
+        score += matchHits * 35
+        return score
+    }
+
+    internal fun capOversizedLogoUrl(
+        url: String,
+        targetMaxPx: Int = WEB_LOGO_TARGET_MAX_PX
+    ): String {
+        val clean = url.trim()
+        if (clean.isEmpty()) return ""
+        val lower = clean.lowercase(Locale.US)
+
+        if (lower.contains("wikimedia.org")) {
+            val thumbMatch = WIKIMEDIA_THUMB_SIZE_REGEX.find(clean)
+            if (thumbMatch != null) {
+                val widthNum = thumbMatch.groupValues[2].toIntOrNull() ?: targetMaxPx
+                if (widthNum > 320) {
+                    return clean.replaceRange(thumbMatch.groups[2]!!.range, targetMaxPx.toString())
+                }
+                return clean
+            }
+            val svgMatch = WIKIMEDIA_RAW_SVG_REGEX.matchEntire(clean)
+            if (svgMatch != null) {
+                val repoBase = svgMatch.groupValues[1]
+                val h1 = svgMatch.groupValues[3]
+                val h2 = svgMatch.groupValues[4]
+                val fileName = svgMatch.groupValues[5]
+                return "$repoBase/thumb/$h1/$h2/$fileName/${targetMaxPx}px-$fileName.png"
+            }
+        }
+
+        if (lower.contains("a.espncdn.com/i/teamlogos/") && !lower.contains("combiner/i")) {
+            val path = clean.substringAfter("a.espncdn.com")
+            return "https://a.espncdn.com/combiner/i?img=${Uri.encode(path)}&w=$targetMaxPx&h=$targetMaxPx&transparent=true"
+        }
+
+        if (lower.contains("googleusercontent.com")) {
+            val m = GOOGLE_USERCONTENT_SIZE_REGEX.find(clean)
+            if (m != null) {
+                val sizeVal = m.groupValues[2].toIntOrNull() ?: 0
+                if (sizeVal > 320) {
+                    return clean.replaceRange(m.range, "=${m.groupValues[1]}$targetMaxPx")
+                }
+            }
+        }
+        return clean
+    }
+
+    internal fun parsePngHeader(bytes: ByteArray): PngHeaderInfo? {
+        if (bytes.size < 26) return null
+        if (bytes[0] != 0x89.toByte() || bytes[1] != 0x50.toByte() ||
+            bytes[2] != 0x4E.toByte() || bytes[3] != 0x47.toByte() ||
+            bytes[4] != 0x0D.toByte() || bytes[5] != 0x0A.toByte() ||
+            bytes[6] != 0x1A.toByte() || bytes[7] != 0x0A.toByte()
+        ) {
+            return null
+        }
+        // Check IHDR chunk tag at bytes 12..15
+        if (bytes[12] != 'I'.code.toByte() || bytes[13] != 'H'.code.toByte() ||
+            bytes[14] != 'D'.code.toByte() || bytes[15] != 'R'.code.toByte()
+        ) {
+            return null
+        }
+        val width = ((bytes[16].toInt() and 0xFF) shl 24) or
+            ((bytes[17].toInt() and 0xFF) shl 16) or
+            ((bytes[18].toInt() and 0xFF) shl 8) or
+            (bytes[19].toInt() and 0xFF)
+        val height = ((bytes[20].toInt() and 0xFF) shl 24) or
+            ((bytes[21].toInt() and 0xFF) shl 16) or
+            ((bytes[22].toInt() and 0xFF) shl 8) or
+            (bytes[23].toInt() and 0xFF)
+        val colorType = bytes[25].toInt() and 0xFF
+
+        val hasAlphaChannel = colorType == 6 || colorType == 4
+        var hasTrnsChunk = false
+        if (!hasAlphaChannel && (colorType == 3 || colorType == 2 || colorType == 0)) {
+            // Look for optional `tRNS` transparency chunk before pixel data
+            var offset = 8
+            while (offset + 8 <= bytes.size) {
+                val chunkLen = ((bytes[offset].toInt() and 0xFF) shl 24) or
+                    ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+                    ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+                    (bytes[offset + 3].toInt() and 0xFF)
+                val t0 = bytes[offset + 4]
+                val t1 = bytes[offset + 5]
+                val t2 = bytes[offset + 6]
+                val t3 = bytes[offset + 7]
+                if (t0 == 't'.code.toByte() && t1 == 'R'.code.toByte() &&
+                    t2 == 'N'.code.toByte() && t3 == 'S'.code.toByte()
+                ) {
+                    hasTrnsChunk = true
+                    break
+                }
+                if (t0 == 'I'.code.toByte() && t1 == 'D'.code.toByte() &&
+                    t2 == 'A'.code.toByte() && t3 == 'T'.code.toByte()
+                ) {
+                    break
+                }
+                if (chunkLen < 0 || chunkLen > 1_000_000) break
+                offset += 12 + chunkLen
+            }
+        }
+        return PngHeaderInfo(
+            width = width,
+            height = height,
+            colorType = colorType,
+            hasAlphaOrTransparency = hasAlphaChannel || hasTrnsChunk
+        )
+    }
+
+    internal fun parseWebpAlphaHeader(bytes: ByteArray): Pair<Int, Int>? {
+        if (bytes.size < 30) return null
+        if (bytes[0] != 'R'.code.toByte() || bytes[1] != 'I'.code.toByte() ||
+            bytes[2] != 'F'.code.toByte() || bytes[3] != 'F'.code.toByte() ||
+            bytes[8] != 'W'.code.toByte() || bytes[9] != 'E'.code.toByte() ||
+            bytes[10] != 'B'.code.toByte() || bytes[11] != 'P'.code.toByte()
+        ) {
+            return null
+        }
+        val c0 = bytes[12]; val c1 = bytes[13]; val c2 = bytes[14]; val c3 = bytes[15]
+        return when {
+            c0 == 'V'.code.toByte() && c1 == 'P'.code.toByte() && c2 == '8'.code.toByte() && c3 == 'L'.code.toByte() -> {
+                val bits = (bytes[21].toInt() and 0xFF) or
+                    ((bytes[22].toInt() and 0xFF) shl 8) or
+                    ((bytes[23].toInt() and 0xFF) shl 16) or
+                    ((bytes[24].toInt() and 0xFF) shl 24)
+                val w = (bits and 0x3FFF) + 1
+                val h = ((bits ushr 14) and 0x3FFF) + 1
+                w to h
+            }
+            c0 == 'V'.code.toByte() && c1 == 'P'.code.toByte() && c2 == '8'.code.toByte() && c3 == 'X'.code.toByte() -> {
+                val flags = bytes[20].toInt() and 0xFF
+                val hasAlpha = (flags and 0x10) != 0
+                if (!hasAlpha) return null
+                val w = 1 + ((bytes[24].toInt() and 0xFF) or
+                    ((bytes[25].toInt() and 0xFF) shl 8) or
+                    ((bytes[26].toInt() and 0xFF) shl 16))
+                val h = 1 + ((bytes[27].toInt() and 0xFF) or
+                    ((bytes[28].toInt() and 0xFF) shl 8) or
+                    ((bytes[29].toInt() and 0xFF) shl 16))
+                w to h
+            }
+            else -> null
+        }
+    }
+
+    internal fun probeAndVerifyTransparentPng(client: OkHttpClient, url: String): Boolean {
+        return runCatching {
+            val baseReq = Request.Builder()
+                .url(url)
+                .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+                .header("Accept", "image/png,image/webp,*/*;q=0.8")
+                .build()
+            val parsedUrl = baseReq.url
+            val originReferer = "${parsedUrl.scheme}://${parsedUrl.host}/"
+
+            for (useReferer in listOf(false, true)) {
+                val rangeReq = baseReq.newBuilder()
+                    .header("Range", "bytes=0-${MAX_WEB_LOGO_PROBE_BYTES - 1}")
+                    .apply { if (useReferer) header("Referer", originReferer) }
+                    .build()
+
+                var retryWithReferer = false
+                var retryWithoutRange = false
+                val result = client.newCall(rangeReq).execute().use { resp ->
+                    when {
+                        !useReferer && (resp.code == 403 || resp.code == 406) -> {
+                            retryWithReferer = true
+                            false
+                        }
+                        resp.code == 416 -> {
+                            retryWithoutRange = true
+                            false
+                        }
+                        else -> inspectTransparentHeaderResponse(resp)
+                    }
+                }
+                if (retryWithReferer) continue
+                if (retryWithoutRange) {
+                    val plainReq = baseReq.newBuilder()
+                        .apply { if (useReferer) header("Referer", originReferer) }
+                        .build()
+                    return@runCatching client.newCall(plainReq).execute().use { plainResp ->
+                        inspectTransparentHeaderResponse(plainResp)
+                    }
+                }
+                return@runCatching result
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    private fun inspectTransparentHeaderResponse(resp: okhttp3.Response): Boolean {
+        if (!resp.isSuccessful) return false
+        val ct = resp.header("Content-Type")?.lowercase(Locale.US).orEmpty()
+        if (ct.contains("html") || ct.contains("json") || ct.contains("text/") || ct.contains("jpeg") || ct.contains("svg")) {
+            return false
+        }
+        if (resp.code != 206) {
+            val contentLength = resp.header("Content-Length")?.toLongOrNull() ?: -1L
+            if (contentLength > MAX_WEB_LOGO_CONTENT_BYTES) {
+                return false
+            }
+        }
+        val stream = resp.body?.byteStream() ?: return false
+        val buf = ByteArray(MAX_WEB_LOGO_PROBE_BYTES)
+        var totalRead = 0
+        while (totalRead < buf.size) {
+            val r = stream.read(buf, totalRead, buf.size - totalRead)
+            if (r <= 0) break
+            totalRead += r
+        }
+        if (totalRead < 26) return false
+        val head = if (totalRead == buf.size) buf else buf.copyOf(totalRead)
+
+        val pngInfo = parsePngHeader(head)
+        if (pngInfo != null) {
+            return pngInfo.width >= MIN_ACCEPTABLE_LOGO_PX &&
+                pngInfo.height >= MIN_ACCEPTABLE_LOGO_PX &&
+                pngInfo.hasAlphaOrTransparency
+        }
+        val webpDim = parseWebpAlphaHeader(head)
+        if (webpDim != null) {
+            return webpDim.first >= MIN_ACCEPTABLE_LOGO_PX &&
+                webpDim.second >= MIN_ACCEPTABLE_LOGO_PX
+        }
+        return false
+    }
+
+    private fun fetchHtmlSafe(
+        client: OkHttpClient,
+        url: String,
+        referer: String? = null,
+        accept: String = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+    ): String? {
+        return runCatching {
+            val builder = Request.Builder()
+                .url(url)
+                .header("Accept", accept)
+                .header("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+                .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+            if (!referer.isNullOrBlank()) {
+                builder.header("Referer", referer)
+            }
+            client.newCall(builder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                resp.body?.string()
+            }
+        }.getOrNull()
     }
 
     private val GENERIC_MATCH_TOKENS = setOf(

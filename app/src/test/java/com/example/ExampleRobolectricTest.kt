@@ -6982,5 +6982,308 @@ class ExampleRobolectricTest {
         assertEquals("Bearer tok123", headers["Authorization"])
         assertTrue(headers["Cookie"]?.contains("00:1A:79:AA:BB:CC") == true)
     }
+
+    @Test
+    fun `whole-web PNG logo resolver searches team name logo, rejects opaque or tiny assets, and caps 4K quality`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        com.example.data.matches.FootballTeamLogoResolver.init(context)
+        com.example.data.matches.FootballTeamLogoResolver.clearCachesForTest()
+
+        // 1. Exact "[team name] logo" query format
+        assertEquals(
+            "Real Madrid logo",
+            com.example.data.matches.FootballTeamLogoResolver.buildWebLogoQuery("Real Madrid")
+        )
+        assertEquals(
+            "الهلال logo",
+            com.example.data.matches.FootballTeamLogoResolver.buildWebLogoQuery("  الهلال  ")
+        )
+
+        // 2. Cap oversized 4K CDN URLs deterministically while letting 4K candidates appear
+        assertEquals(
+            "https://upload.wikimedia.org/wikipedia/en/thumb/1/11/RM.svg/256px-RM.svg.png",
+            com.example.data.matches.FootballTeamLogoResolver.capOversizedLogoUrl(
+                "https://upload.wikimedia.org/wikipedia/en/thumb/1/11/RM.svg/3840px-RM.svg.png"
+            )
+        )
+        assertEquals(
+            "https://lh3.googleusercontent.com/crest=s256",
+            com.example.data.matches.FootballTeamLogoResolver.capOversizedLogoUrl(
+                "https://lh3.googleusercontent.com/crest=s3840"
+            )
+        )
+
+        // 3. Reject opaque JPGs, watermarks, and tiny (<96px) thumbnails, while scoring PNG + 4K candidates positively
+        val jpgCand = com.example.data.matches.FootballTeamLogoResolver.WebImageCandidate(
+            url = "https://cdn.example.com/arsenal.jpg",
+            title = "Arsenal logo",
+            width = 512,
+            height = 512
+        )
+        assertTrue(
+            com.example.data.matches.FootballTeamLogoResolver.scoreWebLogoCandidate(jpgCand, "Arsenal") < 0
+        )
+        val tinyCand = com.example.data.matches.FootballTeamLogoResolver.WebImageCandidate(
+            url = "https://cdn.example.com/arsenal.png",
+            title = "Arsenal logo",
+            width = 48,
+            height = 48,
+            declaredFormat = "png"
+        )
+        assertTrue(
+            com.example.data.matches.FootballTeamLogoResolver.scoreWebLogoCandidate(tinyCand, "Arsenal") < 0
+        )
+        val ultra4kTransparentCand = com.example.data.matches.FootballTeamLogoResolver.WebImageCandidate(
+            url = "https://cdn.example.com/arsenal-4k-transparent.png",
+            title = "Arsenal FC logo transparent PNG",
+            width = 3840,
+            height = 3840,
+            declaredFormat = "png"
+        )
+        assertTrue(
+            com.example.data.matches.FootballTeamLogoResolver.scoreWebLogoCandidate(ultra4kTransparentCand, "Arsenal") > 0
+        )
+
+        // 4. End-to-end stub Bing search + binary PNG IHDR alpha verification:
+        //    Candidate 1 (opaque RGB PNG colorType=2) MUST be skipped;
+        //    Candidate 2 (tiny 32x32 RGBA PNG) MUST be skipped;
+        //    Candidate 3 (4K 3840x3840 RGBA colorType=6 transparent PNG) MUST win & be cached!
+        fun makeMinimalPngHeader(width: Int, height: Int, colorType: Int): ByteArray {
+            val bytes = ByteArray(41)
+            // PNG magic
+            bytes[0] = 0x89.toByte(); bytes[1] = 0x50; bytes[2] = 0x4E; bytes[3] = 0x47
+            bytes[4] = 0x0D; bytes[5] = 0x0A; bytes[6] = 0x1A; bytes[7] = 0x0A
+            // IHDR length = 13
+            bytes[11] = 13
+            bytes[12] = 'I'.code.toByte(); bytes[13] = 'H'.code.toByte()
+            bytes[14] = 'D'.code.toByte(); bytes[15] = 'R'.code.toByte()
+            bytes[16] = ((width ushr 24) and 0xFF).toByte()
+            bytes[17] = ((width ushr 16) and 0xFF).toByte()
+            bytes[18] = ((width ushr 8) and 0xFF).toByte()
+            bytes[19] = (width and 0xFF).toByte()
+            bytes[20] = ((height ushr 24) and 0xFF).toByte()
+            bytes[21] = ((height ushr 16) and 0xFF).toByte()
+            bytes[22] = ((height ushr 8) and 0xFF).toByte()
+            bytes[23] = (height and 0xFF).toByte()
+            bytes[24] = 8 // bit depth
+            bytes[25] = colorType.toByte()
+            return bytes
+        }
+
+        val opaquePng = makeMinimalPngHeader(512, 512, colorType = 2)
+        val tinyPng = makeMinimalPngHeader(32, 32, colorType = 6)
+        val uhd4kTransparentPng = makeMinimalPngHeader(3840, 3840, colorType = 6)
+        assertEquals(false, com.example.data.matches.FootballTeamLogoResolver.parsePngHeader(opaquePng)?.hasAlphaOrTransparency)
+        assertEquals(true, com.example.data.matches.FootballTeamLogoResolver.parsePngHeader(uhd4kTransparentPng)?.hasAlphaOrTransparency)
+
+        val origBing = com.example.data.matches.FootballTeamLogoResolver.bingImageSearchBaseUrl
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val base = "http://127.0.0.1:$port"
+        val recordedQueries = java.util.Collections.synchronizedList(ArrayList<String>())
+        val thread = Thread {
+            try {
+                while (!server.isClosed) {
+                    val sock = server.accept()
+                    Thread {
+                        sock.use { s ->
+                            val reader = s.getInputStream().bufferedReader()
+                            val reqLine = reader.readLine() ?: return@use
+                            recordedQueries.add(reqLine)
+                            while (true) {
+                                val l = reader.readLine() ?: break
+                                if (l.isEmpty()) break
+                            }
+                            val decoded = java.net.URLDecoder.decode(reqLine, "UTF-8")
+                            when {
+                                decoded.startsWith("GET /images/async") -> {
+                                    val html = """
+                                        <a class="iusc" m="{&quot;murl&quot;:&quot;$base/img/opaque.png&quot;,&quot;t&quot;:&quot;Arsenal logo opaque&quot;,&quot;w&quot;:512,&quot;h&quot;:512,&quot;imgformat&quot;:&quot;png&quot;}"></a>
+                                        <a class="iusc" m="{&quot;murl&quot;:&quot;$base/img/tiny.png&quot;,&quot;t&quot;:&quot;Arsenal logo tiny&quot;,&quot;w&quot;:320,&quot;h&quot;:320,&quot;imgformat&quot;:&quot;png&quot;}"></a>
+                                        <a class="iusc" m="{&quot;murl&quot;:&quot;$base/img/arsenal_4k_alpha.png&quot;,&quot;t&quot;:&quot;Arsenal FC transparent logo 4K&quot;,&quot;w&quot;:3840,&quot;h&quot;:3840,&quot;imgformat&quot;:&quot;png&quot;}"></a>
+                                    """.trimIndent()
+                                    val b = html.toByteArray(Charsets.UTF_8)
+                                    s.getOutputStream().apply {
+                                        write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                        write(b)
+                                        flush()
+                                    }
+                                }
+                                reqLine.startsWith("GET /img/opaque.png") -> {
+                                    s.getOutputStream().apply {
+                                        write(("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${opaquePng.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                        write(opaquePng)
+                                        flush()
+                                    }
+                                }
+                                reqLine.startsWith("GET /img/tiny.png") -> {
+                                    s.getOutputStream().apply {
+                                        write(("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${tinyPng.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                        write(tinyPng)
+                                        flush()
+                                    }
+                                }
+                                reqLine.startsWith("GET /img/arsenal_4k_alpha.png") -> {
+                                    s.getOutputStream().apply {
+                                        write(("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${uhd4kTransparentPng.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                        write(uhd4kTransparentPng)
+                                        flush()
+                                    }
+                                }
+                                else -> {
+                                    s.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                                }
+                            }
+                        }
+                    }.start()
+                }
+            } catch (_: Exception) {}
+        }
+        thread.isDaemon = true
+        thread.start()
+
+        try {
+            com.example.data.matches.FootballTeamLogoResolver.bingImageSearchBaseUrl = base
+            val client = okhttp3.OkHttpClient()
+            val resolved = com.example.data.matches.FootballTeamLogoResolver.resolveWebPngLogoUrl(client, "Arsenal")
+            assertEquals("$base/img/arsenal_4k_alpha.png", resolved)
+            assertTrue(
+                "Query must search with '[team name] logo' and PNG+transparent filter",
+                recordedQueries.any {
+                    val dec = java.net.URLDecoder.decode(it, "UTF-8")
+                    dec.contains("q=Arsenal logo") && dec.contains("filterui:photo-transparent") && dec.contains("filterui:filetype-png")
+                }
+            )
+            // Cache hit returns immediately without further network hits
+            val hitsBeforeCacheCheck = recordedQueries.size
+            assertEquals(
+                "$base/img/arsenal_4k_alpha.png",
+                com.example.data.matches.FootballTeamLogoResolver.getCachedWebPngLogoUrl("Arsenal")
+            )
+            assertEquals(hitsBeforeCacheCheck, recordedQueries.size)
+        } finally {
+            com.example.data.matches.FootballTeamLogoResolver.bingImageSearchBaseUrl = origBing
+            com.example.data.matches.FootballTeamLogoResolver.clearCachesForTest()
+            server.close()
+        }
+    }
+
+    @Test
+    fun `beIN Matches mode streams live schedule before uncached web logos finish and replaces JPGs with transparent PNGs`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        com.example.data.matches.FootballTeamLogoResolver.init(context)
+        com.example.data.matches.FootballTeamLogoResolver.clearCachesForTest()
+        com.example.data.matches.BeinArabicEpgRepository.init(context)
+        com.example.data.matches.BeinArabicEpgRepository.clearCachesForTest()
+
+        fun makeRgbaPngHeader(): ByteArray {
+            val bytes = ByteArray(41)
+            bytes[0] = 0x89.toByte(); bytes[1] = 0x50; bytes[2] = 0x4E; bytes[3] = 0x47
+            bytes[4] = 0x0D; bytes[5] = 0x0A; bytes[6] = 0x1A; bytes[7] = 0x0A
+            bytes[11] = 13
+            bytes[12] = 'I'.code.toByte(); bytes[13] = 'H'.code.toByte()
+            bytes[14] = 'D'.code.toByte(); bytes[15] = 'R'.code.toByte()
+            bytes[18] = 1; bytes[19] = 0 // 256
+            bytes[22] = 1; bytes[23] = 0 // 256
+            bytes[24] = 8
+            bytes[25] = 6 // RGBA transparent
+            return bytes
+        }
+        val rgbaPng = makeRgbaPngHeader()
+        val origBing = com.example.data.matches.FootballTeamLogoResolver.bingImageSearchBaseUrl
+        val origYallakora = com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val base = "http://127.0.0.1:$port"
+
+        val thread = Thread {
+            try {
+                while (!server.isClosed) {
+                    val sock = server.accept()
+                    Thread {
+                        sock.use { s ->
+                            val reader = s.getInputStream().bufferedReader()
+                            val reqLine = reader.readLine() ?: return@use
+                            while (true) {
+                                val l = reader.readLine() ?: break
+                                if (l.isEmpty()) break
+                            }
+                            when {
+                                reqLine.startsWith("GET /match-center") -> {
+                                    // Yallakora HTML intentionally embeds opaque white-box .jpg logos which MUST NOT leak into UI!
+                                    val html = """
+                                        <div class="item now liItem">
+                                          <a href="/match/99">
+                                            <div class="channel icon-channel">beIN SPORTS 1</div>
+                                            <div class="matchStatus"><span>مباشر</span></div>
+                                            <div class="teams teamA"><img src="https://media.yallakora.com/Teams/home_whitebox.jpg" /><p>برشلونة</p></div>
+                                            <div class="MResult"><span class="score">1</span><span class="time">21:00</span><span class="score">0</span></div>
+                                            <div class="teams teamB"><img src="https://media.yallakora.com/Teams/away_whitebox.jpg" /><p>مانشستر سيتي</p></div>
+                                          </a>
+                                        </div>
+                                    """.trimIndent()
+                                    val b = html.toByteArray(Charsets.UTF_8)
+                                    s.getOutputStream().apply {
+                                        write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                        write(b)
+                                        flush()
+                                    }
+                                }
+                                reqLine.startsWith("GET /images/async") -> {
+                                    Thread.sleep(60)
+                                    val dec = java.net.URLDecoder.decode(reqLine, "UTF-8")
+                                    val imgUrl = if (dec.contains("برشلونة")) "$base/png/barcelona.png" else "$base/png/mancity.png"
+                                    val html = """<a class="iusc" m="{&quot;murl&quot;:&quot;$imgUrl&quot;,&quot;t&quot;:&quot;Club logo&quot;,&quot;w&quot;:512,&quot;h&quot;:512,&quot;imgformat&quot;:&quot;png&quot;}"></a>"""
+                                    val b = html.toByteArray(Charsets.UTF_8)
+                                    s.getOutputStream().apply {
+                                        write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                        write(b)
+                                        flush()
+                                    }
+                                }
+                                reqLine.startsWith("GET /png/") -> {
+                                    s.getOutputStream().apply {
+                                        write(("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${rgbaPng.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                        write(rgbaPng)
+                                        flush()
+                                    }
+                                }
+                                else -> s.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                            }
+                        }
+                    }.start()
+                }
+            } catch (_: Exception) {}
+        }
+        thread.isDaemon = true
+        thread.start()
+
+        try {
+            com.example.data.matches.FootballTeamLogoResolver.bingImageSearchBaseUrl = base
+            com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = "$base/match-center"
+            val emissions = java.util.Collections.synchronizedList(ArrayList<List<com.example.data.matches.SportMatch>>())
+
+            val result = kotlinx.coroutines.runBlocking {
+                com.example.data.matches.BeinArabicEpgRepository.fetchTodayBeinMatches { update ->
+                    emissions.add(update)
+                }
+            }
+            assertTrue(result.isSuccess)
+            val finalMatches = result.getOrThrow()
+            assertEquals(1, finalMatches.size)
+            assertEquals("$base/png/barcelona.png", finalMatches[0].homeLogo)
+            assertEquals("$base/png/mancity.png", finalMatches[0].awayLogo)
+            // Progressive Stage 1 emission arrived immediately WITHOUT opaque Yallakora JPGs!
+            assertTrue("Should emit progressive stages starting with instant schedule", emissions.size >= 2)
+            assertEquals("", emissions.first()[0].homeLogo)
+            assertEquals("", emissions.first()[0].awayLogo)
+        } finally {
+            com.example.data.matches.FootballTeamLogoResolver.bingImageSearchBaseUrl = origBing
+            com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = origYallakora
+            com.example.data.matches.BeinArabicEpgRepository.clearCachesForTest()
+            com.example.data.matches.FootballTeamLogoResolver.clearCachesForTest()
+            server.close()
+        }
+    }
 }
 

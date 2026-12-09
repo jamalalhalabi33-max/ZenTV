@@ -92,7 +92,7 @@ class TvImageLoader private constructor(context: Context) {
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS))
             .connectTimeout(3500, TimeUnit.MILLISECONDS)
-            .readTimeout(5000, TimeUnit.MILLISECONDS)
+            .readTimeout(8000, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -178,8 +178,8 @@ class TvImageLoader private constructor(context: Context) {
 
     companion object {
         private const val LOGO_DECODE_PX = 216
-        private const val MATCH_LOGO_DECODE_PX = 200
-        private const val LOW_RAM_MATCH_LOGO_PX = 168
+        private const val MATCH_LOGO_DECODE_PX = 256
+        private const val LOW_RAM_MATCH_LOGO_PX = 192
         private const val POSTER_DECODE_W = 280
         private const val POSTER_DECODE_H = 380
         private const val LOW_RAM_POSTER_DECODE_W = 220
@@ -1134,9 +1134,24 @@ class TvImageLoader private constructor(context: Context) {
     }
 
     internal class WhiteBoxTransparencyTransformation : coil.transform.Transformation {
-        override val cacheKey: String = "zentv_white_box_alpha_v1"
+        override val cacheKey: String = "zentv_white_box_alpha_v2"
 
-        override suspend fun transform(input: Bitmap, size: coil.size.Size): Bitmap =
-            removeSolidWhiteBackground(input)
+        override suspend fun transform(input: Bitmap, size: coil.size.Size): Bitmap {
+            val capped = downscaleOversizedBitmap(input, maxEdgePx = MATCH_LOGO_DECODE_PX)
+            return removeSolidWhiteBackground(capped)
+        }
+
+        private fun downscaleOversizedBitmap(src: Bitmap, maxEdgePx: Int): Bitmap {
+            val w = src.width
+            val h = src.height
+            val maxEdge = maxOf(w, h)
+            if (maxEdge <= 320 || maxEdgePx <= 0) return src
+            val scale = maxEdgePx.toFloat() / maxEdge.toFloat()
+            val targetW = (w * scale).toInt().coerceAtLeast(1)
+            val targetH = (h * scale).toInt().coerceAtLeast(1)
+            return runCatching {
+                Bitmap.createScaledBitmap(src, targetW, targetH, true)
+            }.getOrDefault(src)
+        }
     }
 }
