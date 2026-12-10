@@ -510,6 +510,7 @@ class ZeroStreamEngine(
         ).also { it.start() }
 
         if (!isVodContent) {
+            val ultraFastFixerEnabled = com.example.data.settings.SettingsManager(context).isFastRecoveryModeEnabled()
             exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.NEXT_SYNC)
             exo.setVideoFrameMetadataListener { _, _, _, _ ->
                 streamFixingEngine?.onVideoFrameRendered()
@@ -525,9 +526,7 @@ class ZeroStreamEngine(
                     lastPlaybackAdvanceElapsedMs = actionElapsedMs
                     lastBufferAdvanceElapsedMs = actionElapsedMs
                 },
-                isUltraFastFixerEnabled = {
-                    com.example.data.settings.SettingsManager(context).isFastRecoveryModeEnabled()
-                }
+                isUltraFastFixerEnabled = { ultraFastFixerEnabled }
             )
         }
 
@@ -954,6 +953,7 @@ class ZeroStreamEngine(
                         lastPlaybackAdvanceElapsedMs = now
                         lastBufferAdvanceElapsedMs = now
                         consecutiveErrorCount = 0
+                        streamFixingEngine?.onPlaybackReady(now)
                         if (!isVodContent && !exo.playWhenReady) {
                             exo.playWhenReady = true
                         }

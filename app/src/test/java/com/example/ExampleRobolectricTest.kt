@@ -6472,11 +6472,20 @@ class ExampleRobolectricTest {
     fun `FastStreamFixingEngine with ultra fast fixer enabled detects frame duration anomaly and fixes instantly`() {
         val seekCalls = mutableListOf<Long>()
         var refreshCalled = false
+        var mockState = androidx.media3.common.Player.STATE_BUFFERING
+        var frameCallbackThreadActive = false
+        var offThreadPlayerAccessCount = 0
+
         val player = java.lang.reflect.Proxy.newProxyInstance(
             androidx.media3.common.Player::class.java.classLoader,
             arrayOf(androidx.media3.common.Player::class.java)
         ) { _, method, args ->
+            if (frameCallbackThreadActive) {
+                offThreadPlayerAccessCount++
+            }
             when (method.name) {
+                "getPlayWhenReady" -> true
+                "getPlaybackState" -> mockState
                 "getCurrentPosition" -> 10_000L
                 "getBufferedPosition" -> 11_000L
                 "seekTo" -> {
@@ -6498,15 +6507,39 @@ class ExampleRobolectricTest {
             onSeamlessRefreshNeeded = { refreshCalled = true },
             isUltraFastFixerEnabled = { true }
         )
-        engine.start(1000L)
-        var t = 1000L
-        for (i in 0 until 100) {
+        engine.start(1_000L)
+
+        // During initial buffering before frames arrive, evaluate() must never break startup
+        assertFalse(engine.evaluate(1_300L))
+        mockState = androidx.media3.common.Player.STATE_READY
+        engine.onPlaybackReady(1_400L)
+
+        // Simulate 2+ seconds of healthy 50fps frames (20ms cadence) -> onVideoFrameRendered must NEVER touch player
+        var t = 1_400L
+        frameCallbackThreadActive = true
+        for (i in 0..100) {
             t += 20L
             engine.onVideoFrameRendered(t)
         }
-        t += 120L
+        frameCallbackThreadActive = false
+        assertEquals("Video frame callback must never invoke ExoPlayer off main thread", 0, offThreadPlayerAccessCount)
+        assertTrue(engine.fpsCalculated)
+        assertEquals(2.0, engine.calculatedFrameMs, 0.05) // 100ms / 50fps = 2.0ms
+        assertEquals(95L, engine.ultraFastStuckThresholdMs)
+        assertFalse("Healthy 50fps playback must produce zero interventions", engine.evaluate(t + 10L))
+
+        // Normal 60Hz VSync pulldown jitter (33ms / 50ms / 67ms) must cause zero false-positive glitches
+        t += 67L
         engine.onVideoFrameRendered(t)
-        assertTrue("Ultra fast fixer should trigger micro-nudge or refresh on frame interval anomaly", seekCalls.isNotEmpty() || refreshCalled)
+        assertFalse("60Hz VSync jitter must not cause false-positive seeks", engine.evaluate(t + 10L))
+        assertTrue(seekCalls.isEmpty() && !refreshCalled)
+
+        // Genuine frame stall (120ms without rendered frame, far below 450ms default) triggers instant fix
+        assertTrue(
+            "Ultra fast fixer must recover frozen frame immediately (~95ms threshold)",
+            engine.evaluate(t + 120L)
+        )
+        assertEquals(1, seekCalls.size)
         engine.stop()
     }
 

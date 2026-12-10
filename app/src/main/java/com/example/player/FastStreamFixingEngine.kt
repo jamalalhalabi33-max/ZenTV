@@ -12,11 +12,14 @@ import androidx.media3.common.util.UnstableApi
 
 /**
  * Ultra-lightweight, zero-allocation real-time stream fixing engine for live playback.
- * Integrates the mathematical ultra-fast stream fixing system:
- * - 100ms ÷ stream frame rate (calculated via the first 2 seconds of playback).
- * - If a single frame lasts 2ms longer (or exceeds calculated frame duration threshold),
- *   it immediately fixes the stream without waiting, ensuring zero frame glitches and extreme speed
- *   even on low-end Amlogic 32-bit Android TV devices.
+ *
+ * When Fast recovery mode (ultra-fast fixer) is enabled:
+ * - Measures true stream FPS over the first 2 seconds of uninterrupted frame rendering on the
+ *   playback callback thread using only volatile primitives (zero ExoPlayer calls, zero allocations).
+ * - Computes `100ms / fps` (e.g., 50fps -> 2ms) and derives the frame-stall threshold (`+2ms` in
+ *   100ms-scaled units with 60Hz VSync pulldown headroom) evaluated safely on the main Handler thread.
+ * - Never triggers false positives during buffering, startup, or normal VSync jitter, preventing
+ *   frame glitches while catching genuine frozen frames ~4x–5x faster than the default threshold.
  */
 @OptIn(UnstableApi::class)
 class FastStreamFixingEngine(
@@ -30,7 +33,10 @@ class FastStreamFixingEngine(
     private val tag = "FastStreamFixingEngine"
     private val reusableWindow = Timeline.Window()
 
+    @Volatile
     private var started = false
+    @Volatile
+    private var ultraFastEnabled = false
     @Volatile
     private var firstFrameRendered = false
     @Volatile
@@ -42,25 +48,39 @@ class FastStreamFixingEngine(
     private var lastAdvanceElapsedMs: Long = 0L
     private var lastActionElapsedMs: Long = 0L
     private var consecutiveFixCount: Int = 0
+    private var lastObservedState: Int = Player.STATE_IDLE
 
-    // Ultra-fast stream fixer state
+    // Ultra-fast stream fixer state (written strictly on ExoPlayer:Playback or during start/refresh reset)
     private var playbackStartElapsedMs: Long = 0L
     private var renderedFrameCount: Int = 0
-    private var calculatedFrameMs: Double = 0.0
-    private var fpsCalculated: Boolean = false
+    @Volatile
+    internal var calculatedFrameMs: Double = 0.0
+        private set
+    @Volatile
+    internal var ultraFastStuckThresholdMs: Long = STUCK_THRESHOLD_MS
+        private set
+    @Volatile
+    internal var fpsCalculated: Boolean = false
+        private set
 
     private val checkRunnable = object : Runnable {
         override fun run() {
             if (!started) return
             evaluate(SystemClock.elapsedRealtime())
             if (started) {
-                handler.postDelayed(this, CHECK_INTERVAL_MS)
+                val interval = if (ultraFastEnabled && fpsCalculated) {
+                    ULTRA_FAST_CHECK_INTERVAL_MS
+                } else {
+                    CHECK_INTERVAL_MS
+                }
+                handler.postDelayed(this, interval)
             }
         }
     }
 
     fun start(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         if (started) return
+        ultraFastEnabled = isUltraFastFixerEnabled()
         started = true
         firstFrameRendered = false
         hasVideoFrameSignal = false
@@ -69,12 +89,17 @@ class FastStreamFixingEngine(
         lastAdvanceElapsedMs = nowElapsedMs
         lastActionElapsedMs = 0L
         consecutiveFixCount = 0
+        lastObservedState = Player.STATE_IDLE
         playbackStartElapsedMs = 0L
         renderedFrameCount = 0
         calculatedFrameMs = 0.0
+        ultraFastStuckThresholdMs = STUCK_THRESHOLD_MS
         fpsCalculated = false
         handler.removeCallbacks(checkRunnable)
-        handler.postDelayed(checkRunnable, CHECK_INTERVAL_MS)
+        handler.postDelayed(
+            checkRunnable,
+            if (ultraFastEnabled) ULTRA_FAST_CHECK_INTERVAL_MS else CHECK_INTERVAL_MS
+        )
     }
 
     fun stop() {
@@ -87,66 +112,62 @@ class FastStreamFixingEngine(
         lastAdvanceElapsedMs = nowElapsedMs
     }
 
+    fun onPlaybackReady(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        lastAdvanceElapsedMs = nowElapsedMs
+        lastVideoFrameElapsedMs = nowElapsedMs
+    }
+
+    /**
+     * Invoked on ExoPlayer's VideoFrameMetadataListener (Playback thread).
+     * Must perform ZERO ExoPlayer calls and ZERO heap allocations.
+     */
     fun onVideoFrameRendered(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
-        if (playbackStartElapsedMs == 0L) {
-            playbackStartElapsedMs = nowElapsedMs
-        }
-        renderedFrameCount++
-
-        if (isUltraFastFixerEnabled() && started && isLiveStream()) {
-            val elapsedSec = (nowElapsedMs - playbackStartElapsedMs) / 1000.0
-            if (elapsedSec >= 2.0 && !fpsCalculated) {
-                val fps = if (elapsedSec > 0.1) renderedFrameCount / elapsedSec else 30.0
-                calculatedFrameMs = if (fps > 0.0) 100.0 / fps else 2.0
-                fpsCalculated = true
-            }
-
-            if (fpsCalculated && calculatedFrameMs > 0.0) {
-                val interval = nowElapsedMs - lastVideoFrameElapsedMs
-                val thresholdMs = calculatedFrameMs * 2.0
-                if (interval > thresholdMs && nowElapsedMs - lastActionElapsedMs >= COOLDOWN_MS) {
-                    Log.d(tag, "Ultra-fast stream fixer: interval ${interval}ms exceeded threshold ${thresholdMs}ms (calc ${calculatedFrameMs}ms)")
-                    markRecoveryState(nowElapsedMs, resetTimerOnly = false)
-                    consecutiveFixCount++
-                    onRecoveryActionTaken?.invoke(nowElapsedMs)
-
-                    val currentPos = runCatching { player.currentPosition }.getOrDefault(-1L)
-                    val bufferedPos = runCatching { player.bufferedPosition }.getOrDefault(-1L)
-                    val bufferedAheadMs = bufferedPos - currentPos
-
-                    if (bufferedAheadMs >= BUFFER_AVAILABLE_THRESHOLD_MS && currentPos >= 0L) {
-                        val nudgeTargetMs = currentPos + MICRO_NUDGE_OFFSET_MS
-                        runCatching {
-                            player.seekTo(nudgeTargetMs)
-                            player.play()
-                        }
-                    } else {
-                        onSeamlessRefreshNeeded.invoke()
-                    }
-                }
-            }
-        }
-
+        val prevFrameMs = lastVideoFrameElapsedMs
         firstFrameRendered = true
         hasVideoFrameSignal = true
         lastVideoFrameElapsedMs = nowElapsedMs
         lastAdvanceElapsedMs = nowElapsedMs
+
+        if (ultraFastEnabled && !fpsCalculated && started) {
+            if (playbackStartElapsedMs == 0L || (prevFrameMs > 0L && nowElapsedMs - prevFrameMs > FPS_SAMPLE_GAP_RESET_MS)) {
+                playbackStartElapsedMs = nowElapsedMs
+                renderedFrameCount = 1
+            } else {
+                renderedFrameCount++
+                val elapsedMs = nowElapsedMs - playbackStartElapsedMs
+                if (elapsedMs >= FPS_SAMPLE_WINDOW_MS && renderedFrameCount >= MIN_FPS_SAMPLE_FRAMES) {
+                    val rawFps = (renderedFrameCount - 1) * 1000.0 / elapsedMs.toDouble()
+                    val clampedFps = rawFps.coerceIn(15.0, 120.0)
+                    val unitMs = 100.0 / clampedFps
+                    calculatedFrameMs = unitMs
+                    ultraFastStuckThresholdMs = ((unitMs + 2.0) * 20.0 + 15.0)
+                        .toLong()
+                        .coerceIn(MIN_ULTRA_FAST_THRESHOLD_MS, MAX_ULTRA_FAST_THRESHOLD_MS)
+                    fpsCalculated = true
+                }
+            }
+        }
     }
 
     fun onRefreshCompleted(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        ultraFastEnabled = isUltraFastFixerEnabled()
         lastPositionMs = -1L
         lastAdvanceElapsedMs = nowElapsedMs
         lastVideoFrameElapsedMs = nowElapsedMs
         lastActionElapsedMs = nowElapsedMs
         consecutiveFixCount = 0
-        playbackStartElapsedMs = nowElapsedMs
+        lastObservedState = Player.STATE_IDLE
+        playbackStartElapsedMs = 0L
         renderedFrameCount = 0
+        calculatedFrameMs = 0.0
+        ultraFastStuckThresholdMs = STUCK_THRESHOLD_MS
         fpsCalculated = false
     }
 
     @VisibleForTesting
     internal fun evaluate(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
         if (!started || !isLiveStream()) return false
+        ultraFastEnabled = isUltraFastFixerEnabled()
 
         val playWhenReady = runCatching { player.playWhenReady }.getOrDefault(false)
         if (!playWhenReady) {
@@ -158,8 +179,21 @@ class FastStreamFixingEngine(
 
         val state = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
         if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
+            lastObservedState = state
             return false
         }
+
+        val activeReadyThresholdMs = if (ultraFastEnabled && fpsCalculated) {
+            ultraFastStuckThresholdMs
+        } else {
+            STUCK_THRESHOLD_MS
+        }
+
+        if (state == Player.STATE_READY && lastObservedState == Player.STATE_BUFFERING) {
+            lastAdvanceElapsedMs = nowElapsedMs
+            lastVideoFrameElapsedMs = nowElapsedMs
+        }
+        lastObservedState = state
 
         if (!firstFrameRendered && state == Player.STATE_BUFFERING) {
             if (nowElapsedMs - lastAdvanceElapsedMs < INITIAL_GRACE_PERIOD_MS) {
@@ -172,7 +206,7 @@ class FastStreamFixingEngine(
 
         val videoFramesStalledInReady = hasVideoFrameSignal &&
             state == Player.STATE_READY &&
-            (nowElapsedMs - lastVideoFrameElapsedMs >= STUCK_THRESHOLD_MS)
+            (nowElapsedMs - lastVideoFrameElapsedMs >= activeReadyThresholdMs)
 
         if (state == Player.STATE_READY && !videoFramesStalledInReady) {
             if (hasVideoFrameSignal) {
@@ -194,12 +228,13 @@ class FastStreamFixingEngine(
             return false
         }
 
+        val requiredThresholdMs = if (videoFramesStalledInReady) activeReadyThresholdMs else STUCK_THRESHOLD_MS
         val stuckDurationMs = if (videoFramesStalledInReady) {
             nowElapsedMs - lastVideoFrameElapsedMs
         } else {
             nowElapsedMs - lastAdvanceElapsedMs
         }
-        if (stuckDurationMs < STUCK_THRESHOLD_MS) {
+        if (stuckDurationMs < requiredThresholdMs) {
             return false
         }
 
@@ -212,7 +247,7 @@ class FastStreamFixingEngine(
         return when {
             consecutiveFixCount >= 2 || stuckDurationMs >= EXTENDED_STALL_THRESHOLD_MS -> {
                 Log.w(tag, "Persistent stuck frame (${stuckDurationMs}ms) -> triggering seamless refresh")
-                markRecoveryState(nowElapsedMs, resetTimerOnly = false)
+                markRecoveryState(nowElapsedMs)
                 consecutiveFixCount = 0
                 onRecoveryActionTaken?.invoke(nowElapsedMs)
                 onSeamlessRefreshNeeded.invoke()
@@ -225,7 +260,7 @@ class FastStreamFixingEngine(
                     player.seekTo(nudgeTargetMs)
                     player.play()
                 }
-                markRecoveryState(nowElapsedMs, resetTimerOnly = false)
+                markRecoveryState(nowElapsedMs)
                 consecutiveFixCount++
                 onRecoveryActionTaken?.invoke(nowElapsedMs)
                 true
@@ -236,14 +271,14 @@ class FastStreamFixingEngine(
                     player.seekToDefaultPosition()
                     player.play()
                 }
-                markRecoveryState(nowElapsedMs, resetTimerOnly = false)
+                markRecoveryState(nowElapsedMs)
                 consecutiveFixCount++
                 onRecoveryActionTaken?.invoke(nowElapsedMs)
                 true
             }
 
             else -> {
-                markRecoveryState(nowElapsedMs, resetTimerOnly = false)
+                markRecoveryState(nowElapsedMs)
                 consecutiveFixCount = 0
                 onRecoveryActionTaken?.invoke(nowElapsedMs)
                 onSeamlessRefreshNeeded.invoke()
@@ -252,7 +287,7 @@ class FastStreamFixingEngine(
         }
     }
 
-    private fun markRecoveryState(nowElapsedMs: Long, @Suppress("UNUSED_PARAMETER") resetTimerOnly: Boolean) {
+    private fun markRecoveryState(nowElapsedMs: Long) {
         lastActionElapsedMs = nowElapsedMs
         lastAdvanceElapsedMs = nowElapsedMs
         lastVideoFrameElapsedMs = nowElapsedMs
@@ -270,11 +305,17 @@ class FastStreamFixingEngine(
 
     companion object {
         const val CHECK_INTERVAL_MS = 150L
+        const val ULTRA_FAST_CHECK_INTERVAL_MS = 30L
         const val STUCK_THRESHOLD_MS = 450L
         const val EXTENDED_STALL_THRESHOLD_MS = 1_600L
         const val COOLDOWN_MS = 650L
         const val BUFFER_AVAILABLE_THRESHOLD_MS = 500L
         const val MICRO_NUDGE_OFFSET_MS = 40L
         const val INITIAL_GRACE_PERIOD_MS = 4_000L
+        const val FPS_SAMPLE_WINDOW_MS = 2_000L
+        const val FPS_SAMPLE_GAP_RESET_MS = 250L
+        const val MIN_FPS_SAMPLE_FRAMES = 15
+        const val MIN_ULTRA_FAST_THRESHOLD_MS = 90L
+        const val MAX_ULTRA_FAST_THRESHOLD_MS = 180L
     }
 }
