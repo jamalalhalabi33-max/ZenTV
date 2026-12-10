@@ -18,9 +18,7 @@ import androidx.media3.common.util.UnstableApi
  *     `SeekParameters.NEXT_SYNC` so decoding always resumes on a clean keyframe).
  *   - At live edge: snaps forward only if `defaultPositionMs` is strictly ahead of current playback
  *     (never jumping backwards); otherwise nudges ahead or refreshes seamlessly.
- *   - Extended freeze >= [EXTENDED_STALL_THRESHOLD_MS] (1600ms) or >= 2 attempts: triggers 0ms refresh.
- * - Optional [autoStreamFixerEnabled] mode (default OFF): runs a seamless refresh every [AUTO_FIX_INTERVAL_MS]
- *   (30 seconds), repeating 30s after the previous fix or refresh.
+ *   - Extended freeze >= [EXTENDED_STALL_THRESHOLD_MS] (1600ms) or >= 2 attempts: triggers seamless refresh.
  */
 @OptIn(UnstableApi::class)
 class FastStreamFixingEngine(
@@ -28,7 +26,6 @@ class FastStreamFixingEngine(
     private val handler: Handler,
     private val isLiveStream: () -> Boolean,
     private val onSeamlessRefreshNeeded: () -> Unit,
-    private val autoStreamFixerEnabled: Boolean = false,
     private val onRecoveryActionTaken: ((Long) -> Unit)? = null
 ) {
     private val tag = "FastStreamFixingEngine"
@@ -45,7 +42,6 @@ class FastStreamFixingEngine(
     @Volatile
     private var lastAdvanceElapsedMs: Long = 0L
     private var lastActionElapsedMs: Long = 0L
-    private var lastAutoFixElapsedMs: Long = 0L
     private var consecutiveFixCount: Int = 0
 
     private val checkRunnable = object : Runnable {
@@ -67,7 +63,6 @@ class FastStreamFixingEngine(
         lastPositionMs = -1L
         lastAdvanceElapsedMs = nowElapsedMs
         lastActionElapsedMs = 0L
-        lastAutoFixElapsedMs = nowElapsedMs
         consecutiveFixCount = 0
         handler.removeCallbacks(checkRunnable)
         handler.postDelayed(checkRunnable, CHECK_INTERVAL_MS)
@@ -94,7 +89,6 @@ class FastStreamFixingEngine(
         lastPositionMs = -1L
         lastAdvanceElapsedMs = nowElapsedMs
         lastVideoFrameElapsedMs = nowElapsedMs
-        lastAutoFixElapsedMs = nowElapsedMs
         lastActionElapsedMs = nowElapsedMs
         consecutiveFixCount = 0
     }
@@ -107,7 +101,6 @@ class FastStreamFixingEngine(
         if (!playWhenReady) {
             lastAdvanceElapsedMs = nowElapsedMs
             lastVideoFrameElapsedMs = nowElapsedMs
-            lastAutoFixElapsedMs = nowElapsedMs
             consecutiveFixCount = 0
             return false
         }
@@ -115,20 +108,6 @@ class FastStreamFixingEngine(
         val state = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
         if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
             return false
-        }
-
-        if (lastAutoFixElapsedMs == 0L) {
-            lastAutoFixElapsedMs = nowElapsedMs
-        }
-
-        // Scheduled 30s Auto stream fixer (only when user opted in; timer resets after any fix/refresh)
-        if (autoStreamFixerEnabled && nowElapsedMs - lastAutoFixElapsedMs >= AUTO_FIX_INTERVAL_MS) {
-            Log.d(tag, "Auto stream fixer interval reached (${AUTO_FIX_INTERVAL_MS}ms) -> refreshing live stream")
-            markRecoveryState(nowElapsedMs, resetTimerOnly = false)
-            consecutiveFixCount = 0
-            onRecoveryActionTaken?.invoke(nowElapsedMs)
-            onSeamlessRefreshNeeded.invoke()
-            return true
         }
 
         // Before first frame renders, allow initial connection up to INITIAL_GRACE_PERIOD_MS
@@ -246,7 +225,6 @@ class FastStreamFixingEngine(
         lastActionElapsedMs = nowElapsedMs
         lastAdvanceElapsedMs = nowElapsedMs
         lastVideoFrameElapsedMs = nowElapsedMs
-        lastAutoFixElapsedMs = nowElapsedMs
     }
 
     private fun canSeekToDefaultForward(currentPos: Long): Boolean {
@@ -264,7 +242,6 @@ class FastStreamFixingEngine(
         const val STUCK_THRESHOLD_MS = 450L
         const val EXTENDED_STALL_THRESHOLD_MS = 1_600L
         const val COOLDOWN_MS = 650L
-        const val AUTO_FIX_INTERVAL_MS = 30_000L
         const val BUFFER_AVAILABLE_THRESHOLD_MS = 500L
         const val MICRO_NUDGE_OFFSET_MS = 40L
         const val INITIAL_GRACE_PERIOD_MS = 4_000L

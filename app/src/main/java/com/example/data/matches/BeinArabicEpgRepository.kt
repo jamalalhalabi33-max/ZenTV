@@ -106,7 +106,7 @@ object BeinArabicEpgRepository {
     private val logoClient: OkHttpClient by lazy {
         epgClient.newBuilder()
             .connectTimeout(3, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .build()
     }
 
@@ -231,8 +231,12 @@ object BeinArabicEpgRepository {
     ): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
         runCatching {
             val cached = cachedMatches
-            if (cached.isNotEmpty() && (nowMs - cacheTimestampMs in 0L..MEM_CACHE_TTL_MS)) {
+            if (cached.isNotEmpty() &&
+                (nowMs - cacheTimestampMs in 0L..MEM_CACHE_TTL_MS) &&
+                cached.all { it.homeLogo.isNotBlank() && it.awayLogo.isNotBlank() }
+            ) {
                 val refreshedLogos = attachCachedWebLogosAndOrder(cached, nowMs)
+                preloadMatchLogos(refreshedLogos)
                 return@runCatching refreshedLogos
             }
 
@@ -412,8 +416,14 @@ object BeinArabicEpgRepository {
             val teamAImgMatch = YK_TEAMA_IMG_REGEX.find(block)
             val teamBImgMatch = YK_TEAMB_IMG_REGEX.find(block)
             val homeName = (teamAImgMatch?.groupValues?.get(2) ?: YK_TEAMA_P_REGEX.find(block)?.groupValues?.get(1))
+                ?.replace("&nbsp;", " ")
+                ?.replace("&amp;", "&")
+                ?.replace(Regex("""\s+"""), " ")
                 ?.trim().orEmpty()
             val awayName = (teamBImgMatch?.groupValues?.get(2) ?: YK_TEAMB_P_REGEX.find(block)?.groupValues?.get(1))
+                ?.replace("&nbsp;", " ")
+                ?.replace("&amp;", "&")
+                ?.replace(Regex("""\s+"""), " ")
                 ?.trim().orEmpty()
             if (homeName.length < 2 || awayName.length < 2) continue
 
@@ -1006,7 +1016,9 @@ object BeinArabicEpgRepository {
                 )
             } else null
             val cachedHome = FootballLogosCcResolver.getCachedLogoUrl(match.homeName, match.awayName, match.leagueName)
+                .ifBlank { match.homeLogo.takeIf { FootballLogosCcResolver.isValidLogosCcPng(it) }.orEmpty() }
             val cachedAway = FootballLogosCcResolver.getCachedLogoUrl(match.awayName, match.homeName, match.leagueName)
+                .ifBlank { match.awayLogo.takeIf { FootballLogosCcResolver.isValidLogosCcPng(it) }.orEmpty() }
             val finalHomeScore = match.homeScore ?: fx?.homeScore
             val finalAwayScore = match.awayScore ?: fx?.awayScore
             val updatedStatus = when {
@@ -1026,6 +1038,21 @@ object BeinArabicEpgRepository {
         return orderMatches(mapped, nowMs)
     }
 
+    private fun preloadMatchLogos(matches: List<SportMatch>) {
+        val ctx = appContext ?: return
+        runCatching {
+            val loader = com.example.data.image.TvImageLoader.get(ctx)
+            for (match in matches) {
+                if (match.homeLogo.isNotBlank()) {
+                    loader.preloadMatchTeamLogo(ctx, match.homeLogo)
+                }
+                if (match.awayLogo.isNotBlank()) {
+                    loader.preloadMatchTeamLogo(ctx, match.awayLogo)
+                }
+            }
+        }
+    }
+
     private suspend fun enrichWithLogosAndOrder(
         rawMatches: List<SportMatch>,
         nowMs: Long,
@@ -1036,8 +1063,10 @@ object BeinArabicEpgRepository {
 
         // Stage 1: emit live schedule immediately (0ms) with any cached Football-Logos.cc crests
         // and zero white-box opaque JPGs while missing logos resolve from Football-Logos.cc index.
+        val initialOrdered = attachCachedWebLogosAndOrder(rawMatches, nowMs)
+        preloadMatchLogos(initialOrdered)
         if (onProgressiveUpdate != null) {
-            onProgressiveUpdate(attachCachedWebLogosAndOrder(rawMatches, nowMs))
+            onProgressiveUpdate(initialOrdered)
         }
 
         val scoreboardDeferred = if (fetchScoreboard) {
@@ -1056,11 +1085,13 @@ object BeinArabicEpgRepository {
                     client = logoClient,
                     matches = rawMatches,
                     nowMs = nowMs,
-                    onBatchProgress = if (onProgressiveUpdate != null) {
-                        {
-                            onProgressiveUpdate(attachCachedWebLogosAndOrder(rawMatches, nowMs))
+                    onBatchProgress = {
+                        val updated = attachCachedWebLogosAndOrder(rawMatches, nowMs)
+                        preloadMatchLogos(updated)
+                        if (onProgressiveUpdate != null) {
+                            onProgressiveUpdate(updated)
                         }
-                    } else null
+                    }
                 )
             }
         }
@@ -1068,6 +1099,7 @@ object BeinArabicEpgRepository {
         logoJob.await()
         val scoreboard = scoreboardDeferred?.await().orEmpty()
         val finalOrdered = attachCachedWebLogosAndOrder(rawMatches, nowMs, scoreboard)
+        preloadMatchLogos(finalOrdered)
         if (onProgressiveUpdate != null) {
             onProgressiveUpdate(finalOrdered)
         }

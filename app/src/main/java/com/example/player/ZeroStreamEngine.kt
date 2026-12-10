@@ -125,8 +125,7 @@ class ZeroStreamEngine(
     private val portalHost: String? = null,
     private val initialSessionCookies: Map<String, String> = emptyMap(),
     private val onRefreshLiveSource: (suspend () -> Pair<Uri, Map<String, String>>?)? = null,
-    private val fastRecoveryMode: Boolean = true,
-    private val autoStreamFixer: Boolean = false
+    private val fastRecoveryMode: Boolean = true
 ) {
     private val tag = "ZeroStreamEngine"
     private val handler = Handler(Looper.getMainLooper())
@@ -523,7 +522,6 @@ class ZeroStreamEngine(
                 onSeamlessRefreshNeeded = {
                     triggerZeroMsRefresh(forceImmediate = true, resolveFreshUrl = false)
                 },
-                autoStreamFixerEnabled = autoStreamFixer,
                 onRecoveryActionTaken = { actionElapsedMs ->
                     lastPlaybackAdvanceElapsedMs = actionElapsedMs
                     lastBufferAdvanceElapsedMs = actionElapsedMs
@@ -1481,7 +1479,7 @@ class ZeroStreamEngine(
                 minBufferMs = if (constrainedHeap) 15_000 else 20_000,
                 maxBufferMs = if (constrainedHeap) 32_000 else 45_000,
                 bufferForPlaybackMs = 1_000,
-                bufferForPlaybackAfterRebufferMs = if (fastRecoveryMode) 0 else 350,
+                bufferForPlaybackAfterRebufferMs = if (fastRecoveryMode) 100 else 350,
                 targetBufferBytes = if (constrainedHeap) 24 * 1024 * 1024 else 40 * 1024 * 1024,
                 backBufferMs = if (constrainedHeap) 2_000 else 4_000
             )

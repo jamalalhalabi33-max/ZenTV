@@ -40,7 +40,6 @@
     <string name="player_system_default">System Default</string>
     <string name="setting_live_m3u8_title">Live stream mode</string>
     <string name="setting_fast_recovery_title">Fast recovery mode</string>
-    <string name="setting_auto_stream_fixer_title">Auto stream fixer</string>
     <string name="setting_starter_tab_title">Start screen</string>
     <string name="starter_tab_dialog_title">Start screen</string>
     <string name="action_cancel">Cancel</string>
@@ -51,7 +50,7 @@
     <string name="settings_section_video">Video</string>
     <string name="settings_section_general">General</string>
     <string name="settings_footer_playback">Play with the built-in player or an external app.</string>
-    <string name="settings_footer_video">Choose HLS or MPEG-TS for live channels, lower rebuffer delay with fast recovery, or refresh streams every 30s.</string>
+    <string name="settings_footer_video">Choose HLS or MPEG-TS for live channels, and use Fast recovery mode to resume quicker after stalls.</string>
     <string name="settings_footer_general">Choose your start screen and live match source.</string>
     <string name="favorited_toast">Added to favorites</string>
     <string name="unfavorited_toast">Removed from favorites</string>

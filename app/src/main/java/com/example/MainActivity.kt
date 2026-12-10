@@ -1701,10 +1701,6 @@ class MainActivity : FragmentActivity() {
                 settingsManager.setFastRecoveryModeEnabled(enabled)
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
-            onAutoStreamFixerToggled = { enabled ->
-                settingsManager.setAutoStreamFixerEnabled(enabled)
-                lastRenderedSettingsKey = buildCurrentSettingsKey()
-            },
             onStarterTabClick = { showStarterTabPickerDialog() },
             onMatchSourceClick = { showMatchesSourcePickerDialog() }
         )
@@ -4372,12 +4368,11 @@ class MainActivity : FragmentActivity() {
         val currentPref = settingsManager.getPreferredPlayerPackage()
         val liveM3u8 = settingsManager.isLiveM3u8Enabled()
         val fastRecovery = settingsManager.isFastRecoveryModeEnabled()
-        val autoFixer = settingsManager.isAutoStreamFixerEnabled()
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
         val query = currentSearchQuery.trim()
-        return "$currentPref|$liveM3u8|$fastRecovery|$autoFixer|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
+        return "$currentPref|$liveM3u8|$fastRecovery|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -4420,7 +4415,6 @@ class MainActivity : FragmentActivity() {
         val currentPref = settingsManager.getPreferredPlayerPackage()
         val liveM3u8 = settingsManager.isLiveM3u8Enabled()
         val fastRecovery = settingsManager.isFastRecoveryModeEnabled()
-        val autoFixer = settingsManager.isAutoStreamFixerEnabled()
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
@@ -4433,7 +4427,6 @@ class MainActivity : FragmentActivity() {
                 currentPrefPackage = currentPref,
                 liveM3u8Enabled = liveM3u8,
                 fastRecoveryEnabled = fastRecovery,
-                autoStreamFixerEnabled = autoFixer,
                 starterTab = starterTab,
                 matchSourceMode = matchSourceMode,
                 beinCategoryName = beinCatName,

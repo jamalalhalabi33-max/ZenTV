@@ -83,8 +83,8 @@ class TvImageLoader private constructor(context: Context) {
         val memoryPercent = if (isLowRamDevice) 0.08 else 0.16
 
         val dispatcher = Dispatcher().apply {
-            maxRequests = if (isLowRamDevice) 14 else 28
-            maxRequestsPerHost = if (isLowRamDevice) 6 else 12
+            maxRequests = if (isLowRamDevice) 24 else 44
+            maxRequestsPerHost = if (isLowRamDevice) 12 else 24
         }
 
         okHttpClient = OkHttpClient.Builder()
@@ -185,7 +185,8 @@ class TvImageLoader private constructor(context: Context) {
         private const val LOW_RAM_POSTER_DECODE_W = 220
         private const val LOW_RAM_POSTER_DECODE_H = 300
         private const val FAILED_TTL_MS = 5 * 60 * 1000L
-        private const val MAX_CONCURRENT_PRELOADS = 8
+        private const val FAILED_MATCH_LOGO_TTL_MS = 45 * 1000L
+        private const val MAX_CONCURRENT_PRELOADS = 20
         private const val MAX_PERM_LOGO_BYTES = 4 * 1024 * 1024
         private const val PRELOAD_TAG = "poster_preload"
         private const val PERM_LOGO_DIR_NAME = "zentv_fav_logos_perm"
@@ -431,11 +432,16 @@ class TvImageLoader private constructor(context: Context) {
 
     private fun isRecentlyFailed(url: String): Boolean {
         val failedAt = failedUrlTimestamps.get(url) ?: return false
-        if (System.currentTimeMillis() - failedAt < FAILED_TTL_MS) {
+        val ttl = if (isTransparentLogosCcUrl(url)) FAILED_MATCH_LOGO_TTL_MS else FAILED_TTL_MS
+        if (System.currentTimeMillis() - failedAt < ttl) {
             return true
         }
         failedUrlTimestamps.remove(url)
         return false
+    }
+
+    private fun isTransparentLogosCcUrl(url: String): Boolean {
+        return url.contains("football-logos.cc", ignoreCase = true)
     }
 
     fun getFavoriteLogoCacheDir(context: Context): File =
@@ -635,7 +641,9 @@ class TvImageLoader private constructor(context: Context) {
                 precision(Precision.INEXACT)
                 allowHardware(false)
                 allowRgb565(false)
-                transformations(WHITE_BOX_TRANSFORMATION)
+                if (!isTransparentLogosCcUrl(validUrl)) {
+                    transformations(WHITE_BOX_TRANSFORMATION)
+                }
                 crossfade(false)
                 if (validUrl.contains("tvsiir.co", ignoreCase = true)) {
                     addHeader("Referer", "https://tvsiir.co/")
@@ -678,8 +686,10 @@ class TvImageLoader private constructor(context: Context) {
                 .precision(Precision.INEXACT)
                 .allowHardware(false)
                 .allowRgb565(false)
-                .transformations(WHITE_BOX_TRANSFORMATION)
                 .apply {
+                    if (!isTransparentLogosCcUrl(validUrl)) {
+                        transformations(WHITE_BOX_TRANSFORMATION)
+                    }
                     if (validUrl.contains("tvsiir.co", ignoreCase = true)) {
                         addHeader("Referer", "https://tvsiir.co/")
                     }

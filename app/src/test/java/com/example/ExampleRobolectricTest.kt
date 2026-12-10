@@ -6212,6 +6212,7 @@ class ExampleRobolectricTest {
 
         val origSitemap = com.example.data.matches.FootballLogosCcResolver.sitemapUrlOverride
         val origCatalog = com.example.data.matches.FootballLogosCcResolver.catalogBaseUrlOverride
+        val origSite = com.example.data.matches.FootballLogosCcResolver.siteBaseUrlOverride
         val origYallakora = com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride
         val server = java.net.ServerSocket(0)
         val port = server.localPort
@@ -6298,6 +6299,7 @@ class ExampleRobolectricTest {
         try {
             com.example.data.matches.FootballLogosCcResolver.sitemapUrlOverride = "$base/image-sitemap.xml.gz"
             com.example.data.matches.FootballLogosCcResolver.catalogBaseUrlOverride = "$base/catalog/v1"
+            com.example.data.matches.FootballLogosCcResolver.siteBaseUrlOverride = base
             com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = "$base/match-center"
             val emissions = java.util.Collections.synchronizedList(ArrayList<List<com.example.data.matches.SportMatch>>())
 
@@ -6324,6 +6326,7 @@ class ExampleRobolectricTest {
         } finally {
             com.example.data.matches.FootballLogosCcResolver.sitemapUrlOverride = origSitemap
             com.example.data.matches.FootballLogosCcResolver.catalogBaseUrlOverride = origCatalog
+            com.example.data.matches.FootballLogosCcResolver.siteBaseUrlOverride = origSite
             com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = origYallakora
             com.example.data.matches.BeinArabicEpgRepository.clearCachesForTest()
             com.example.data.matches.FootballLogosCcResolver.clearCachesForTest()
@@ -6580,7 +6583,7 @@ class ExampleRobolectricTest {
 
     @Test
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun `Fast recovery mode tunes rebuffer resume to 0ms vs 350ms, and Video section groups 3 toggles cleanly`() {
+    fun `Fast recovery mode tunes rebuffer resume to 100ms vs 350ms, and Video section groups 2 toggles cleanly`() {
         val fastOn = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(
             constrainedHeap = false,
             fastRecoveryMode = true
@@ -6589,7 +6592,7 @@ class ExampleRobolectricTest {
             constrainedHeap = false,
             fastRecoveryMode = false
         )
-        assertEquals(0, fastOn.bufferForPlaybackAfterRebufferMs)
+        assertEquals(100, fastOn.bufferForPlaybackAfterRebufferMs)
         assertEquals(350, fastOff.bufferForPlaybackAfterRebufferMs)
 
         val context = androidx.appcompat.view.ContextThemeWrapper(
@@ -6598,16 +6601,21 @@ class ExampleRobolectricTest {
         )
         val settings = com.example.data.settings.SettingsManager(context)
         settings.getInstalledVideoPlayers()
-        // Defaults: Fast recovery mode = true, Auto stream fixer = false
         assertTrue(settings.isFastRecoveryModeEnabled())
-        assertFalse(settings.isAutoStreamFixerEnabled())
+        assertNull(
+            "Auto stream fixer getter must be removed",
+            runCatching { com.example.data.settings.SettingsManager::class.java.getMethod("isAutoStreamFixerEnabled") }.getOrNull()
+        )
+        val videoFooter = context.getString(R.string.settings_footer_video)
+        assertTrue(videoFooter.contains("Fast recovery", ignoreCase = true))
+        assertTrue(videoFooter.contains("HLS", ignoreCase = true))
+        assertFalse(videoFooter.contains("m3u8", ignoreCase = true))
+        assertFalse(videoFooter.contains("30s", ignoreCase = true))
 
         var toggledFast: Boolean? = null
-        var toggledAuto: Boolean? = null
         val adapter = com.example.ui.adapter.PlayerAdapter(
             onPlayerSelected = {},
-            onFastRecoveryToggled = { toggledFast = it },
-            onAutoStreamFixerToggled = { toggledAuto = it }
+            onFastRecoveryToggled = { toggledFast = it }
         )
         assertTrue(adapter.hasStableIds())
         adapter.submitData(
@@ -6615,15 +6623,13 @@ class ExampleRobolectricTest {
             currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
             liveM3u8Enabled = false,
             fastRecoveryEnabled = settings.isFastRecoveryModeEnabled(),
-            autoStreamFixerEnabled = settings.isAutoStreamFixerEnabled(),
             starterTab = com.example.data.settings.StarterTab.FAVORITES,
             matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT
         )
 
         val m3u8Pos = adapter.findPositionByRowTag(com.example.ui.adapter.PlayerAdapter.TAG_LIVE_M3U8)
         val fastPos = adapter.findPositionByRowTag(com.example.ui.adapter.PlayerAdapter.TAG_FAST_RECOVERY)
-        val autoPos = adapter.findPositionByRowTag(com.example.ui.adapter.PlayerAdapter.TAG_AUTO_STREAM_FIXER)
-        assertTrue(m3u8Pos >= 0 && fastPos == m3u8Pos + 1 && autoPos == fastPos + 1)
+        assertTrue(m3u8Pos >= 0 && fastPos == m3u8Pos + 1)
 
         val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
             itemAnimator = null
@@ -6637,28 +6643,21 @@ class ExampleRobolectricTest {
         }
 
         val fastView = rv.findViewHolderForAdapterPosition(fastPos)!!.itemView
-        val autoView = rv.findViewHolderForAdapterPosition(autoPos)!!.itemView
         val fastSwitch = fastView.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
-        val autoSwitch = autoView.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
         assertTrue(fastSwitch.isChecked)
-        assertFalse(autoSwitch.isChecked)
 
         fastView.performClick()
         assertEquals(false, toggledFast)
-        org.robolectric.shadows.ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS)
-        autoView.performClick()
-        assertEquals(true, toggledAuto)
 
-        // Bottom row of Video group hides bottom divider while TOP & MIDDLE show it
+        // Bottom row of Video group (Fast recovery) hides bottom divider while TOP (Live stream mode) shows it
         val m3u8View = rv.findViewHolderForAdapterPosition(m3u8Pos)!!.itemView
         assertEquals(android.view.View.VISIBLE, m3u8View.findViewById<android.view.View>(R.id.v_settings_divider).visibility)
-        assertEquals(android.view.View.VISIBLE, fastView.findViewById<android.view.View>(R.id.v_settings_divider).visibility)
-        assertEquals(android.view.View.GONE, autoView.findViewById<android.view.View>(R.id.v_settings_divider).visibility)
+        assertEquals(android.view.View.GONE, fastView.findViewById<android.view.View>(R.id.v_settings_divider).visibility)
     }
 
     @Test
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun `FastStreamFixingEngine catches frozen video frames within 450ms, never seeks backwards, and runs 30s auto fixer`() {
+    fun `FastStreamFixingEngine catches frozen video frames within 450ms and never seeks backwards`() {
         var mockCurrentPosition = 10_000L
         var mockBufferedPosition = 11_000L
         var mockDefaultPositionMs = 9_500L // behind currentPosition -> must NOT trigger backward seekToDefaultPosition
@@ -6723,8 +6722,7 @@ class ExampleRobolectricTest {
             player = fakePlayer,
             handler = android.os.Handler(android.os.Looper.getMainLooper()),
             isLiveStream = { true },
-            onSeamlessRefreshNeeded = { refreshCalls++ },
-            autoStreamFixerEnabled = true
+            onSeamlessRefreshNeeded = { refreshCalls++ }
         )
         fixingEngine.start(1_000L)
         fixingEngine.onVideoFrameRendered(1_000L)
@@ -6741,13 +6739,6 @@ class ExampleRobolectricTest {
         assertTrue(fixingEngine.evaluate(2_700L))
         assertEquals("Must not seek backwards via seekToDefaultPosition when already ahead of default edge", 0, seekToDefaultCalls)
         assertEquals(1, refreshCalls)
-
-        // Auto stream fixer runs cleanly 30s after previous refresh, not before
-        fixingEngine.onVideoFrameRendered(31_800L)
-        assertFalse(fixingEngine.evaluate(32_000L)) // 29.3s since last recovery at 2_700ms
-        fixingEngine.onVideoFrameRendered(32_600L)
-        assertTrue(fixingEngine.evaluate(32_750L)) // 30.05s -> triggers 30s scheduled refresh
-        assertEquals(2, refreshCalls)
 
         fixingEngine.stop()
     }
@@ -6834,6 +6825,106 @@ class ExampleRobolectricTest {
             entries = entries
         )
         assertEquals("england", engArsenal?.country)
+    }
+
+    @Test
+    fun `FootballLogosCcResolver handles multi-image sitemap, hash catalog JSON, qualifiers, national teams, and phonetic HTML fallback`() {
+        // 1. Multi-<image:image> inside one <url>: must select crisp 512x512 crest over wallpaper/monochrome
+        val multiImgEntries = com.example.data.matches.FootballLogosCcResolver.parseSitemapXmlText(
+            """
+            <urlset>
+              <url>
+                <loc>https://football-logos.cc/spain/real-madrid/</loc>
+                <image:image>
+                  <image:loc>https://assets.football-logos.cc/logos/spain/512x512/real-madrid.abc123.png</image:loc>
+                  <image:title>Real Madrid Logo</image:title>
+                </image:image>
+                <image:image>
+                  <image:loc>https://assets.football-logos.cc/logos/spain/monochrome/real-madrid.xyz.png</image:loc>
+                  <image:title>Real Madrid Monochrome</image:title>
+                </image:image>
+                <image:image>
+                  <image:loc>https://assets.football-logos.cc/wallpapers/real-madrid-4k-wallpaper.jpg</image:loc>
+                  <image:title>Real Madrid Wallpaper</image:title>
+                </image:image>
+              </url>
+              <url>
+                <loc>https://football-logos.cc/germany/germany-national-team/</loc>
+                <image:image>
+                  <image:loc>https://assets.football-logos.cc/logos/germany/512x512/germany-national-team.de99.png</image:loc>
+                  <image:title>Germany National Team</image:title>
+                </image:image>
+              </url>
+            </urlset>
+            """.trimIndent()
+        )
+        val realMadridEntry = multiImgEntries.firstOrNull { it.slug == "real-madrid" }
+        assertNotNull(realMadridEntry)
+        assertEquals(
+            "https://assets.football-logos.cc/logos/spain/512x512/real-madrid.abc123.png",
+            realMadridEntry?.imageUrl
+        )
+
+        // 2. Qualifiers stripped + National team {country}-national-team matching
+        val womensReal = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
+            teamRaw = "ريال مدريد للسيدات",
+            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
+                teamRaw = "ريال مدريد للسيدات",
+                opponentRaw = "برشلونة للسيدات",
+                leagueRaw = "الدوري الإسباني للسيدات"
+            ),
+            entries = multiImgEntries
+        )
+        assertEquals("real-madrid", womensReal?.slug)
+
+        val germanyNational = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
+            teamRaw = "ألمانيا تحت 23",
+            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
+                teamRaw = "ألمانيا تحت 23",
+                opponentRaw = "فرنسا تحت 23",
+                leagueRaw = "تصفيات كأس العالم"
+            ),
+            entries = multiImgEntries
+        )
+        assertEquals("germany-national-team", germanyNational?.slug)
+        assertTrue(germanyNational?.isNational == true)
+
+        // 3. Hash-based country catalog JSON builds valid assets.football-logos.cc PNG URLs
+        val hashEntries = com.example.data.matches.FootballLogosCcResolver.parseCatalogCountryJson(
+            """
+            [
+              {"slug":"fenerbahce","name":"Fenerbahce SK","hash":"ff88aa"},
+              {"slug":"galatasaray","title":"Galatasaray SK","hash":"gg77bb"}
+            ]
+            """.trimIndent(),
+            fallbackCountry = "turkey"
+        )
+        assertEquals(2, hashEntries.size)
+        assertEquals(
+            "https://assets.football-logos.cc/logos/turkey/512x512/fenerbahce.ff88aa.png",
+            hashEntries[0].imageUrl
+        )
+
+        // 4. Country/search HTML parsing + phonetic fallback for unmapped transliteration
+        val htmlEntries = com.example.data.matches.FootballLogosCcResolver.parseFootballLogosHtml(
+            """
+            <a href="/italy/udinese/">
+              <img src="https://assets.football-logos.cc/logos/italy/256x256/udinese.u123.png" alt="Udinese Calcio" />
+            </a>
+            """.trimIndent(),
+            fallbackCountry = "italy"
+        )
+        assertEquals(1, htmlEntries.size)
+        val phoneticMatch = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
+            teamRaw = "أودينيزي",
+            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
+                teamRaw = "أودينيزي",
+                opponentRaw = "إنتر ميلان",
+                leagueRaw = "الدوري الإيطالي"
+            ),
+            entries = htmlEntries
+        )
+        assertEquals("udinese", phoneticMatch?.slug)
     }
 }
 

@@ -59,7 +59,6 @@ class SettingsManager(private val context: Context) {
         private const val KEY_PLAYER_LABEL = "preferred_player_label"
         private const val KEY_LIVE_M3U8_ENABLED = "live_tv_use_m3u8"
         private const val KEY_FAST_RECOVERY_MODE = "live_tv_fast_recovery_mode"
-        private const val KEY_AUTO_STREAM_FIXER = "live_tv_auto_stream_fixer"
         private const val KEY_STARTER_TAB = "starter_app_tab"
         private const val KEY_MATCH_SOURCE_MODE = "matches_source_mode"
         private const val KEY_BEIN_FAV_CAT_ID = "bein_fav_category_id"
@@ -102,12 +101,6 @@ class SettingsManager(private val context: Context) {
 
     fun setFastRecoveryModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FAST_RECOVERY_MODE, enabled).apply()
-    }
-
-    fun isAutoStreamFixerEnabled(): Boolean = prefs.getBoolean(KEY_AUTO_STREAM_FIXER, false)
-
-    fun setAutoStreamFixerEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_AUTO_STREAM_FIXER, enabled).apply()
     }
 
     fun getStarterTab(): StarterTab =
