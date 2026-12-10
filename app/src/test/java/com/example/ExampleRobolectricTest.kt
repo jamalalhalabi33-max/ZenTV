@@ -6429,18 +6429,19 @@ class ExampleRobolectricTest {
         assertEquals(1, seekToDefaultCalls)
         assertEquals(1, playCalls)
 
-        // 6. Anti-flapping cooldown: immediate next tick within 1.2s returns false
+        // 6. Strict 5-second anti-spam cooldown: ticks within 5s after fix return false
         assertFalse(fixingEngine.evaluate(12_500L))
+        assertFalse(fixingEngine.evaluate(17_100L))
 
-        // 7. Stuck frame with buffer available ahead (>= 500ms):
+        // 7. Stuck frame with buffer available ahead (>= 500ms) after 5s cooldown expires:
         mockBufferedPosition = 11_500L
-        val fixedDecoderNudge = fixingEngine.evaluate(13_500L)
-        assertTrue("Stuck frame with buffer available ahead must trigger micro-nudge", fixedDecoderNudge)
+        val fixedDecoderNudge = fixingEngine.evaluate(17_300L)
+        assertTrue("Stuck frame with buffer available ahead must trigger micro-nudge after 5s cooldown", fixedDecoderNudge)
         assertEquals(1, seekToCalls.size)
         assertEquals(10_350L + 40L, seekToCalls[0])
 
-        // 8. Persistent stall (consecutiveFixCount >= 2 after repeated stall) -> triggers seamless refresh
-        val fixedRefresh = fixingEngine.evaluate(15_000L) // 1.5s after decoder nudge, consecutiveFixCount is 2
+        // 8. Persistent stall (consecutiveFixCount >= 2 after 5s cooldown expires) -> triggers seamless refresh
+        val fixedRefresh = fixingEngine.evaluate(22_400L)
         assertTrue("Persistent stuck frame after consecutive fixes must trigger seamless refresh", fixedRefresh)
         assertEquals(1, refreshCalls)
 
@@ -6542,24 +6543,26 @@ class ExampleRobolectricTest {
         assertTrue("55ms freeze must trigger Fix #1 immediately", engine.evaluate(t))
         assertEquals(1, seekCalls.size)
 
-        // 2) Suppose 1 stray frame renders after Fix #1, then freezes again 200ms later:
-        //    must NOT reset consecutiveFixCount back to 0 or repeat futile micro-nudge; escalates to live edge snap
+        // 2) Strict 5-second anti-spam lock: any stall / repeated checks inside 5s after Fix #1 must NOT fix again
         engine.onVideoFrameRendered(t + 30L)
-        assertFalse(engine.evaluate(t + 40L))
-        assertTrue("Repeat stall within 3s must escalate instead of looping micro-nudge", engine.evaluate(t + 220L))
+        assertFalse("Must not spam fix 40ms after Fix #1", engine.evaluate(t + 40L))
+        assertFalse("Must not spam fix 220ms after Fix #1", engine.evaluate(t + 220L))
+        assertFalse("Must not spam fix 4.9s after Fix #1", engine.evaluate(t + 4_950L))
         assertEquals(1, seekCalls.size)
-        assertEquals(1, seekToDefaultCalls)
+        assertEquals(0, seekToDefaultCalls)
+        assertEquals(0, refreshCalls)
 
-        // 3) Suppose Fix #2 gets hard stuck (zero frames rendered after 220ms) -> escalates straight to seamless refresh
-        assertTrue("Hard stuck after failed fix must escalate at 220ms without long wait", engine.evaluate(t + 440L))
+        // 3) Only after 5 full seconds pass can a second fix apply if still stuck (escalating to seamless refresh/live snap)
+        assertTrue("After 5s cooldown expires, persistent stall escalates cleanly", engine.evaluate(t + 5_000L))
+        assertEquals(1, seekCalls.size)
         assertEquals(1, refreshCalls)
 
-        // 4) After seamless refresh completes, ultra-fast threshold remains armed immediately (not reset to 450ms)
-        engine.onRefreshCompleted(t + 450L)
-        engine.onPlaybackReady(t + 460L)
-        engine.onVideoFrameRendered(t + 630L)
+        // 4) After seamless refresh completes, fixing also respects 5s lock then recovers at ultra-fast speed
+        engine.onRefreshCompleted(t + 5_050L)
+        engine.onPlaybackReady(t + 5_060L)
+        engine.onVideoFrameRendered(t + 10_050L)
         assertFalse(engine.fpsCalculated)
-        assertTrue("Post-refresh stalls must still recover at ultra-fast speed", engine.evaluate(t + 690L))
+        assertTrue("Post-refresh stalls after 5s must recover at ultra-fast speed", engine.evaluate(t + 10_110L))
         assertEquals(2, seekCalls.size)
         engine.stop()
     }
@@ -6644,8 +6647,8 @@ class ExampleRobolectricTest {
         // Live-edge freeze with defaultPosition behind currentPosition -> must NOT jump backwards via seekToDefaultPosition
         mockBufferedPosition = 10_420L // < 80ms ahead
         mockDefaultPositionMs = 9_500L
-        fixingEngine.onVideoFrameRendered(2_200L)
-        assertTrue(fixingEngine.evaluate(2_700L))
+        fixingEngine.onVideoFrameRendered(6_600L)
+        assertTrue(fixingEngine.evaluate(7_100L))
         assertEquals("Must not seek backwards via seekToDefaultPosition when already ahead of default edge", 0, seekToDefaultCalls)
         assertEquals(1, refreshCalls)
 

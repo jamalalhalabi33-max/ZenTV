@@ -18,9 +18,8 @@ import androidx.media3.common.util.UnstableApi
  *   frame rendering on the playback callback thread using only volatile primitives (0 allocations).
  * - Computes `100ms / fps` (e.g., 50fps -> 2ms) and locks onto the lowest VSync-safe threshold
  *   (typically 50–71ms) polled on a 16ms main-Handler cadence (~0.01% CPU on 32-bit Amlogic TV).
- * - Prevents hard-stuck loops after multiple fixes: tracks sustained healthy playback before
- *   decaying escalation count, bypasses cooldown if a fix produced zero frames within 220ms,
- *   and escalates directly to live-edge snap / full seamless refresh.
+ * - Fixes a stuck frame once and enforces a strict 5-second cooldown (`COOLDOWN_MS = 5_000L`)
+ *   before any subsequent fix can run, preventing fix spam on a stuck frame.
  */
 @OptIn(UnstableApi::class)
 class FastStreamFixingEngine(
@@ -49,8 +48,6 @@ class FastStreamFixingEngine(
     private var lastAdvanceElapsedMs: Long = 0L
     private var lastActionElapsedMs: Long = 0L
     private var consecutiveFixCount: Int = 0
-    @Volatile
-    private var actionPendingFrameVerification: Boolean = false
     private var lastObservedState: Int = Player.STATE_IDLE
 
     // Ultra-fast stream fixer state (written strictly on ExoPlayer:Playback or during start/refresh reset)
@@ -93,7 +90,6 @@ class FastStreamFixingEngine(
         lastAdvanceElapsedMs = nowElapsedMs
         lastActionElapsedMs = 0L
         consecutiveFixCount = 0
-        actionPendingFrameVerification = false
         lastObservedState = Player.STATE_IDLE
         playbackStartElapsedMs = 0L
         renderedFrameCount = 0
@@ -132,7 +128,6 @@ class FastStreamFixingEngine(
         val prevFrameMs = lastVideoFrameElapsedMs
         firstFrameRendered = true
         hasVideoFrameSignal = true
-        actionPendingFrameVerification = false
         lastVideoFrameElapsedMs = nowElapsedMs
         lastAdvanceElapsedMs = nowElapsedMs
 
@@ -170,7 +165,6 @@ class FastStreamFixingEngine(
         lastVideoFrameElapsedMs = nowElapsedMs
         lastActionElapsedMs = nowElapsedMs
         consecutiveFixCount = 0
-        actionPendingFrameVerification = false
         lastObservedState = Player.STATE_IDLE
         playbackStartElapsedMs = 0L
         renderedFrameCount = 0
@@ -192,7 +186,6 @@ class FastStreamFixingEngine(
             lastAdvanceElapsedMs = nowElapsedMs
             lastVideoFrameElapsedMs = nowElapsedMs
             consecutiveFixCount = 0
-            actionPendingFrameVerification = false
             return false
         }
 
@@ -209,7 +202,7 @@ class FastStreamFixingEngine(
             STUCK_THRESHOLD_MS
         }
 
-        if (state == Player.STATE_READY && lastObservedState == Player.STATE_BUFFERING && !actionPendingFrameVerification) {
+        if (state == Player.STATE_READY && lastObservedState == Player.STATE_BUFFERING) {
             if (nowElapsedMs - lastVideoFrameElapsedMs >= activeReadyThresholdMs) {
                 lastAdvanceElapsedMs = nowElapsedMs
                 lastVideoFrameElapsedMs = nowElapsedMs
@@ -256,29 +249,23 @@ class FastStreamFixingEngine(
         }
 
         val elapsedSinceAction = if (lastActionElapsedMs > 0L) nowElapsedMs - lastActionElapsedMs else Long.MAX_VALUE
-        val failedActionStuck = ultraFastArmed && actionPendingFrameVerification && elapsedSinceAction >= ULTRA_FAST_VERIFY_ACTION_MS
 
         val requiredThresholdMs = when {
-            failedActionStuck -> ULTRA_FAST_VERIFY_ACTION_MS
             videoFramesStalledInReady -> activeReadyThresholdMs
             ultraFastArmed && state == Player.STATE_BUFFERING && bufferedAheadMs >= BUFFER_AVAILABLE_THRESHOLD_MS -> ULTRA_FAST_BUFFER_STALL_MS
             else -> STUCK_THRESHOLD_MS
         }
-        val stuckDurationMs = when {
-            failedActionStuck -> elapsedSinceAction
-            videoFramesStalledInReady -> nowElapsedMs - lastVideoFrameElapsedMs
-            else -> nowElapsedMs - lastAdvanceElapsedMs
+        val stuckDurationMs = if (videoFramesStalledInReady) {
+            nowElapsedMs - lastVideoFrameElapsedMs
+        } else {
+            nowElapsedMs - lastAdvanceElapsedMs
         }
         if (stuckDurationMs < requiredThresholdMs) {
             return false
         }
 
-        val effectiveCooldownMs = if (ultraFastArmed) {
-            if (actionPendingFrameVerification) ULTRA_FAST_VERIFY_ACTION_MS else ULTRA_FAST_COOLDOWN_MS
-        } else {
-            COOLDOWN_MS
-        }
-        if (elapsedSinceAction < effectiveCooldownMs) {
+        // Strict 5-second anti-spam lock: once a fix runs, do not fix again for 5 seconds
+        if (elapsedSinceAction < COOLDOWN_MS) {
             return false
         }
 
@@ -287,7 +274,6 @@ class FastStreamFixingEngine(
                 Log.w(tag, "Persistent stuck frame (${stuckDurationMs}ms) -> triggering seamless refresh")
                 markRecoveryState(nowElapsedMs)
                 consecutiveFixCount = 0
-                actionPendingFrameVerification = false
                 onRecoveryActionTaken?.invoke(nowElapsedMs)
                 onSeamlessRefreshNeeded.invoke()
                 true
@@ -301,7 +287,6 @@ class FastStreamFixingEngine(
                 }
                 markRecoveryState(nowElapsedMs)
                 consecutiveFixCount++
-                actionPendingFrameVerification = true
                 onRecoveryActionTaken?.invoke(nowElapsedMs)
                 true
             }
@@ -313,7 +298,6 @@ class FastStreamFixingEngine(
                 }
                 markRecoveryState(nowElapsedMs)
                 consecutiveFixCount++
-                actionPendingFrameVerification = true
                 onRecoveryActionTaken?.invoke(nowElapsedMs)
                 true
             }
@@ -321,7 +305,6 @@ class FastStreamFixingEngine(
             else -> {
                 markRecoveryState(nowElapsedMs)
                 consecutiveFixCount = 0
-                actionPendingFrameVerification = false
                 onRecoveryActionTaken?.invoke(nowElapsedMs)
                 onSeamlessRefreshNeeded.invoke()
                 true
@@ -351,10 +334,8 @@ class FastStreamFixingEngine(
         const val STUCK_THRESHOLD_MS = 450L
         const val ULTRA_FAST_BUFFER_STALL_MS = 180L
         const val EXTENDED_STALL_THRESHOLD_MS = 1_600L
-        const val COOLDOWN_MS = 650L
-        const val ULTRA_FAST_COOLDOWN_MS = 180L
-        const val ULTRA_FAST_VERIFY_ACTION_MS = 220L
-        const val HEALTHY_PLAYBACK_RESET_MS = 3_000L
+        const val COOLDOWN_MS = 5_000L
+        const val HEALTHY_PLAYBACK_RESET_MS = 6_000L
         const val BUFFER_AVAILABLE_THRESHOLD_MS = 500L
         const val MICRO_NUDGE_OFFSET_MS = 40L
         const val INITIAL_GRACE_PERIOD_MS = 4_000L
