@@ -625,6 +625,7 @@ class PlayerActivity : AppCompatActivity() {
             }
             val initialCookies = StalkerPortalClient.getSessionCookiesForHost(portalHost)
 
+            val uiSettingsMgr = PlayerUiSettingsManager(applicationContext)
             val engine = ZeroStreamEngine(
                 context = this,
                 settings = settings,
@@ -705,7 +706,9 @@ class PlayerActivity : AppCompatActivity() {
                             }
                         }
                     }
-                } else null
+                } else null,
+                fastRecoveryMode = uiSettingsMgr.isFastRecoveryModeEnabled(),
+                autoStreamFixer = uiSettingsMgr.isAutoStreamFixerEnabled()
             )
             streamEngine = engine
             val exoPlayer = engine.initPlayer()

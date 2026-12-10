@@ -124,7 +124,9 @@ class ZeroStreamEngine(
     private val onVodFatalError: ((String) -> Unit)? = null,
     private val portalHost: String? = null,
     private val initialSessionCookies: Map<String, String> = emptyMap(),
-    private val onRefreshLiveSource: (suspend () -> Pair<Uri, Map<String, String>>?)? = null
+    private val onRefreshLiveSource: (suspend () -> Pair<Uri, Map<String, String>>?)? = null,
+    private val fastRecoveryMode: Boolean = true,
+    private val autoStreamFixer: Boolean = false
 ) {
     private val tag = "ZeroStreamEngine"
     private val handler = Handler(Looper.getMainLooper())
@@ -394,7 +396,7 @@ class ZeroStreamEngine(
                 .setBackBuffer(if (constrainedHeap) 5_000 else 10_000, true)
                 .build()
         } else {
-            val liveBuf = buildLiveBufferConfig(constrainedHeap)
+            val liveBuf = buildLiveBufferConfig(constrainedHeap, fastRecoveryMode)
             DefaultLoadControl.Builder()
                 .setAllocator(DefaultAllocator(true, 64 * 1024))
                 .setBufferDurationsMs(
@@ -510,12 +512,21 @@ class ZeroStreamEngine(
         ).also { it.start() }
 
         if (!isVodContent) {
+            exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.NEXT_SYNC)
+            exo.setVideoFrameMetadataListener { _, _, _, _ ->
+                streamFixingEngine?.onVideoFrameRendered()
+            }
             streamFixingEngine = FastStreamFixingEngine(
                 player = exo,
                 handler = handler,
                 isLiveStream = { !isVodContent && !isStaticLongVod(exo) },
                 onSeamlessRefreshNeeded = {
                     triggerZeroMsRefresh(forceImmediate = true, resolveFreshUrl = false)
+                },
+                autoStreamFixerEnabled = autoStreamFixer,
+                onRecoveryActionTaken = { actionElapsedMs ->
+                    lastPlaybackAdvanceElapsedMs = actionElapsedMs
+                    lastBufferAdvanceElapsedMs = actionElapsedMs
                 }
             )
         }
@@ -1220,6 +1231,7 @@ class ZeroStreamEngine(
             lastObservedBufferedMs = -1L
             lastPlaybackAdvanceElapsedMs = now
             lastBufferAdvanceElapsedMs = now
+            streamFixingEngine?.onRefreshCompleted(now)
 
             // Keep existing ExoPlayer + attached Surface untouched so last rendered frame stays visible (0 black screen)
             exo.setMediaSource(createConfiguredMediaSource(item), true)
@@ -1461,12 +1473,15 @@ class ZeroStreamEngine(
             val backBufferMs: Int
         )
 
-        internal fun buildLiveBufferConfig(constrainedHeap: Boolean): LiveBufferConfig {
+        internal fun buildLiveBufferConfig(
+            constrainedHeap: Boolean,
+            fastRecoveryMode: Boolean = true
+        ): LiveBufferConfig {
             return LiveBufferConfig(
                 minBufferMs = if (constrainedHeap) 15_000 else 20_000,
                 maxBufferMs = if (constrainedHeap) 32_000 else 45_000,
                 bufferForPlaybackMs = 1_000,
-                bufferForPlaybackAfterRebufferMs = 350,
+                bufferForPlaybackAfterRebufferMs = if (fastRecoveryMode) 0 else 350,
                 targetBufferBytes = if (constrainedHeap) 24 * 1024 * 1024 else 40 * 1024 * 1024,
                 backBufferMs = if (constrainedHeap) 2_000 else 4_000
             )

@@ -7,6 +7,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import androidx.annotation.DrawableRes
 import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
@@ -35,7 +36,17 @@ sealed class PlayerListRow {
 
     data class LiveM3u8Setting(
         val enabled: Boolean,
-        val groupPos: SettingsGroupPosition = SettingsGroupPosition.SINGLE
+        val groupPos: SettingsGroupPosition = SettingsGroupPosition.TOP
+    ) : PlayerListRow()
+
+    data class FastRecoverySetting(
+        val enabled: Boolean,
+        val groupPos: SettingsGroupPosition = SettingsGroupPosition.MIDDLE
+    ) : PlayerListRow()
+
+    data class AutoStreamFixerSetting(
+        val enabled: Boolean,
+        val groupPos: SettingsGroupPosition = SettingsGroupPosition.BOTTOM
     ) : PlayerListRow()
 
     data class StarterTabSetting(
@@ -53,6 +64,8 @@ sealed class PlayerListRow {
 class PlayerAdapter(
     private val onPlayerSelected: (VideoPlayerApp) -> Unit,
     private val onLiveM3u8Toggled: (Boolean) -> Unit = {},
+    private val onFastRecoveryToggled: (Boolean) -> Unit = {},
+    private val onAutoStreamFixerToggled: (Boolean) -> Unit = {},
     private val onStarterTabClick: () -> Unit = {},
     private val onMatchSourceClick: () -> Unit = {}
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
@@ -61,6 +74,8 @@ class PlayerAdapter(
     private var rawPlayers: List<VideoPlayerApp> = emptyList()
     private var selectedPackage: String? = null
     private var liveM3u8Enabled: Boolean = false
+    private var fastRecoveryEnabled: Boolean = true
+    private var autoStreamFixerEnabled: Boolean = false
     private var starterTab: StarterTab = StarterTab.FAVORITES
     private var matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT
     private var beinCategoryName: String = ""
@@ -68,14 +83,28 @@ class PlayerAdapter(
     private var boundContext: Context? = null
     private var lastRowClickAtMs: Long = Long.MIN_VALUE
 
+    init {
+        setHasStableIds(true)
+    }
+
     companion object {
         private const val VIEW_TYPE_PLAYER = 0
         private const val VIEW_TYPE_SETTING_M3U8 = 1
-        private const val VIEW_TYPE_SETTING_STARTER_TAB = 2
-        private const val VIEW_TYPE_SETTING_MATCH_SOURCE = 3
-        private const val VIEW_TYPE_HEADER = 4
-        private const val VIEW_TYPE_FOOTER = 5
+        private const val VIEW_TYPE_SETTING_FAST_RECOVERY = 2
+        private const val VIEW_TYPE_SETTING_AUTO_FIXER = 3
+        private const val VIEW_TYPE_SETTING_STARTER_TAB = 4
+        private const val VIEW_TYPE_SETTING_MATCH_SOURCE = 5
+        private const val VIEW_TYPE_HEADER = 6
+        private const val VIEW_TYPE_FOOTER = 7
         private const val ROW_CLICK_DEBOUNCE_MS = 220L
+
+        const val TAG_PLAYER_BUILTIN = "setting_player_builtin"
+        const val TAG_PLAYER_DEFAULT = "setting_player_default"
+        const val TAG_LIVE_M3U8 = "setting_live_m3u8"
+        const val TAG_FAST_RECOVERY = "setting_fast_recovery"
+        const val TAG_AUTO_STREAM_FIXER = "setting_auto_stream_fixer"
+        const val TAG_STARTER_TAB = "setting_starter_tab"
+        const val TAG_MATCH_SOURCE = "setting_matches_source"
     }
 
     private fun consumeRowClick(): Boolean {
@@ -94,10 +123,57 @@ class PlayerAdapter(
         return row !is PlayerListRow.SectionHeader && row !is PlayerListRow.SectionFooter
     }
 
+    fun getRowTag(position: Int): String? {
+        if (position !in items.indices) return null
+        return when (val row = items[position]) {
+            is PlayerListRow.PlayerOption -> when {
+                row.app.isBuiltIn -> TAG_PLAYER_BUILTIN
+                row.app.isSystemDefault -> TAG_PLAYER_DEFAULT
+                else -> "setting_player_${row.app.packageName}"
+            }
+            is PlayerListRow.LiveM3u8Setting -> TAG_LIVE_M3U8
+            is PlayerListRow.FastRecoverySetting -> TAG_FAST_RECOVERY
+            is PlayerListRow.AutoStreamFixerSetting -> TAG_AUTO_STREAM_FIXER
+            is PlayerListRow.StarterTabSetting -> TAG_STARTER_TAB
+            is PlayerListRow.MatchSourceSetting -> TAG_MATCH_SOURCE
+            is PlayerListRow.SectionHeader, is PlayerListRow.SectionFooter -> null
+        }
+    }
+
+    fun findPositionByRowTag(tag: String): Int {
+        for (i in items.indices) {
+            if (getRowTag(i) == tag) return i
+        }
+        return RecyclerView.NO_POSITION
+    }
+
+    override fun getItemId(position: Int): Long {
+        if (position !in items.indices) return RecyclerView.NO_ID
+        return when (val row = items[position]) {
+            is PlayerListRow.SectionHeader -> (1L shl 32) or (row.titleRes.toLong() and 0xFFFFFFFFL)
+            is PlayerListRow.SectionFooter -> (2L shl 32) or (row.textRes.toLong() and 0xFFFFFFFFL)
+            is PlayerListRow.PlayerOption -> {
+                val key = when {
+                    row.app.isBuiltIn -> "__builtin__"
+                    row.app.isSystemDefault -> "__system_default__"
+                    else -> row.app.packageName
+                }
+                (3L shl 32) or (key.hashCode().toLong() and 0xFFFFFFFFL)
+            }
+            is PlayerListRow.LiveM3u8Setting -> 4L shl 32
+            is PlayerListRow.FastRecoverySetting -> 5L shl 32
+            is PlayerListRow.AutoStreamFixerSetting -> 6L shl 32
+            is PlayerListRow.StarterTabSetting -> 7L shl 32
+            is PlayerListRow.MatchSourceSetting -> 8L shl 32
+        }
+    }
+
     fun submitData(
         newList: List<VideoPlayerApp>,
         currentPrefPackage: String?,
         liveM3u8Enabled: Boolean = false,
+        fastRecoveryEnabled: Boolean = true,
+        autoStreamFixerEnabled: Boolean = false,
         starterTab: StarterTab = StarterTab.FAVORITES,
         matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT,
         beinCategoryName: String = "",
@@ -106,6 +182,8 @@ class PlayerAdapter(
         this.rawPlayers = newList
         this.selectedPackage = currentPrefPackage
         this.liveM3u8Enabled = liveM3u8Enabled
+        this.fastRecoveryEnabled = fastRecoveryEnabled
+        this.autoStreamFixerEnabled = autoStreamFixerEnabled
         this.starterTab = starterTab
         this.matchSourceMode = matchSourceMode
         this.beinCategoryName = beinCategoryName
@@ -153,16 +231,42 @@ class PlayerAdapter(
             items.add(PlayerListRow.SectionFooter(R.string.settings_footer_playback))
         }
 
-        if (prepared == null || context == null ||
+        val showLiveM3u8 = prepared == null || context == null ||
             prepared.matches(context.getString(R.string.setting_live_m3u8_title))
-        ) {
+        val showFastRecovery = prepared == null || context == null ||
+            prepared.matches(context.getString(R.string.setting_fast_recovery_title))
+        val showAutoFixer = prepared == null || context == null ||
+            prepared.matches(context.getString(R.string.setting_auto_stream_fixer_title))
+        val videoCount = (if (showLiveM3u8) 1 else 0) +
+            (if (showFastRecovery) 1 else 0) +
+            (if (showAutoFixer) 1 else 0)
+        if (videoCount > 0) {
             items.add(PlayerListRow.SectionHeader(R.string.settings_section_video))
-            items.add(
-                PlayerListRow.LiveM3u8Setting(
-                    enabled = liveM3u8Enabled,
-                    groupPos = SettingsGroupPosition.SINGLE
+            var vIdx = 0
+            if (showLiveM3u8) {
+                items.add(
+                    PlayerListRow.LiveM3u8Setting(
+                        enabled = liveM3u8Enabled,
+                        groupPos = groupPositionFor(vIdx++, videoCount)
+                    )
                 )
-            )
+            }
+            if (showFastRecovery) {
+                items.add(
+                    PlayerListRow.FastRecoverySetting(
+                        enabled = fastRecoveryEnabled,
+                        groupPos = groupPositionFor(vIdx++, videoCount)
+                    )
+                )
+            }
+            if (showAutoFixer) {
+                items.add(
+                    PlayerListRow.AutoStreamFixerSetting(
+                        enabled = autoStreamFixerEnabled,
+                        groupPos = groupPositionFor(vIdx, videoCount)
+                    )
+                )
+            }
             items.add(PlayerListRow.SectionFooter(R.string.settings_footer_video))
         }
 
@@ -230,6 +334,8 @@ class PlayerAdapter(
             is PlayerListRow.SectionFooter -> VIEW_TYPE_FOOTER
             is PlayerListRow.PlayerOption -> VIEW_TYPE_PLAYER
             is PlayerListRow.LiveM3u8Setting -> VIEW_TYPE_SETTING_M3U8
+            is PlayerListRow.FastRecoverySetting -> VIEW_TYPE_SETTING_FAST_RECOVERY
+            is PlayerListRow.AutoStreamFixerSetting -> VIEW_TYPE_SETTING_AUTO_FIXER
             is PlayerListRow.StarterTabSetting -> VIEW_TYPE_SETTING_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> VIEW_TYPE_SETTING_MATCH_SOURCE
         }
@@ -245,7 +351,9 @@ class PlayerAdapter(
             VIEW_TYPE_FOOTER -> FooterViewHolder(
                 inflater.inflate(R.layout.item_settings_footer, parent, false)
             )
-            VIEW_TYPE_SETTING_M3U8 -> SettingToggleViewHolder(
+            VIEW_TYPE_SETTING_M3U8,
+            VIEW_TYPE_SETTING_FAST_RECOVERY,
+            VIEW_TYPE_SETTING_AUTO_FIXER -> SettingToggleViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
             )
             VIEW_TYPE_SETTING_STARTER_TAB -> StarterTabViewHolder(
@@ -265,7 +373,9 @@ class PlayerAdapter(
             is PlayerListRow.SectionHeader -> (holder as HeaderViewHolder).bind(row.titleRes)
             is PlayerListRow.SectionFooter -> (holder as FooterViewHolder).bind(row.textRes)
             is PlayerListRow.PlayerOption -> (holder as PlayerViewHolder).bind(row)
-            is PlayerListRow.LiveM3u8Setting -> (holder as SettingToggleViewHolder).bind(row)
+            is PlayerListRow.LiveM3u8Setting -> (holder as SettingToggleViewHolder).bindLiveM3u8(row)
+            is PlayerListRow.FastRecoverySetting -> (holder as SettingToggleViewHolder).bindFastRecovery(row)
+            is PlayerListRow.AutoStreamFixerSetting -> (holder as SettingToggleViewHolder).bindAutoFixer(row)
             is PlayerListRow.StarterTabSetting -> (holder as StarterTabViewHolder).bind(row)
             is PlayerListRow.MatchSourceSetting -> (holder as MatchSourceViewHolder).bind(row)
         }
@@ -331,7 +441,11 @@ class PlayerAdapter(
             val ctx = itemView.context
             val player = row.app
             tvName.text = player.label
-            itemView.tag = if (player.isBuiltIn) "setting_player_builtin" else null
+            itemView.tag = when {
+                player.isBuiltIn -> TAG_PLAYER_BUILTIN
+                player.isSystemDefault -> TAG_PLAYER_DEFAULT
+                else -> "setting_player_${player.packageName}"
+            }
             applyGroupChrome(itemView, vDivider, row.groupPos)
 
             when {
@@ -362,8 +476,32 @@ class PlayerAdapter(
 
             itemView.setOnClickListener {
                 if (!consumeRowClick()) return@setOnClickListener
+                val clickedPos = bindingAdapterPosition
+                val oldPkg = selectedPackage
+                val oldPos = items.indexOfFirst { r ->
+                    r is PlayerListRow.PlayerOption && if (r.app.isSystemDefault) {
+                        oldPkg.isNullOrEmpty()
+                    } else {
+                        r.app.packageName == oldPkg
+                    }
+                }
                 selectedPackage = if (player.isSystemDefault) null else player.packageName
-                notifyDataSetChanged()
+                if (oldPos >= 0 && oldPos != clickedPos) {
+                    notifyItemChanged(oldPos)
+                }
+                if (clickedPos != RecyclerView.NO_POSITION) {
+                    notifyItemChanged(clickedPos)
+                } else {
+                    notifyDataSetChanged()
+                }
+                if (!itemView.isInTouchMode) {
+                    itemView.requestFocus()
+                    itemView.post {
+                        if (itemView.isAttachedToWindow && !itemView.isFocused) {
+                            itemView.requestFocus()
+                        }
+                    }
+                }
                 onPlayerSelected(player)
             }
         }
@@ -382,30 +520,85 @@ class PlayerAdapter(
             installRowFeedback(itemView)
         }
 
-        fun bind(row: PlayerListRow.LiveM3u8Setting) {
+        private fun bindToggle(
+            @DrawableRes iconRes: Int,
+            @StringRes titleRes: Int,
+            tag: String,
+            enabled: Boolean,
+            groupPos: SettingsGroupPosition,
+            onToggleClick: (Boolean, Int) -> Unit
+        ) {
             val ctx = itemView.context
-            ivIcon.setImageResource(R.drawable.ic_stalker_live)
+            ivIcon.setImageResource(iconRes)
             ivIcon.setColorFilter(ContextCompat.getColor(ctx, R.color.zen_gold))
-            tvName.text = ctx.getString(R.string.setting_live_m3u8_title)
-            itemView.tag = "setting_live_m3u8"
-            applyGroupChrome(itemView, vDivider, row.groupPos)
+            tvName.text = ctx.getString(titleRes)
+            itemView.tag = tag
+            applyGroupChrome(itemView, vDivider, groupPos)
 
             tvBadge.visibility = View.GONE
             ivCheck.visibility = View.GONE
             ivChevron.visibility = View.GONE
             swToggle.visibility = View.VISIBLE
-            swToggle.setChecked(row.enabled, animate = false)
+            swToggle.setChecked(enabled, animate = false)
 
             itemView.setOnClickListener {
                 if (!consumeRowClick()) return@setOnClickListener
+                val pos = bindingAdapterPosition
+                onToggleClick(pos != RecyclerView.NO_POSITION, pos)
+            }
+        }
+
+        fun bindLiveM3u8(row: PlayerListRow.LiveM3u8Setting) {
+            bindToggle(
+                iconRes = R.drawable.ic_stalker_live,
+                titleRes = R.string.setting_live_m3u8_title,
+                tag = TAG_LIVE_M3U8,
+                enabled = row.enabled,
+                groupPos = row.groupPos
+            ) { hasPos, pos ->
                 val newState = !liveM3u8Enabled
                 liveM3u8Enabled = newState
-                val pos = bindingAdapterPosition
-                if (pos != RecyclerView.NO_POSITION) {
+                if (hasPos) {
                     items[pos] = PlayerListRow.LiveM3u8Setting(newState, row.groupPos)
                 }
                 swToggle.setChecked(newState, animate = true)
                 onLiveM3u8Toggled(newState)
+            }
+        }
+
+        fun bindFastRecovery(row: PlayerListRow.FastRecoverySetting) {
+            bindToggle(
+                iconRes = R.drawable.ic_fast_recovery,
+                titleRes = R.string.setting_fast_recovery_title,
+                tag = TAG_FAST_RECOVERY,
+                enabled = row.enabled,
+                groupPos = row.groupPos
+            ) { hasPos, pos ->
+                val newState = !fastRecoveryEnabled
+                fastRecoveryEnabled = newState
+                if (hasPos) {
+                    items[pos] = PlayerListRow.FastRecoverySetting(newState, row.groupPos)
+                }
+                swToggle.setChecked(newState, animate = true)
+                onFastRecoveryToggled(newState)
+            }
+        }
+
+        fun bindAutoFixer(row: PlayerListRow.AutoStreamFixerSetting) {
+            bindToggle(
+                iconRes = R.drawable.ic_auto_stream_fixer,
+                titleRes = R.string.setting_auto_stream_fixer_title,
+                tag = TAG_AUTO_STREAM_FIXER,
+                enabled = row.enabled,
+                groupPos = row.groupPos
+            ) { hasPos, pos ->
+                val newState = !autoStreamFixerEnabled
+                autoStreamFixerEnabled = newState
+                if (hasPos) {
+                    items[pos] = PlayerListRow.AutoStreamFixerSetting(newState, row.groupPos)
+                }
+                swToggle.setChecked(newState, animate = true)
+                onAutoStreamFixerToggled(newState)
             }
         }
     }
@@ -435,7 +628,7 @@ class PlayerAdapter(
             ivIcon.setImageResource(tabIconRes)
             ivIcon.setColorFilter(ContextCompat.getColor(ctx, R.color.zen_gold))
             tvName.text = ctx.getString(R.string.setting_starter_tab_title)
-            itemView.tag = "setting_starter_tab"
+            itemView.tag = TAG_STARTER_TAB
             applyGroupChrome(itemView, vDivider, row.groupPos)
 
             swToggle.visibility = View.GONE
@@ -472,7 +665,7 @@ class PlayerAdapter(
             ivIcon.setImageResource(R.drawable.ic_nav_matches)
             ivIcon.setColorFilter(ContextCompat.getColor(ctx, R.color.zen_gold))
             tvName.text = ctx.getString(R.string.setting_matches_source_title)
-            itemView.tag = "setting_matches_source"
+            itemView.tag = TAG_MATCH_SOURCE
             applyGroupChrome(itemView, vDivider, row.groupPos)
 
             swToggle.visibility = View.GONE

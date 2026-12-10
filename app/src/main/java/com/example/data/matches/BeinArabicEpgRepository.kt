@@ -127,6 +127,7 @@ object BeinArabicEpgRepository {
         if (appContext == null) {
             appContext = context.applicationContext
         }
+        FootballLogosCcResolver.init(context)
     }
 
     fun clearCachesForTest() {
@@ -134,6 +135,7 @@ object BeinArabicEpgRepository {
         cacheTimestampMs = 0L
         cachedDefaultLogoIndex = null
         schedulePrefs()?.edit()?.clear()?.commit()
+        FootballLogosCcResolver.clearCachesForTest()
     }
 
     private fun schedulePrefs(): SharedPreferences? {
@@ -206,6 +208,10 @@ object BeinArabicEpgRepository {
         val stopMs: Long
     )
 
+    private val YK_TOUR_HEADER_REGEX = Regex(
+        """(?:class="[^"]*tour(?:Title|Name)[^"]*"[^>]*>.*?<h[1-4][^>]*>|<h2[^>]*>)(.*?)</h[1-4]>""",
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+    )
     private val YK_CHANNEL_REGEX = Regex("""class="channel[^"]*">([^<]+)</div>""")
     private val YK_TEAMA_IMG_REGEX =
         Regex("""class="teams\s+teamA"[^>]*>.*?<img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>.*?<p>([^<]+)</p>""", RegexOption.DOT_MATCHES_ALL)
@@ -236,10 +242,12 @@ object BeinArabicEpgRepository {
                 onProgressiveUpdate(attachCachedWebLogosAndOrder(diskCached, nowMs))
             }
 
-            // Prewarm primary schedule & web-search hosts concurrently
+            // Prewarm primary schedule & Football-Logos.cc / CDN hosts concurrently
             runCatching {
                 FastDns.prewarm("www.yallakora.com")
-                FastDns.prewarm("www.bing.com")
+                FastDns.prewarm("football-logos.cc")
+                FastDns.prewarm("assets.football-logos.cc")
+                FastDns.prewarm("cdn.jsdelivr.net")
             }
 
             var parsedMatches: List<SportMatch> = emptyList()
@@ -359,6 +367,7 @@ object BeinArabicEpgRepository {
         val matches = ArrayList<SportMatch>()
         val seen = HashSet<String>()
         val timeFormatter = localTimeFmt.get()
+        var currentLeague = ""
 
         var pos = 0
         while (pos < html.length) {
@@ -369,6 +378,21 @@ object BeinArabicEpgRepository {
             if (divStart < 0 || markerIdx - divStart > 160 || (divTagClose in 0 until markerIdx)) {
                 pos = markerIdx + 6
                 continue
+            }
+            if (divStart > pos) {
+                val preamble = html.substring(pos, divStart)
+                val headerMatch = YK_TOUR_HEADER_REGEX.findAll(preamble).lastOrNull()
+                if (headerMatch != null) {
+                    val cleanHeader = headerMatch.groupValues[1]
+                        .replace(Regex("<[^>]*>"), " ")
+                        .replace("&nbsp;", " ")
+                        .replace("&amp;", "&")
+                        .replace(Regex("""\s+"""), " ")
+                        .trim()
+                    if (cleanHeader.length in 2..80) {
+                        currentLeague = cleanHeader
+                    }
+                }
             }
             val nextMarker = html.indexOf("liItem", markerIdx + 6)
             val endAnchor = html.indexOf("</a>", markerIdx)
@@ -448,7 +472,8 @@ object BeinArabicEpgRepository {
                         watchUrl = "bein://channel/$chNum",
                         stopEpochMs = stopMs,
                         beinChannelNumber = chNum,
-                        channelLabel = "beIN SPORTS $chNum"
+                        channelLabel = "beIN SPORTS $chNum",
+                        leagueName = currentLeague
                     )
                 )
             }
@@ -754,6 +779,14 @@ object BeinArabicEpgRepository {
             timeFormatter?.format(Date(prog.startMs)).orEmpty()
         }.getOrDefault("")
 
+        val extractedLeague = listOf(prog.title, prog.subTitle)
+            .firstNotNullOfOrNull { text ->
+                val prefixed = LEAGUE_PREFIX_REGEX.find(text.trim())
+                if (prefixed != null && hasMatchSeparator(prefixed.groupValues[1])) {
+                    text.trim().substringBefore(':').substringBefore('|').trim()
+                } else null
+            }.orEmpty()
+
         return SportMatch(
             id = "bein_ar_${prog.channelNumber}_${prog.startMs}",
             externalMatchId = "bein_ch_${prog.channelNumber}",
@@ -770,7 +803,8 @@ object BeinArabicEpgRepository {
             watchUrl = "bein://channel/${prog.channelNumber}",
             stopEpochMs = prog.stopMs,
             beinChannelNumber = prog.channelNumber,
-            channelLabel = "beIN SPORTS ${prog.channelNumber}"
+            channelLabel = "beIN SPORTS ${prog.channelNumber}",
+            leagueName = extractedLeague
         )
     }
 
@@ -950,11 +984,11 @@ object BeinArabicEpgRepository {
         @Suppress("UNUSED_PARAMETER") defaultIndex: DefaultLogoIndex? = null,
         @Suppress("UNUSED_PARAMETER") scoreboard: List<FootballTeamLogoResolver.ScoreboardFixture> = emptyList()
     ): Pair<String, String> {
-        val webHome = FootballTeamLogoResolver.getCachedWebPngLogoUrl(match.homeName)
-            .ifBlank { FootballTeamLogoResolver.resolveWebPngLogoUrl(logoClient, match.homeName) }
-        val webAway = FootballTeamLogoResolver.getCachedWebPngLogoUrl(match.awayName)
-            .ifBlank { FootballTeamLogoResolver.resolveWebPngLogoUrl(logoClient, match.awayName) }
-        return webHome to webAway
+        val ccHome = FootballLogosCcResolver.getCachedLogoUrl(match.homeName, match.awayName, match.leagueName)
+            .ifBlank { FootballLogosCcResolver.resolveLogoUrlSync(logoClient, match.homeName, match.awayName, match.leagueName) }
+        val ccAway = FootballLogosCcResolver.getCachedLogoUrl(match.awayName, match.homeName, match.leagueName)
+            .ifBlank { FootballLogosCcResolver.resolveLogoUrlSync(logoClient, match.awayName, match.homeName, match.leagueName) }
+        return ccHome to ccAway
     }
 
     private fun attachCachedWebLogosAndOrder(
@@ -971,8 +1005,8 @@ object BeinArabicEpgRepository {
                     scoreboard = scoreboard
                 )
             } else null
-            val cachedHome = FootballTeamLogoResolver.getCachedWebPngLogoUrl(match.homeName)
-            val cachedAway = FootballTeamLogoResolver.getCachedWebPngLogoUrl(match.awayName)
+            val cachedHome = FootballLogosCcResolver.getCachedLogoUrl(match.homeName, match.awayName, match.leagueName)
+            val cachedAway = FootballLogosCcResolver.getCachedLogoUrl(match.awayName, match.homeName, match.leagueName)
             val finalHomeScore = match.homeScore ?: fx?.homeScore
             val finalAwayScore = match.awayScore ?: fx?.awayScore
             val updatedStatus = when {
@@ -1000,16 +1034,10 @@ object BeinArabicEpgRepository {
     ): List<SportMatch> = coroutineScope {
         if (rawMatches.isEmpty()) return@coroutineScope emptyList()
 
-        // Stage 1: emit live schedule immediately (0ms) with any disk/memory cached web PNG logos
-        // and zero white-box opaque JPGs while missing whole-web PNG logos search in parallel.
+        // Stage 1: emit live schedule immediately (0ms) with any cached Football-Logos.cc crests
+        // and zero white-box opaque JPGs while missing logos resolve from Football-Logos.cc index.
         if (onProgressiveUpdate != null) {
             onProgressiveUpdate(attachCachedWebLogosAndOrder(rawMatches, nowMs))
-        }
-
-        val uniqueTeams = LinkedHashSet<String>(rawMatches.size * 2)
-        for (m in rawMatches) {
-            if (m.homeName.isNotBlank()) uniqueTeams.add(m.homeName)
-            if (m.awayName.isNotBlank()) uniqueTeams.add(m.awayName)
         }
 
         val scoreboardDeferred = if (fetchScoreboard) {
@@ -1022,11 +1050,12 @@ object BeinArabicEpgRepository {
             }
         } else null
 
-        val webLogoJob = async {
+        val logoJob = async {
             runCatching {
-                FootballTeamLogoResolver.prefetchWebPngLogos(
+                FootballLogosCcResolver.prefetchLogosForMatches(
                     client = logoClient,
-                    rawTeamNames = uniqueTeams,
+                    matches = rawMatches,
+                    nowMs = nowMs,
                     onBatchProgress = if (onProgressiveUpdate != null) {
                         {
                             onProgressiveUpdate(attachCachedWebLogosAndOrder(rawMatches, nowMs))
@@ -1036,7 +1065,7 @@ object BeinArabicEpgRepository {
             }
         }
 
-        webLogoJob.await()
+        logoJob.await()
         val scoreboard = scoreboardDeferred?.await().orEmpty()
         val finalOrdered = attachCachedWebLogosAndOrder(rawMatches, nowMs, scoreboard)
         if (onProgressiveUpdate != null) {
@@ -1089,7 +1118,8 @@ object BeinArabicEpgRepository {
                         watchUrl = obj.optString("watchUrl"),
                         stopEpochMs = obj.optLong("stopEpochMs", 0L),
                         beinChannelNumber = obj.optInt("beinChannelNumber", 0),
-                        channelLabel = obj.optString("channelLabel")
+                        channelLabel = obj.optString("channelLabel"),
+                        leagueName = obj.optString("leagueName")
                     )
                 )
             }
@@ -1120,6 +1150,7 @@ object BeinArabicEpgRepository {
                         put("stopEpochMs", m.stopEpochMs)
                         put("beinChannelNumber", m.beinChannelNumber)
                         put("channelLabel", m.channelLabel)
+                        put("leagueName", m.leagueName)
                     }
                 )
             }

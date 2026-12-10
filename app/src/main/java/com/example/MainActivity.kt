@@ -246,6 +246,7 @@ class MainActivity : FragmentActivity() {
     private var lastSelectedFavId: String? = null
     private var pendingChannelFocusPos = RecyclerView.NO_POSITION
     private var pendingChannelFocusId: String? = null
+    private var pendingSettingsFocusRowTag: String? = null
 
     private data class FavoriteRawData(
         val categories: List<FavoriteCategory>,
@@ -1390,6 +1391,7 @@ class MainActivity : FragmentActivity() {
             isPositionFocusable = { pos -> playerAdapter.isRowFocusable(pos) }
         )
         rvPlayers.setHasFixedSize(false)
+        rvPlayers.preserveFocusAfterLayout = true
         rvPlayers.itemAnimator = null
 
         // Strict 2 matches per row grid tuned for zero-lag scrolling on low-RAM armv7a TVs & phones
@@ -1689,9 +1691,19 @@ class MainActivity : FragmentActivity() {
         playerAdapter = PlayerAdapter(
             onPlayerSelected = { selectedPlayer ->
                 settingsManager.setPreferredPlayer(selectedPlayer)
+                lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
             onLiveM3u8Toggled = { enabled ->
                 settingsManager.setLiveM3u8Enabled(enabled)
+                lastRenderedSettingsKey = buildCurrentSettingsKey()
+            },
+            onFastRecoveryToggled = { enabled ->
+                settingsManager.setFastRecoveryModeEnabled(enabled)
+                lastRenderedSettingsKey = buildCurrentSettingsKey()
+            },
+            onAutoStreamFixerToggled = { enabled ->
+                settingsManager.setAutoStreamFixerEnabled(enabled)
+                lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
             onStarterTabClick = { showStarterTabPickerDialog() },
             onMatchSourceClick = { showMatchesSourcePickerDialog() }
@@ -4354,6 +4366,52 @@ class MainActivity : FragmentActivity() {
     // ==========================================
     // SETTINGS TAB
     // ==========================================
+    private fun buildCurrentSettingsKey(
+        players: List<com.example.data.model.VideoPlayerApp> = cachedPlayersList.orEmpty()
+    ): String {
+        val currentPref = settingsManager.getPreferredPlayerPackage()
+        val liveM3u8 = settingsManager.isLiveM3u8Enabled()
+        val fastRecovery = settingsManager.isFastRecoveryModeEnabled()
+        val autoFixer = settingsManager.isAutoStreamFixerEnabled()
+        val starterTab = settingsManager.getStarterTab()
+        val matchSourceMode = settingsManager.getMatchSourceMode()
+        val beinCatName = settingsManager.getBeinFavoriteCategoryName()
+        val query = currentSearchQuery.trim()
+        return "$currentPref|$liveM3u8|$fastRecovery|$autoFixer|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
+    }
+
+    private fun restoreSettingsRowFocus(tag: String) {
+        pendingSettingsFocusRowTag = null
+        if (currentTab != TAB_SETTINGS || !::rvPlayers.isInitialized) return
+        val targetPos = playerAdapter.findPositionByRowTag(tag)
+        val focusExactRow = {
+            if (currentTab == TAB_SETTINGS) {
+                val holderView = if (targetPos >= 0) {
+                    rvPlayers.findViewHolderForAdapterPosition(targetPos)?.itemView
+                } else {
+                    null
+                }
+                val directView = holderView ?: rvPlayers.findViewWithTag<View>(tag)
+                if (directView != null && directView.isFocusable) {
+                    directView.requestFocus()
+                } else if (targetPos >= 0) {
+                    rvPlayers.scrollToPosition(targetPos)
+                    rvPlayers.post {
+                        if (currentTab == TAB_SETTINGS) {
+                            rvPlayers.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
+                        }
+                    }
+                }
+            }
+        }
+        focusExactRow()
+        rvPlayers.post {
+            if (currentTab == TAB_SETTINGS && rvPlayers.focusedChild?.tag != tag) {
+                focusExactRow()
+            }
+        }
+    }
+
     private fun loadSettings(focusGrid: Boolean = true) {
         updateContentTopBar()
         val players = cachedPlayersList ?: settingsManager.getInstalledVideoPlayers().also {
@@ -4361,24 +4419,31 @@ class MainActivity : FragmentActivity() {
         }
         val currentPref = settingsManager.getPreferredPlayerPackage()
         val liveM3u8 = settingsManager.isLiveM3u8Enabled()
+        val fastRecovery = settingsManager.isFastRecoveryModeEnabled()
+        val autoFixer = settingsManager.isAutoStreamFixerEnabled()
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
         val query = currentSearchQuery.trim()
-        val settingsKey = "$currentPref|$liveM3u8|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
+        val settingsKey = buildCurrentSettingsKey(players)
         if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
             lastRenderedSettingsKey = settingsKey
             playerAdapter.submitData(
                 newList = players,
                 currentPrefPackage = currentPref,
                 liveM3u8Enabled = liveM3u8,
+                fastRecoveryEnabled = fastRecovery,
+                autoStreamFixerEnabled = autoFixer,
                 starterTab = starterTab,
                 matchSourceMode = matchSourceMode,
                 beinCategoryName = beinCatName,
                 query = query
             )
         }
-        if (focusGrid) {
+        val pendingTag = pendingSettingsFocusRowTag
+        if (pendingTag != null) {
+            restoreSettingsRowFocus(pendingTag)
+        } else if (focusGrid && !rvPlayers.hasFocus()) {
             rvPlayers.requestFocus()
         }
     }
@@ -4387,6 +4452,8 @@ class MainActivity : FragmentActivity() {
         if (isFinishing || isDestroyed) return
         if (isOpeningMatchesSourceDialog || activeSettingsDialog?.isShowing == true) return
         isOpeningMatchesSourceDialog = true
+        val restoreTag = (rvPlayers.focusedChild?.tag as? String) ?: PlayerAdapter.TAG_MATCH_SOURCE
+        pendingSettingsFocusRowTag = restoreTag
         lifecycleScope.launch {
             try {
                 val categories = withContext(Dispatchers.IO) {
@@ -4409,17 +4476,20 @@ class MainActivity : FragmentActivity() {
                         matchesAdapter.submitMatches(emptyList())
                         val effectiveCatName = chosenCat?.displayTitle ?: settingsManager.getBeinFavoriteCategoryName()
                         playerAdapter.updateMatchSource(chosenMode, effectiveCatName)
-                        lastRenderedSettingsKey = ""
+                        lastRenderedSettingsKey = buildCurrentSettingsKey()
                         if (currentTab == TAB_SETTINGS) {
-                            rvPlayers.requestFocus()
+                            restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_MATCH_SOURCE)
                         } else if (currentTab == TAB_MATCHES) {
+                            pendingSettingsFocusRowTag = null
                             loadTodayMatches(focusGrid = true)
                         }
                     },
                     onCancelled = {
                         activeSettingsDialog = null
                         if (currentTab == TAB_SETTINGS) {
-                            rvPlayers.requestFocus()
+                            restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_MATCH_SOURCE)
+                        } else {
+                            pendingSettingsFocusRowTag = null
                         }
                     }
                 )
@@ -4434,6 +4504,8 @@ class MainActivity : FragmentActivity() {
     private fun showStarterTabPickerDialog() {
         if (isFinishing || isDestroyed) return
         if (isOpeningMatchesSourceDialog || activeSettingsDialog?.isShowing == true) return
+        val restoreTag = (rvPlayers.focusedChild?.tag as? String) ?: PlayerAdapter.TAG_STARTER_TAB
+        pendingSettingsFocusRowTag = restoreTag
         val sheet = StarterTabPickerDialog(
             context = this,
             currentTab = settingsManager.getStarterTab(),
@@ -4441,11 +4513,12 @@ class MainActivity : FragmentActivity() {
                 activeSettingsDialog = null
                 settingsManager.setStarterTab(chosen)
                 playerAdapter.updateStarterTab(chosen)
-                rvPlayers.requestFocus()
+                lastRenderedSettingsKey = buildCurrentSettingsKey()
+                restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_STARTER_TAB)
             },
             onCancelled = {
                 activeSettingsDialog = null
-                rvPlayers.requestFocus()
+                restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_STARTER_TAB)
             }
         )
         activeSettingsDialog = sheet.getDialogForTest()

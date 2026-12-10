@@ -25,7 +25,8 @@ data class SportMatch(
     val watchUrl: String,
     val stopEpochMs: Long = 0L,
     val beinChannelNumber: Int = 0,
-    val channelLabel: String = ""
+    val channelLabel: String = "",
+    val leagueName: String = ""
 ) {
     fun hasScore(): Boolean = !homeScore.isNullOrBlank() && !awayScore.isNullOrBlank()
 

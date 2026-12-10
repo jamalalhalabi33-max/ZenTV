@@ -6203,32 +6203,45 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `beIN Matches mode streams live schedule before uncached web logos finish and replaces JPGs with transparent PNGs`() {
+    fun `beIN Matches mode streams live schedule before uncached Football-Logos-cc fetch and replaces JPGs with transparent PNGs`() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        com.example.data.matches.FootballTeamLogoResolver.init(context)
-        com.example.data.matches.FootballTeamLogoResolver.clearCachesForTest()
+        com.example.data.matches.FootballLogosCcResolver.init(context)
+        com.example.data.matches.FootballLogosCcResolver.clearCachesForTest()
         com.example.data.matches.BeinArabicEpgRepository.init(context)
         com.example.data.matches.BeinArabicEpgRepository.clearCachesForTest()
 
-        fun makeRgbaPngHeader(): ByteArray {
-            val bytes = ByteArray(41)
-            bytes[0] = 0x89.toByte(); bytes[1] = 0x50; bytes[2] = 0x4E; bytes[3] = 0x47
-            bytes[4] = 0x0D; bytes[5] = 0x0A; bytes[6] = 0x1A; bytes[7] = 0x0A
-            bytes[11] = 13
-            bytes[12] = 'I'.code.toByte(); bytes[13] = 'H'.code.toByte()
-            bytes[14] = 'D'.code.toByte(); bytes[15] = 'R'.code.toByte()
-            bytes[18] = 1; bytes[19] = 0 // 256
-            bytes[22] = 1; bytes[23] = 0 // 256
-            bytes[24] = 8
-            bytes[25] = 6 // RGBA transparent
-            return bytes
-        }
-        val rgbaPng = makeRgbaPngHeader()
-        val origBing = com.example.data.matches.FootballTeamLogoResolver.bingImageSearchBaseUrl
+        val origSitemap = com.example.data.matches.FootballLogosCcResolver.sitemapUrlOverride
+        val origCatalog = com.example.data.matches.FootballLogosCcResolver.catalogBaseUrlOverride
         val origYallakora = com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride
         val server = java.net.ServerSocket(0)
         val port = server.localPort
         val base = "http://127.0.0.1:$port"
+
+        val sitemapXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+                    xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+              <url>
+                <loc>https://football-logos.cc/spain/fc-barcelona/</loc>
+                <image:image>
+                  <image:loc>https://assets.football-logos.cc/logos/spain/512x512/fc-barcelona.abc123.png</image:loc>
+                  <image:title>FC Barcelona</image:title>
+                </image:image>
+              </url>
+              <url>
+                <loc>https://football-logos.cc/england/manchester-city/</loc>
+                <image:image>
+                  <image:loc>https://assets.football-logos.cc/logos/england/512x512/manchester-city.def456.png</image:loc>
+                  <image:title>Manchester City</image:title>
+                </image:image>
+              </url>
+            </urlset>
+        """.trimIndent()
+        val gzippedSitemap = java.io.ByteArrayOutputStream().apply {
+            java.util.zip.GZIPOutputStream(this).use { gz ->
+                gz.write(sitemapXml.toByteArray(Charsets.UTF_8))
+            }
+        }.toByteArray()
 
         val thread = Thread {
             try {
@@ -6246,6 +6259,7 @@ class ExampleRobolectricTest {
                                 reqLine.startsWith("GET /match-center") -> {
                                     // Yallakora HTML intentionally embeds opaque white-box .jpg logos which MUST NOT leak into UI!
                                     val html = """
+                                        <div class="tourName"><h3>دوري أبطال أوروبا</h3></div>
                                         <div class="item now liItem">
                                           <a href="/match/99">
                                             <div class="channel icon-channel">beIN SPORTS 1</div>
@@ -6263,22 +6277,11 @@ class ExampleRobolectricTest {
                                         flush()
                                     }
                                 }
-                                reqLine.startsWith("GET /images/async") -> {
+                                reqLine.startsWith("GET /image-sitemap.xml.gz") -> {
                                     Thread.sleep(60)
-                                    val dec = java.net.URLDecoder.decode(reqLine, "UTF-8")
-                                    val imgUrl = if (dec.contains("برشلونة")) "$base/png/barcelona.png" else "$base/png/mancity.png"
-                                    val html = """<a class="iusc" m="{&quot;murl&quot;:&quot;$imgUrl&quot;,&quot;t&quot;:&quot;Club logo&quot;,&quot;w&quot;:512,&quot;h&quot;:512,&quot;imgformat&quot;:&quot;png&quot;}"></a>"""
-                                    val b = html.toByteArray(Charsets.UTF_8)
                                     s.getOutputStream().apply {
-                                        write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
-                                        write(b)
-                                        flush()
-                                    }
-                                }
-                                reqLine.startsWith("GET /png/") -> {
-                                    s.getOutputStream().apply {
-                                        write(("HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: ${rgbaPng.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
-                                        write(rgbaPng)
+                                        write(("HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: ${gzippedSitemap.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
+                                        write(gzippedSitemap)
                                         flush()
                                     }
                                 }
@@ -6293,7 +6296,8 @@ class ExampleRobolectricTest {
         thread.start()
 
         try {
-            com.example.data.matches.FootballTeamLogoResolver.bingImageSearchBaseUrl = base
+            com.example.data.matches.FootballLogosCcResolver.sitemapUrlOverride = "$base/image-sitemap.xml.gz"
+            com.example.data.matches.FootballLogosCcResolver.catalogBaseUrlOverride = "$base/catalog/v1"
             com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = "$base/match-center"
             val emissions = java.util.Collections.synchronizedList(ArrayList<List<com.example.data.matches.SportMatch>>())
 
@@ -6305,20 +6309,28 @@ class ExampleRobolectricTest {
             assertTrue(result.isSuccess)
             val finalMatches = result.getOrThrow()
             assertEquals(1, finalMatches.size)
-            assertEquals("$base/png/barcelona.png", finalMatches[0].homeLogo)
-            assertEquals("$base/png/mancity.png", finalMatches[0].awayLogo)
+            assertEquals(
+                "https://assets.football-logos.cc/logos/spain/512x512/fc-barcelona.abc123.png",
+                finalMatches[0].homeLogo
+            )
+            assertEquals(
+                "https://assets.football-logos.cc/logos/england/512x512/manchester-city.def456.png",
+                finalMatches[0].awayLogo
+            )
             // Progressive Stage 1 emission arrived immediately WITHOUT opaque Yallakora JPGs!
             assertTrue("Should emit progressive stages starting with instant schedule", emissions.size >= 2)
             assertEquals("", emissions.first()[0].homeLogo)
             assertEquals("", emissions.first()[0].awayLogo)
         } finally {
-            com.example.data.matches.FootballTeamLogoResolver.bingImageSearchBaseUrl = origBing
+            com.example.data.matches.FootballLogosCcResolver.sitemapUrlOverride = origSitemap
+            com.example.data.matches.FootballLogosCcResolver.catalogBaseUrlOverride = origCatalog
             com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = origYallakora
             com.example.data.matches.BeinArabicEpgRepository.clearCachesForTest()
-            com.example.data.matches.FootballTeamLogoResolver.clearCachesForTest()
+            com.example.data.matches.FootballLogosCcResolver.clearCachesForTest()
             server.close()
         }
     }
+
 
     @Test
     fun `Settings use renamed sections, spring switches, dim footnotes, grouped dividers, and sheet slide pickers`() {
@@ -6565,5 +6577,264 @@ class ExampleRobolectricTest {
 
         fixingEngine.stop()
     }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun `Fast recovery mode tunes rebuffer resume to 0ms vs 350ms, and Video section groups 3 toggles cleanly`() {
+        val fastOn = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(
+            constrainedHeap = false,
+            fastRecoveryMode = true
+        )
+        val fastOff = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(
+            constrainedHeap = false,
+            fastRecoveryMode = false
+        )
+        assertEquals(0, fastOn.bufferForPlaybackAfterRebufferMs)
+        assertEquals(350, fastOff.bufferForPlaybackAfterRebufferMs)
+
+        val context = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext(),
+            R.style.Theme_ZenTV
+        )
+        val settings = com.example.data.settings.SettingsManager(context)
+        settings.getInstalledVideoPlayers()
+        // Defaults: Fast recovery mode = true, Auto stream fixer = false
+        assertTrue(settings.isFastRecoveryModeEnabled())
+        assertFalse(settings.isAutoStreamFixerEnabled())
+
+        var toggledFast: Boolean? = null
+        var toggledAuto: Boolean? = null
+        val adapter = com.example.ui.adapter.PlayerAdapter(
+            onPlayerSelected = {},
+            onFastRecoveryToggled = { toggledFast = it },
+            onAutoStreamFixerToggled = { toggledAuto = it }
+        )
+        assertTrue(adapter.hasStableIds())
+        adapter.submitData(
+            newList = settings.getInstalledVideoPlayers(),
+            currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
+            liveM3u8Enabled = false,
+            fastRecoveryEnabled = settings.isFastRecoveryModeEnabled(),
+            autoStreamFixerEnabled = settings.isAutoStreamFixerEnabled(),
+            starterTab = com.example.data.settings.StarterTab.FAVORITES,
+            matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT
+        )
+
+        val m3u8Pos = adapter.findPositionByRowTag(com.example.ui.adapter.PlayerAdapter.TAG_LIVE_M3U8)
+        val fastPos = adapter.findPositionByRowTag(com.example.ui.adapter.PlayerAdapter.TAG_FAST_RECOVERY)
+        val autoPos = adapter.findPositionByRowTag(com.example.ui.adapter.PlayerAdapter.TAG_AUTO_STREAM_FIXER)
+        assertTrue(m3u8Pos >= 0 && fastPos == m3u8Pos + 1 && autoPos == fastPos + 1)
+
+        val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
+            itemAnimator = null
+            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
+            this.adapter = adapter
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(2400, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 800, 2400)
+        }
+
+        val fastView = rv.findViewHolderForAdapterPosition(fastPos)!!.itemView
+        val autoView = rv.findViewHolderForAdapterPosition(autoPos)!!.itemView
+        val fastSwitch = fastView.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
+        val autoSwitch = autoView.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
+        assertTrue(fastSwitch.isChecked)
+        assertFalse(autoSwitch.isChecked)
+
+        fastView.performClick()
+        assertEquals(false, toggledFast)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS)
+        autoView.performClick()
+        assertEquals(true, toggledAuto)
+
+        // Bottom row of Video group hides bottom divider while TOP & MIDDLE show it
+        val m3u8View = rv.findViewHolderForAdapterPosition(m3u8Pos)!!.itemView
+        assertEquals(android.view.View.VISIBLE, m3u8View.findViewById<android.view.View>(R.id.v_settings_divider).visibility)
+        assertEquals(android.view.View.VISIBLE, fastView.findViewById<android.view.View>(R.id.v_settings_divider).visibility)
+        assertEquals(android.view.View.GONE, autoView.findViewById<android.view.View>(R.id.v_settings_divider).visibility)
+    }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun `FastStreamFixingEngine catches frozen video frames within 450ms, never seeks backwards, and runs 30s auto fixer`() {
+        var mockCurrentPosition = 10_000L
+        var mockBufferedPosition = 11_000L
+        var mockDefaultPositionMs = 9_500L // behind currentPosition -> must NOT trigger backward seekToDefaultPosition
+        val seekToCalls = mutableListOf<Long>()
+        var seekToDefaultCalls = 0
+        var refreshCalls = 0
+
+        val windowTimeline = object : androidx.media3.common.Timeline() {
+            override fun getWindowCount(): Int = 1
+            override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window {
+                window.set(
+                    Window.SINGLE_WINDOW_UID,
+                    androidx.media3.common.MediaItem.EMPTY,
+                    null,
+                    0L,
+                    0L,
+                    0L,
+                    true,
+                    true,
+                    null,
+                    mockDefaultPositionMs * 1000L,
+                    60_000_000L,
+                    0,
+                    0,
+                    0L
+                )
+                return window
+            }
+            override fun getPeriodCount(): Int = 1
+            override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period = period
+            override fun getIndexOfPeriod(uid: Any): Int = 0
+            override fun getUidOfPeriod(periodIndex: Int): Any = 0
+        }
+
+        val fakePlayer = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getPlayWhenReady" -> true
+                "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
+                "getCurrentPosition" -> mockCurrentPosition
+                "getBufferedPosition" -> mockBufferedPosition
+                "getCurrentTimeline" -> windowTimeline
+                "getCurrentMediaItemIndex" -> 0
+                "seekTo" -> {
+                    if (args != null && args.size == 1 && args[0] is Long) {
+                        seekToCalls.add(args[0] as Long)
+                    }
+                    null
+                }
+                "seekToDefaultPosition" -> {
+                    seekToDefaultCalls++
+                    null
+                }
+                "play" -> null
+                else -> null
+            }
+        } as androidx.media3.common.Player
+
+        val fixingEngine = com.example.player.FastStreamFixingEngine(
+            player = fakePlayer,
+            handler = android.os.Handler(android.os.Looper.getMainLooper()),
+            isLiveStream = { true },
+            onSeamlessRefreshNeeded = { refreshCalls++ },
+            autoStreamFixerEnabled = true
+        )
+        fixingEngine.start(1_000L)
+        fixingEngine.onVideoFrameRendered(1_000L)
+
+        // Video frame stops arriving even though audio clock keeps moving -> catches freeze at 500ms (>= 450ms)
+        mockCurrentPosition = 10_400L
+        assertTrue(fixingEngine.evaluate(1_500L))
+        assertEquals(1, seekToCalls.size)
+
+        // Live-edge freeze with defaultPosition behind currentPosition -> must NOT jump backwards via seekToDefaultPosition
+        mockBufferedPosition = 10_420L // < 80ms ahead
+        mockDefaultPositionMs = 9_500L
+        fixingEngine.onVideoFrameRendered(2_200L)
+        assertTrue(fixingEngine.evaluate(2_700L))
+        assertEquals("Must not seek backwards via seekToDefaultPosition when already ahead of default edge", 0, seekToDefaultCalls)
+        assertEquals(1, refreshCalls)
+
+        // Auto stream fixer runs cleanly 30s after previous refresh, not before
+        fixingEngine.onVideoFrameRendered(31_800L)
+        assertFalse(fixingEngine.evaluate(32_000L)) // 29.3s since last recovery at 2_700ms
+        fixingEngine.onVideoFrameRendered(32_600L)
+        assertTrue(fixingEngine.evaluate(32_750L)) // 30.05s -> triggers 30s scheduled refresh
+        assertEquals(2, refreshCalls)
+
+        fixingEngine.stop()
+    }
+
+    @Test
+    fun `FootballLogosCcResolver resolves Arabic team names and disambiguates homonymous clubs by league and opponent`() {
+        val entries = com.example.data.matches.FootballLogosCcResolver.parseSitemapXmlText(
+            """
+            <urlset>
+              <url>
+                <loc>https://football-logos.cc/egypt/al-ahly-cairo/</loc>
+                <image:loc>https://assets.football-logos.cc/logos/egypt/512x512/al-ahly-cairo.111.png</image:loc>
+                <image:title>Al Ahly SC</image:title>
+              </url>
+              <url>
+                <loc>https://football-logos.cc/saudi-arabia/al-ahli-saudi/</loc>
+                <image:loc>https://assets.football-logos.cc/logos/saudi-arabia/512x512/al-ahli-saudi.222.png</image:loc>
+                <image:title>Al-Ahli SFC</image:title>
+              </url>
+              <url>
+                <loc>https://football-logos.cc/england/liverpool/</loc>
+                <image:loc>https://assets.football-logos.cc/logos/england/512x512/liverpool.333.png</image:loc>
+                <image:title>Liverpool FC</image:title>
+              </url>
+              <url>
+                <loc>https://football-logos.cc/uruguay/liverpool-fc/</loc>
+                <image:loc>https://assets.football-logos.cc/logos/uruguay/512x512/liverpool-fc.444.png</image:loc>
+                <image:title>Liverpool Montevideo</image:title>
+              </url>
+              <url>
+                <loc>https://football-logos.cc/england/arsenal/</loc>
+                <image:loc>https://assets.football-logos.cc/logos/england/512x512/arsenal.555.png</image:loc>
+                <image:title>Arsenal FC</image:title>
+              </url>
+              <url>
+                <loc>https://football-logos.cc/argentina/arsenal-fc/</loc>
+                <image:loc>https://assets.football-logos.cc/logos/argentina/512x512/arsenal-fc.666.png</image:loc>
+                <image:title>Arsenal Sarandi</image:title>
+              </url>
+            </urlset>
+            """.trimIndent()
+        )
+
+        val egyptianAhly = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
+            teamRaw = "الأهلي",
+            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
+                teamRaw = "الأهلي",
+                opponentRaw = "الزمالك",
+                leagueRaw = "الدوري المصري"
+            ),
+            entries = entries
+        )
+        assertEquals("egypt", egyptianAhly?.country)
+
+        val saudiAhli = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
+            teamRaw = "الأهلي",
+            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
+                teamRaw = "الأهلي",
+                opponentRaw = "النصر",
+                leagueRaw = "دوري روشن السعودي"
+            ),
+            entries = entries
+        )
+        assertEquals("saudi-arabia", saudiAhli?.country)
+
+        val engLiverpool = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
+            teamRaw = "ليفربول",
+            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
+                teamRaw = "ليفربول",
+                opponentRaw = "أرسنال",
+                leagueRaw = "الدوري الإنجليزي"
+            ),
+            entries = entries
+        )
+        assertEquals("england", engLiverpool?.country)
+
+        val engArsenal = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
+            teamRaw = "أرسنال",
+            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
+                teamRaw = "أرسنال",
+                opponentRaw = "ليفربول",
+                leagueRaw = ""
+            ),
+            entries = entries
+        )
+        assertEquals("england", engArsenal?.country)
+    }
 }
+
 
