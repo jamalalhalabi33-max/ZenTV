@@ -6471,7 +6471,8 @@ class ExampleRobolectricTest {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun `FastStreamFixingEngine with ultra fast fixer enabled detects frame duration anomaly and fixes instantly`() {
         val seekCalls = mutableListOf<Long>()
-        var refreshCalled = false
+        var seekToDefaultCalls = 0
+        var refreshCalls = 0
         var mockState = androidx.media3.common.Player.STATE_BUFFERING
         var frameCallbackThreadActive = false
         var offThreadPlayerAccessCount = 0
@@ -6494,6 +6495,10 @@ class ExampleRobolectricTest {
                     }
                     null
                 }
+                "seekToDefaultPosition" -> {
+                    seekToDefaultCalls++
+                    null
+                }
                 "play" -> null
                 else -> null
             }
@@ -6504,7 +6509,7 @@ class ExampleRobolectricTest {
             player = player,
             handler = handler,
             isLiveStream = { true },
-            onSeamlessRefreshNeeded = { refreshCalled = true },
+            onSeamlessRefreshNeeded = { refreshCalls++ },
             isUltraFastFixerEnabled = { true }
         )
         engine.start(1_000L)
@@ -6514,32 +6519,48 @@ class ExampleRobolectricTest {
         mockState = androidx.media3.common.Player.STATE_READY
         engine.onPlaybackReady(1_400L)
 
-        // Simulate 2+ seconds of healthy 50fps frames (20ms cadence) -> onVideoFrameRendered must NEVER touch player
+        // Simulate 2+ seconds of 50fps frames with realistic 60Hz VSync pulldown (20ms + 33ms max gap)
         var t = 1_400L
         frameCallbackThreadActive = true
-        for (i in 0..100) {
-            t += 20L
+        for (i in 0..105) {
+            t += if (i % 5 == 4) 33L else 20L
             engine.onVideoFrameRendered(t)
         }
         frameCallbackThreadActive = false
         assertEquals("Video frame callback must never invoke ExoPlayer off main thread", 0, offThreadPlayerAccessCount)
         assertTrue(engine.fpsCalculated)
-        assertEquals(2.0, engine.calculatedFrameMs, 0.05) // 100ms / 50fps = 2.0ms
-        assertEquals(95L, engine.ultraFastStuckThresholdMs)
-        assertFalse("Healthy 50fps playback must produce zero interventions", engine.evaluate(t + 10L))
-
-        // Normal 60Hz VSync pulldown jitter (33ms / 50ms / 67ms) must cause zero false-positive glitches
-        t += 67L
-        engine.onVideoFrameRendered(t)
-        assertFalse("60Hz VSync jitter must not cause false-positive seeks", engine.evaluate(t + 10L))
-        assertTrue(seekCalls.isEmpty() && !refreshCalled)
-
-        // Genuine frame stall (120ms without rendered frame, far below 450ms default) triggers instant fix
+        assertTrue("Calculated 100/fps must be near ~2.2ms", engine.calculatedFrameMs in 1.9..2.5)
         assertTrue(
-            "Ultra fast fixer must recover frozen frame immediately (~95ms threshold)",
-            engine.evaluate(t + 120L)
+            "Ultra-fast threshold must push to ~50ms (${engine.ultraFastStuckThresholdMs}ms)",
+            engine.ultraFastStuckThresholdMs in 48L..60L
         )
+        assertFalse("Healthy playback + 33ms 60Hz pulldown must trigger zero fixes", engine.evaluate(t + 10L))
+        assertTrue(seekCalls.isEmpty() && seekToDefaultCalls == 0 && refreshCalls == 0)
+
+        // 1) Genuine 55ms frame stall -> triggers instant micro-nudge #1
+        t += 55L
+        assertTrue("55ms freeze must trigger Fix #1 immediately", engine.evaluate(t))
         assertEquals(1, seekCalls.size)
+
+        // 2) Suppose 1 stray frame renders after Fix #1, then freezes again 200ms later:
+        //    must NOT reset consecutiveFixCount back to 0 or repeat futile micro-nudge; escalates to live edge snap
+        engine.onVideoFrameRendered(t + 30L)
+        assertFalse(engine.evaluate(t + 40L))
+        assertTrue("Repeat stall within 3s must escalate instead of looping micro-nudge", engine.evaluate(t + 220L))
+        assertEquals(1, seekCalls.size)
+        assertEquals(1, seekToDefaultCalls)
+
+        // 3) Suppose Fix #2 gets hard stuck (zero frames rendered after 220ms) -> escalates straight to seamless refresh
+        assertTrue("Hard stuck after failed fix must escalate at 220ms without long wait", engine.evaluate(t + 440L))
+        assertEquals(1, refreshCalls)
+
+        // 4) After seamless refresh completes, ultra-fast threshold remains armed immediately (not reset to 450ms)
+        engine.onRefreshCompleted(t + 450L)
+        engine.onPlaybackReady(t + 460L)
+        engine.onVideoFrameRendered(t + 630L)
+        assertFalse(engine.fpsCalculated)
+        assertTrue("Post-refresh stalls must still recover at ultra-fast speed", engine.evaluate(t + 690L))
+        assertEquals(2, seekCalls.size)
         engine.stop()
     }
 

@@ -162,6 +162,8 @@ class ZeroStreamEngine(
     private var isWatchdogActive = false
 
     private var lastRefreshElapsedMs = 0L
+    private var lastFastRefreshElapsedMs = 0L
+    private var consecutiveFastRefreshCount = 0
     private var consecutiveErrorCount = 0
     private var lastErrorTimestamp = 0L
     private var lastBehindLiveWindowTimestamp = 0L
@@ -520,7 +522,17 @@ class ZeroStreamEngine(
                 handler = handler,
                 isLiveStream = { !isVodContent && !isStaticLongVod(exo) },
                 onSeamlessRefreshNeeded = {
-                    triggerZeroMsRefresh(forceImmediate = true, resolveFreshUrl = false)
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastFastRefreshElapsedMs <= 15_000L) {
+                        consecutiveFastRefreshCount++
+                    } else {
+                        consecutiveFastRefreshCount = 0
+                    }
+                    lastFastRefreshElapsedMs = now
+                    triggerZeroMsRefresh(
+                        forceImmediate = true,
+                        resolveFreshUrl = consecutiveFastRefreshCount >= 1
+                    )
                 },
                 onRecoveryActionTaken = { actionElapsedMs ->
                     lastPlaybackAdvanceElapsedMs = actionElapsedMs
@@ -1137,6 +1149,8 @@ class ZeroStreamEngine(
     fun playStream(mediaItem: MediaItem, startPositionMs: Long = 0L) {
         currentMediaItem = mediaItem
         lastStaticResumePosMs = startPositionMs.coerceAtLeast(0L)
+        consecutiveFastRefreshCount = 0
+        lastFastRefreshElapsedMs = 0L
         consecutiveErrorCount = 0
         recoveryTriggered = false
         val now = SystemClock.elapsedRealtime()
