@@ -660,7 +660,7 @@ class MainActivity : FragmentActivity() {
             }
             llNavTopRow.setPadding(0, dpToPx(2f), 0, dpToPx(2f))
 
-            // Keep ZenTV logo completely steady & non-jumping while search expands beside it
+            // Keep ZenTV logo completely steady, unclipped, & non-jumping across all tabs
             llNavHeader.layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -671,10 +671,13 @@ class MainActivity : FragmentActivity() {
                 tvBrandTitle,
                 TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE
             )
+            tvBrandTitle.includeFontPadding = true
             tvBrandTitle.layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
+            tvBrandTitle.minHeight = dpToPx(42f)
+            tvBrandTitle.setPadding(dpToPx(2f), dpToPx(2f), dpToPx(10f), dpToPx(4f))
             tvBrandTitle.gravity = Gravity.START or Gravity.CENTER_VERTICAL
             tvBrandTitle.textSize = if (screenWidthDp < 320) 24f else 28f
 
@@ -766,7 +769,7 @@ class MainActivity : FragmentActivity() {
                 0,
                 1f
             )
-            mainContentContainer.setPadding(dpToPx(12f), dpToPx(6f), dpToPx(12f), dpToPx(4f))
+            updateContentViewportInsets()
 
             val compactTopBar = screenWidthDp < 480
             (btnPlaylistBack.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
@@ -788,7 +791,7 @@ class MainActivity : FragmentActivity() {
             // Left: navRail | Right: mainContentContainer
             positionNavRailInRoot(atBottom = false)
 
-            val railWidthPx = dpToPx(if (isShortLandscape) 182f else 216f)
+            val railWidthPx = dpToPx(if (isShortLandscape) 186f else 216f)
             navRail.setBackgroundResource(R.drawable.bg_nav_rail)
             navRail.layoutParams = LinearLayout.LayoutParams(
                 railWidthPx,
@@ -812,15 +815,18 @@ class MainActivity : FragmentActivity() {
             llNavHeader.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             llNavHeader.gravity = Gravity.CENTER
             llNavHeader.setPadding(0, 0, 0, 0)
+            tvBrandTitle.includeFontPadding = true
+            tvBrandTitle.minHeight = 0
+            tvBrandTitle.setPadding(dpToPx(8f), dpToPx(2f), dpToPx(12f), dpToPx(4f))
             tvBrandTitle.layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dpToPx(if (isShortLandscape) 40f else 52f)
+                dpToPx(if (isShortLandscape) 48f else 58f)
             )
             tvBrandTitle.gravity = Gravity.CENTER
             TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
                 tvBrandTitle,
-                20,
-                if (isShortLandscape) 34 else 42,
+                18,
+                if (isShortLandscape) 32 else 40,
                 1,
                 TypedValue.COMPLEX_UNIT_SP
             )
@@ -910,12 +916,7 @@ class MainActivity : FragmentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 1f
             )
-            mainContentContainer.setPadding(
-                dpToPx(14f),
-                dpToPx(if (isShortLandscape) 10f else 14f),
-                dpToPx(14f),
-                dpToPx(if (isShortLandscape) 8f else 12f)
-            )
+            updateContentViewportInsets()
 
             (btnPlaylistBack.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
                 lp.height = dpToPx(38f)
@@ -963,7 +964,8 @@ class MainActivity : FragmentActivity() {
                 mobileSearchAnimator?.cancel()
                 mobileSearchAnimator = null
                 mobileSearchUiShowingExpanded = false
-                flMobileSearchSlot.visibility = View.GONE
+                // Keep INVISIBLE (not GONE) so the top bar keeps exact 46dp height & ZenTV stays left-anchored
+                flMobileSearchSlot.visibility = View.INVISIBLE
                 llRailSearch.visibility = View.GONE
                 btnMobileSearchToggle.visibility = View.GONE
                 btnClearSearch.visibility = View.GONE
@@ -1230,10 +1232,12 @@ class MainActivity : FragmentActivity() {
         vNavSpacer = findViewById(R.id.v_nav_spacer)
         applyZenTvBrandLogo(tvBrandTitle)
         if (MobileScreenHelper.isTelevisionDevice(this)) {
+            tvBrandTitle.includeFontPadding = true
+            tvBrandTitle.setPadding(dpToPx(8f), dpToPx(2f), dpToPx(12f), dpToPx(4f))
             TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
                 tvBrandTitle,
-                24,
-                44,
+                22,
+                42,
                 1,
                 TypedValue.COMPLEX_UNIT_SP
             )
@@ -2931,6 +2935,63 @@ class MainActivity : FragmentActivity() {
                 if (btnPlaylistBack.visibility != View.GONE) btnPlaylistBack.visibility = View.GONE
                 if (tvBreadcrumbBadge.visibility != View.GONE) tvBreadcrumbBadge.visibility = View.GONE
             }
+        }
+        updateContentViewportInsets()
+    }
+
+    private fun updateContentViewportInsets() {
+        if (!::mainContentContainer.isInitialized || !::contentFlipper.isInitialized) return
+        val isTv = MobileScreenHelper.isTelevisionDevice(this)
+        val cfg = latestConfig ?: resources.configuration
+        val isPortrait = !isTv && MobileScreenHelper.isPortrait(this, cfg)
+        val isShortLandscape = !isTv && MobileScreenHelper.isShortLandscape(this, cfg)
+
+        val topBarVisible = contentTopBar.visibility == View.VISIBLE
+        val sidePad = dpToPx(
+            when {
+                isTv -> 18f
+                isPortrait -> 12f
+                else -> 14f
+            }
+        )
+        val topContainerPad = if (topBarVisible) {
+            dpToPx(
+                when {
+                    isTv -> 14f
+                    isPortrait -> 8f
+                    isShortLandscape -> 10f
+                    else -> 12f
+                }
+            )
+        } else {
+            0
+        }
+        setPaddingIfChanged(mainContentContainer, sidePad, topContainerPad, sidePad, 0)
+
+        val targetFlipperMarginTop = if (topBarVisible) dpToPx(4f) else 0
+        (contentFlipper.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            if (lp.topMargin != targetFlipperMarginTop) {
+                lp.topMargin = targetFlipperMarginTop
+                contentFlipper.layoutParams = lp
+            }
+        }
+
+        val edgeScrollTopPad = dpToPx(
+            when {
+                isTv -> 14f
+                isPortrait || isShortLandscape -> 10f
+                else -> 12f
+            }
+        )
+        val bottomScrollPad = dpToPx(if (isPortrait) 14f else 16f)
+        if (::rvFavorites.isInitialized) {
+            setPaddingIfChanged(rvFavorites, 0, edgeScrollTopPad, 0, bottomScrollPad)
+        }
+        if (::rvMatches.isInitialized) {
+            setPaddingIfChanged(rvMatches, 0, edgeScrollTopPad, 0, bottomScrollPad)
+        }
+        if (::rvPlayers.isInitialized) {
+            setPaddingIfChanged(rvPlayers, 0, edgeScrollTopPad, 0, bottomScrollPad)
         }
     }
 

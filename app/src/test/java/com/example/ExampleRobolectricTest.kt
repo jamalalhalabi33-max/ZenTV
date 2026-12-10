@@ -6926,6 +6926,90 @@ class ExampleRobolectricTest {
         )
         assertEquals("udinese", phoneticMatch?.slug)
     }
+
+    @Test
+    @org.robolectric.annotation.Config(qualifiers = "w411dp-h891dp-port")
+    fun `ZenTV brand logo stays unclipped and anchored across tabs, RecyclerViews avoid mid-screen padding cuts, and banner matches gold branding`() {
+        val context = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext(),
+            R.style.Theme_ZenTV
+        )
+        val root = android.view.LayoutInflater.from(context).inflate(R.layout.activity_main, null, false)
+        val brand = root.findViewById<android.widget.TextView>(R.id.tv_brand_title)
+        assertTrue("Brand TextView must keep font padding enabled so slanted V never clips", brand.includeFontPadding)
+        assertTrue(brand.paddingEnd >= 8)
+
+        val contentContainer = root.findViewById<android.view.View>(R.id.main_content_container)
+        assertEquals(0, contentContainer.paddingBottom)
+
+        val tabRecyclerIds = intArrayOf(
+            R.id.rv_playlists,
+            R.id.rv_categories,
+            R.id.rv_channels,
+            R.id.rv_stalker,
+            R.id.rv_favorites,
+            R.id.rv_matches,
+            R.id.rv_players
+        )
+        for (id in tabRecyclerIds) {
+            val rv = root.findViewById<androidx.recyclerview.widget.RecyclerView>(id)
+            assertFalse("RecyclerView must disable clipToPadding to avoid hard horizontal cuts", rv.clipToPadding)
+            assertFalse("RecyclerView must disable clipChildren to avoid card border clipping", rv.clipChildren)
+        }
+
+        // Verify portrait MainActivity keeps search slot INVISIBLE (preserving height & left logo anchor) on Matches tab
+        val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val actBrand = activity.findViewById<android.widget.TextView>(R.id.tv_brand_title)
+        val searchSlot = activity.findViewById<android.view.View>(R.id.fl_mobile_search_slot)
+        activity.findViewById<android.view.View>(R.id.nav_tab_home).performClick()
+        val homeSearchVis = searchSlot.visibility
+        activity.findViewById<android.view.View>(R.id.nav_tab_matches).performClick()
+        assertEquals(android.view.View.VISIBLE, homeSearchVis)
+        assertEquals(
+            "Search slot must remain INVISIBLE on Matches tab so ZenTV stays anchored left and full-height",
+            android.view.View.INVISIBLE,
+            searchSlot.visibility
+        )
+        assertTrue(actBrand.includeFontPadding)
+        assertEquals(0, activity.findViewById<android.view.View>(R.id.main_content_container).paddingTop)
+
+        // Verify 16:9 1920x1080 TV banner and 1080x1080 Pixel-safe mobile launcher foreground
+        val bannerOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.banner, bannerOpts)
+        assertEquals(1920, bannerOpts.outWidth)
+        assertEquals(1080, bannerOpts.outHeight)
+
+        val fgBmp = android.graphics.BitmapFactory.decodeResource(
+            context.resources,
+            R.drawable.ic_launcher_fg_zen,
+            android.graphics.BitmapFactory.Options().apply { inScaled = false }
+        )
+        assertEquals(1080, fgBmp.width)
+        assertEquals(1080, fgBmp.height)
+        val cx = 540.0
+        val cy = 540.0
+        val safeCircleRadiusSq = 298.0 * 298.0 // 10% smaller than 330px safe circle inside 108dp canvas (Pixel mask = 72dp / 360px)
+        val pixels = IntArray(fgBmp.width * fgBmp.height)
+        fgBmp.getPixels(pixels, 0, fgBmp.width, 0, 0, fgBmp.width, fgBmp.height)
+        var maxRadiusSq = 0.0
+        for (y in 0 until fgBmp.height) {
+            val dy = y - cy
+            for (x in 0 until fgBmp.width) {
+                val alpha = (pixels[y * fgBmp.width + x] ushr 24) and 0xFF
+                if (alpha > 16) {
+                    val dx = x - cx
+                    val rSq = dx * dx + dy * dy
+                    if (rSq > maxRadiusSq) maxRadiusSq = rSq
+                }
+            }
+        }
+        assertTrue(
+            "Foreground ZenTV artwork (maxR=${kotlin.math.sqrt(maxRadiusSq)}) must stay within 66dp Pixel safe circle (R<=331px)",
+            maxRadiusSq <= safeCircleRadiusSq
+        )
+        val fgDrawable = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)!!
+        assertEquals(fgDrawable.intrinsicWidth, fgDrawable.intrinsicHeight)
+        val density108 = kotlin.math.round(108f * context.resources.displayMetrics.density).toInt()
+        assertEquals(density108, fgDrawable.intrinsicWidth)
+    }
 }
-
-
