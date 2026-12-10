@@ -4135,22 +4135,9 @@ class MainActivity : FragmentActivity() {
                 val mode = settingsManager.getMatchSourceMode()
                 if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
                     com.example.player.FastDns.prewarm("www.yallakora.com")
-                    com.example.player.FastDns.prewarm("www.bing.com")
                 }
-                val result = when (mode) {
-                    MatchSourceMode.BEIN_SPORTS_AR -> BeinArabicEpgRepository.fetchTodayBeinMatches { progressiveList ->
-                        withContext(Dispatchers.Main) {
-                            if (currentTab != TAB_MATCHES || isFinishing || isDestroyed) return@withContext
-                            val wasEmpty = matchesAdapter.itemCount == 0
-                            unfilteredMatches = progressiveList
-                            applyMatchesFilter(
-                                focusGrid = focusGrid && wasEmpty,
-                                restorePosition = if (wasEmpty) restorePosition else RecyclerView.NO_POSITION
-                            )
-                        }
-                    }
-                    MatchSourceMode.DEFAULT -> MatchRepository.fetchTodayMatches()
-                }
+                // Frontend matches and logos ALWAYS come from default source
+                val result = MatchRepository.fetchTodayMatches()
                 if (currentTab != TAB_MATCHES || isFinishing || isDestroyed) return@launch
 
                 result.onSuccess { list ->
@@ -4167,6 +4154,13 @@ class MainActivity : FragmentActivity() {
                         layoutMatchesEmpty.visibility = View.VISIBLE
                         rvMatches.visibility = View.GONE
                         updateContentTopBar()
+                    }
+                }
+
+                // If beIN mode is active, prewarm backend schedule in background
+                if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
+                    launch(Dispatchers.IO) {
+                        BeinArabicEpgRepository.ensureSchedule()
                     }
                 }
             } catch (ce: CancellationException) {
@@ -4193,12 +4187,9 @@ class MainActivity : FragmentActivity() {
                 // 1. Re-evaluate live states on exact minute boundary (red indicator, clickable 1.5 min early)
                 applyMatchesFilter(focusGrid = false)
 
-                // 2. Silently refresh match scores and schedule
+                // 2. Silently refresh default matches schedule
                 try {
-                    val result = when (settingsManager.getMatchSourceMode()) {
-                        MatchSourceMode.BEIN_SPORTS_AR -> BeinArabicEpgRepository.fetchTodayBeinMatches()
-                        MatchSourceMode.DEFAULT -> MatchRepository.fetchTodayMatches()
-                    }
+                    val result = MatchRepository.fetchTodayMatches()
                     if (isActive && currentTab == TAB_MATCHES) {
                         result.onSuccess { list ->
                             if (list.isNotEmpty()) {
@@ -4209,6 +4200,11 @@ class MainActivity : FragmentActivity() {
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
+                }
+
+                // 3. beIN EPG backend update: ONLY updates every o'clock (18:00, 19:00, etc.) in user local time
+                if (settingsManager.getMatchSourceMode() == MatchSourceMode.BEIN_SPORTS_AR) {
+                    BeinArabicEpgRepository.checkAndTriggerHourlyUpdate(System.currentTimeMillis())
                 }
             }
         }
@@ -4256,11 +4252,15 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun playMatch(match: SportMatch, position: Int) {
-        if (match.beinChannelNumber in 1..9) {
-            playBeinEpgMatch(match, position)
+        val mode = settingsManager.getMatchSourceMode()
+        if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
+            playBeinModeMatch(match, position)
             return
         }
+        launchDefaultMatch(match, position)
+    }
 
+    private fun launchDefaultMatch(match: SportMatch, position: Int) {
         lastPlayedInMatches = true
         lastPlayedInFavorites = false
         lastPlayedInStalker = false
@@ -4287,39 +4287,47 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun playBeinEpgMatch(match: SportMatch, position: Int) {
+    private fun playBeinModeMatch(match: SportMatch, position: Int) {
         val catId = settingsManager.getBeinFavoriteCategoryId()
         if (catId.isBlank()) {
-            android.widget.Toast.makeText(
-                this,
-                getString(R.string.bein_setup_required_toast),
-                android.widget.Toast.LENGTH_SHORT
-            ).show()
-            showMatchesSourcePickerDialog(focusCategoriesImmediately = true)
+            launchDefaultMatch(match, position)
             return
         }
 
         progressLoading.visibility = View.VISIBLE
         lifecycleScope.launch {
             try {
-                val target = BeinChannelResolver.resolveChannelForMatch(
-                    db = db,
-                    selectedCategoryId = catId,
-                    channelNumber = match.beinChannelNumber
-                )
+                val chNum = withContext(Dispatchers.IO) {
+                    BeinArabicEpgRepository.findBeinChannelForMatch(match)
+                }
+
                 if (isFinishing || isDestroyed) return@launch
 
+                if (chNum == null || chNum !in 1..9) {
+                    progressLoading.visibility = View.GONE
+                    launchDefaultMatch(match, position)
+                    return@launch
+                }
+
+                val target = withContext(Dispatchers.IO) {
+                    BeinChannelResolver.resolveChannelForMatch(
+                        db = db,
+                        selectedCategoryId = catId,
+                        channelNumber = chNum
+                    )
+                }
+
+                if (isFinishing || isDestroyed) return@launch
+
+                if (target == null) {
+                    progressLoading.visibility = View.GONE
+                    launchDefaultMatch(match, position)
+                    return@launch
+                }
+
+                progressLoading.visibility = View.GONE
                 when (target) {
-                    null -> {
-                        progressLoading.visibility = View.GONE
-                        android.widget.Toast.makeText(
-                            this@MainActivity,
-                            getString(R.string.bein_channel_missing_toast, match.beinChannelNumber),
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    }
                     is BeinChannelTarget.M3uChannelTarget -> {
-                        progressLoading.visibility = View.GONE
                         val ch = target.channel
                         val intent = settingsManager.buildStreamIntent(
                             streamUrl = ch.streamUrl,
@@ -4328,14 +4336,17 @@ class MainActivity : FragmentActivity() {
                             streamTitle = ch.name,
                             forceLiveM3u8 = true
                         )
-                        if (intent == null) return@launch
-                        lastPlayedInMatches = true
-                        lastPlayedInFavorites = false
-                        lastPlayedInStalker = false
-                        lastPlayedMatchPos = position
-                        awaitingPlayerReturn = true
-                        persistNavigationState(awaitingPlayer = true)
-                        startActivity(intent)
+                        if (intent != null) {
+                            lastPlayedInMatches = true
+                            lastPlayedInFavorites = false
+                            lastPlayedInStalker = false
+                            lastPlayedMatchPos = position
+                            awaitingPlayerReturn = true
+                            persistNavigationState(awaitingPlayer = true)
+                            startActivity(intent)
+                        } else {
+                            launchDefaultMatch(match, position)
+                        }
                     }
                     is BeinChannelTarget.StalkerChannelTarget -> {
                         val (updatedPortal, streamUrl) = withContext(Dispatchers.IO) {
@@ -4347,13 +4358,8 @@ class MainActivity : FragmentActivity() {
                                 db.updateStalkerPortalSession(target.portal.id, hs.endpointUrl, hs.token, hs.stbModel)
                             }
                         }
-                        progressLoading.visibility = View.GONE
                         if (streamUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(streamUrl)) {
-                            android.widget.Toast.makeText(
-                                this@MainActivity,
-                                getString(R.string.bein_channel_missing_toast, match.beinChannelNumber),
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
+                            launchDefaultMatch(match, position)
                             return@launch
                         }
                         val m3u8Url = settingsManager.applyLiveM3u8Preference(streamUrl, isVod = false, forceM3u8 = true)
@@ -4376,21 +4382,25 @@ class MainActivity : FragmentActivity() {
                             stalkerContextJson = playbackCtx.toJsonString(),
                             forceLiveM3u8 = true
                         )
-                        if (intent == null) return@launch
-                        lastPlayedInMatches = true
-                        lastPlayedInFavorites = false
-                        lastPlayedInStalker = false
-                        lastPlayedMatchPos = position
-                        awaitingPlayerReturn = true
-                        persistNavigationState(awaitingPlayer = true)
-                        startActivity(intent)
+                        if (intent != null) {
+                            lastPlayedInMatches = true
+                            lastPlayedInFavorites = false
+                            lastPlayedInStalker = false
+                            lastPlayedMatchPos = position
+                            awaitingPlayerReturn = true
+                            persistNavigationState(awaitingPlayer = true)
+                            startActivity(intent)
+                        } else {
+                            launchDefaultMatch(match, position)
+                        }
                     }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Throwable) {
                 progressLoading.visibility = View.GONE
-                Log.w("ZenTV", "beIN match launch failed: ${e.message}")
+                Log.w("ZenTV", "beIN match check error, falling back to default source: ${e.message}")
+                launchDefaultMatch(match, position)
             }
         }
     }

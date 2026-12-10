@@ -97,7 +97,7 @@ class SettingsManager(private val context: Context) {
     fun isBuiltInPlayerSelected(): Boolean = getPreferredPlayerPackage() == PACKAGE_BUILT_IN
     fun isLiveM3u8Enabled(): Boolean = prefs.getBoolean(KEY_LIVE_M3U8_ENABLED, true)
 
-    fun isFastRecoveryModeEnabled(): Boolean = prefs.getBoolean(KEY_FAST_RECOVERY_MODE, true)
+    fun isFastRecoveryModeEnabled(): Boolean = prefs.getBoolean(KEY_FAST_RECOVERY_MODE, false)
 
     fun setFastRecoveryModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FAST_RECOVERY_MODE, enabled).apply()

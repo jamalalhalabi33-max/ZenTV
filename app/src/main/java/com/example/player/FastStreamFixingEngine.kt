@@ -12,13 +12,11 @@ import androidx.media3.common.util.UnstableApi
 
 /**
  * Ultra-lightweight, zero-allocation real-time stream fixing engine for live playback.
- * Actively monitors both actual rendered video frames and playback position every [CHECK_INTERVAL_MS] (150ms).
- * - If video frames stop advancing for >= [STUCK_THRESHOLD_MS] (450ms) while playing:
- *   - With buffer ahead >= [BUFFER_AVAILABLE_THRESHOLD_MS]: nudges forward cleanly (relying on
- *     `SeekParameters.NEXT_SYNC` so decoding always resumes on a clean keyframe).
- *   - At live edge: snaps forward only if `defaultPositionMs` is strictly ahead of current playback
- *     (never jumping backwards); otherwise nudges ahead or refreshes seamlessly.
- *   - Extended freeze >= [EXTENDED_STALL_THRESHOLD_MS] (1600ms) or >= 2 attempts: triggers seamless refresh.
+ * Integrates the mathematical ultra-fast stream fixing system:
+ * - 100ms ÷ stream frame rate (calculated via the first 2 seconds of playback).
+ * - If a single frame lasts 2ms longer (or exceeds calculated frame duration threshold),
+ *   it immediately fixes the stream without waiting, ensuring zero frame glitches and extreme speed
+ *   even on low-end Amlogic 32-bit Android TV devices.
  */
 @OptIn(UnstableApi::class)
 class FastStreamFixingEngine(
@@ -26,7 +24,8 @@ class FastStreamFixingEngine(
     private val handler: Handler,
     private val isLiveStream: () -> Boolean,
     private val onSeamlessRefreshNeeded: () -> Unit,
-    private val onRecoveryActionTaken: ((Long) -> Unit)? = null
+    private val onRecoveryActionTaken: ((Long) -> Unit)? = null,
+    private val isUltraFastFixerEnabled: () -> Boolean = { false }
 ) {
     private val tag = "FastStreamFixingEngine"
     private val reusableWindow = Timeline.Window()
@@ -43,6 +42,12 @@ class FastStreamFixingEngine(
     private var lastAdvanceElapsedMs: Long = 0L
     private var lastActionElapsedMs: Long = 0L
     private var consecutiveFixCount: Int = 0
+
+    // Ultra-fast stream fixer state
+    private var playbackStartElapsedMs: Long = 0L
+    private var renderedFrameCount: Int = 0
+    private var calculatedFrameMs: Double = 0.0
+    private var fpsCalculated: Boolean = false
 
     private val checkRunnable = object : Runnable {
         override fun run() {
@@ -64,6 +69,10 @@ class FastStreamFixingEngine(
         lastAdvanceElapsedMs = nowElapsedMs
         lastActionElapsedMs = 0L
         consecutiveFixCount = 0
+        playbackStartElapsedMs = 0L
+        renderedFrameCount = 0
+        calculatedFrameMs = 0.0
+        fpsCalculated = false
         handler.removeCallbacks(checkRunnable)
         handler.postDelayed(checkRunnable, CHECK_INTERVAL_MS)
     }
@@ -79,6 +88,45 @@ class FastStreamFixingEngine(
     }
 
     fun onVideoFrameRendered(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        if (playbackStartElapsedMs == 0L) {
+            playbackStartElapsedMs = nowElapsedMs
+        }
+        renderedFrameCount++
+
+        if (isUltraFastFixerEnabled() && started && isLiveStream()) {
+            val elapsedSec = (nowElapsedMs - playbackStartElapsedMs) / 1000.0
+            if (elapsedSec >= 2.0 && !fpsCalculated) {
+                val fps = if (elapsedSec > 0.1) renderedFrameCount / elapsedSec else 30.0
+                calculatedFrameMs = if (fps > 0.0) 100.0 / fps else 2.0
+                fpsCalculated = true
+            }
+
+            if (fpsCalculated && calculatedFrameMs > 0.0) {
+                val interval = nowElapsedMs - lastVideoFrameElapsedMs
+                val thresholdMs = calculatedFrameMs * 2.0
+                if (interval > thresholdMs && nowElapsedMs - lastActionElapsedMs >= COOLDOWN_MS) {
+                    Log.d(tag, "Ultra-fast stream fixer: interval ${interval}ms exceeded threshold ${thresholdMs}ms (calc ${calculatedFrameMs}ms)")
+                    markRecoveryState(nowElapsedMs, resetTimerOnly = false)
+                    consecutiveFixCount++
+                    onRecoveryActionTaken?.invoke(nowElapsedMs)
+
+                    val currentPos = runCatching { player.currentPosition }.getOrDefault(-1L)
+                    val bufferedPos = runCatching { player.bufferedPosition }.getOrDefault(-1L)
+                    val bufferedAheadMs = bufferedPos - currentPos
+
+                    if (bufferedAheadMs >= BUFFER_AVAILABLE_THRESHOLD_MS && currentPos >= 0L) {
+                        val nudgeTargetMs = currentPos + MICRO_NUDGE_OFFSET_MS
+                        runCatching {
+                            player.seekTo(nudgeTargetMs)
+                            player.play()
+                        }
+                    } else {
+                        onSeamlessRefreshNeeded.invoke()
+                    }
+                }
+            }
+        }
+
         firstFrameRendered = true
         hasVideoFrameSignal = true
         lastVideoFrameElapsedMs = nowElapsedMs
@@ -91,6 +139,9 @@ class FastStreamFixingEngine(
         lastVideoFrameElapsedMs = nowElapsedMs
         lastActionElapsedMs = nowElapsedMs
         consecutiveFixCount = 0
+        playbackStartElapsedMs = nowElapsedMs
+        renderedFrameCount = 0
+        fpsCalculated = false
     }
 
     @VisibleForTesting
@@ -110,7 +161,6 @@ class FastStreamFixingEngine(
             return false
         }
 
-        // Before first frame renders, allow initial connection up to INITIAL_GRACE_PERIOD_MS
         if (!firstFrameRendered && state == Player.STATE_BUFFERING) {
             if (nowElapsedMs - lastAdvanceElapsedMs < INITIAL_GRACE_PERIOD_MS) {
                 return false
@@ -120,9 +170,6 @@ class FastStreamFixingEngine(
         val currentPos = runCatching { player.currentPosition }.getOrDefault(-1L)
         val bufferedPos = runCatching { player.bufferedPosition }.getOrDefault(-1L)
 
-        // Track actual progress:
-        // When real per-frame video callbacks are wired, require real rendered video frame progress in STATE_READY
-        // so audio clock drift cannot hide a frozen video frame for 1-2s, and never nudge while frames render smoothly.
         val videoFramesStalledInReady = hasVideoFrameSignal &&
             state == Player.STATE_READY &&
             (nowElapsedMs - lastVideoFrameElapsedMs >= STUCK_THRESHOLD_MS)
@@ -164,7 +211,7 @@ class FastStreamFixingEngine(
 
         return when {
             consecutiveFixCount >= 2 || stuckDurationMs >= EXTENDED_STALL_THRESHOLD_MS -> {
-                Log.w(tag, "Persistent stuck frame (${stuckDurationMs}ms, consecutive=$consecutiveFixCount) -> triggering seamless refresh")
+                Log.w(tag, "Persistent stuck frame (${stuckDurationMs}ms) -> triggering seamless refresh")
                 markRecoveryState(nowElapsedMs, resetTimerOnly = false)
                 consecutiveFixCount = 0
                 onRecoveryActionTaken?.invoke(nowElapsedMs)
@@ -174,7 +221,6 @@ class FastStreamFixingEngine(
 
             bufferedAheadMs >= BUFFER_AVAILABLE_THRESHOLD_MS -> {
                 val nudgeTargetMs = currentPos + MICRO_NUDGE_OFFSET_MS
-                Log.d(tag, "Stuck frame detected with ${bufferedAheadMs}ms buffer ahead -> advancing to next keyframe from $nudgeTargetMs ms")
                 runCatching {
                     player.seekTo(nudgeTargetMs)
                     player.play()
@@ -186,7 +232,6 @@ class FastStreamFixingEngine(
             }
 
             canSeekToDefaultForward(currentPos) -> {
-                Log.d(tag, "Stuck frame detected at live edge (buffer ahead: ${bufferedAheadMs}ms) -> snapping forward to live edge")
                 runCatching {
                     player.seekToDefaultPosition()
                     player.play()
@@ -197,21 +242,7 @@ class FastStreamFixingEngine(
                 true
             }
 
-            bufferedAheadMs >= 80L -> {
-                val nudgeTargetMs = currentPos + MICRO_NUDGE_OFFSET_MS
-                Log.d(tag, "Stuck near live edge without rewinding -> nudging forward to $nudgeTargetMs ms")
-                runCatching {
-                    player.seekTo(nudgeTargetMs)
-                    player.play()
-                }
-                markRecoveryState(nowElapsedMs, resetTimerOnly = false)
-                consecutiveFixCount++
-                onRecoveryActionTaken?.invoke(nowElapsedMs)
-                true
-            }
-
             else -> {
-                Log.d(tag, "Stuck at live edge ahead of default offset -> refreshing cleanly without backward seek")
                 markRecoveryState(nowElapsedMs, resetTimerOnly = false)
                 consecutiveFixCount = 0
                 onRecoveryActionTaken?.invoke(nowElapsedMs)

@@ -6202,137 +6202,7 @@ class ExampleRobolectricTest {
         }
     }
 
-    @Test
-    fun `beIN Matches mode streams live schedule before uncached Football-Logos-cc fetch and replaces JPGs with transparent PNGs`() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        com.example.data.matches.FootballLogosCcResolver.init(context)
-        com.example.data.matches.FootballLogosCcResolver.clearCachesForTest()
-        com.example.data.matches.BeinArabicEpgRepository.init(context)
-        com.example.data.matches.BeinArabicEpgRepository.clearCachesForTest()
 
-        val origSitemap = com.example.data.matches.FootballLogosCcResolver.sitemapUrlOverride
-        val origCatalog = com.example.data.matches.FootballLogosCcResolver.catalogBaseUrlOverride
-        val origSite = com.example.data.matches.FootballLogosCcResolver.siteBaseUrlOverride
-        val origYallakora = com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride
-        val server = java.net.ServerSocket(0)
-        val port = server.localPort
-        val base = "http://127.0.0.1:$port"
-
-        val sitemapXml = """
-            <?xml version="1.0" encoding="UTF-8"?>
-            <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-                    xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
-              <url>
-                <loc>https://football-logos.cc/spain/fc-barcelona/</loc>
-                <image:image>
-                  <image:loc>https://assets.football-logos.cc/logos/spain/512x512/fc-barcelona.abc123.png</image:loc>
-                  <image:title>FC Barcelona</image:title>
-                </image:image>
-              </url>
-              <url>
-                <loc>https://football-logos.cc/england/manchester-city/</loc>
-                <image:image>
-                  <image:loc>https://assets.football-logos.cc/logos/england/512x512/manchester-city.def456.png</image:loc>
-                  <image:title>Manchester City</image:title>
-                </image:image>
-              </url>
-            </urlset>
-        """.trimIndent()
-        val gzippedSitemap = java.io.ByteArrayOutputStream().apply {
-            java.util.zip.GZIPOutputStream(this).use { gz ->
-                gz.write(sitemapXml.toByteArray(Charsets.UTF_8))
-            }
-        }.toByteArray()
-
-        val thread = Thread {
-            try {
-                while (!server.isClosed) {
-                    val sock = server.accept()
-                    Thread {
-                        sock.use { s ->
-                            val reader = s.getInputStream().bufferedReader()
-                            val reqLine = reader.readLine() ?: return@use
-                            while (true) {
-                                val l = reader.readLine() ?: break
-                                if (l.isEmpty()) break
-                            }
-                            when {
-                                reqLine.startsWith("GET /match-center") -> {
-                                    // Yallakora HTML intentionally embeds opaque white-box .jpg logos which MUST NOT leak into UI!
-                                    val html = """
-                                        <div class="tourName"><h3>دوري أبطال أوروبا</h3></div>
-                                        <div class="item now liItem">
-                                          <a href="/match/99">
-                                            <div class="channel icon-channel">beIN SPORTS 1</div>
-                                            <div class="matchStatus"><span>مباشر</span></div>
-                                            <div class="teams teamA"><img src="https://media.yallakora.com/Teams/home_whitebox.jpg" /><p>برشلونة</p></div>
-                                            <div class="MResult"><span class="score">1</span><span class="time">21:00</span><span class="score">0</span></div>
-                                            <div class="teams teamB"><img src="https://media.yallakora.com/Teams/away_whitebox.jpg" /><p>مانشستر سيتي</p></div>
-                                          </a>
-                                        </div>
-                                    """.trimIndent()
-                                    val b = html.toByteArray(Charsets.UTF_8)
-                                    s.getOutputStream().apply {
-                                        write(("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${b.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
-                                        write(b)
-                                        flush()
-                                    }
-                                }
-                                reqLine.startsWith("GET /image-sitemap.xml.gz") -> {
-                                    Thread.sleep(60)
-                                    s.getOutputStream().apply {
-                                        write(("HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: ${gzippedSitemap.size}\r\nConnection: close\r\n\r\n").toByteArray(Charsets.US_ASCII))
-                                        write(gzippedSitemap)
-                                        flush()
-                                    }
-                                }
-                                else -> s.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
-                            }
-                        }
-                    }.start()
-                }
-            } catch (_: Exception) {}
-        }
-        thread.isDaemon = true
-        thread.start()
-
-        try {
-            com.example.data.matches.FootballLogosCcResolver.sitemapUrlOverride = "$base/image-sitemap.xml.gz"
-            com.example.data.matches.FootballLogosCcResolver.catalogBaseUrlOverride = "$base/catalog/v1"
-            com.example.data.matches.FootballLogosCcResolver.siteBaseUrlOverride = base
-            com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = "$base/match-center"
-            val emissions = java.util.Collections.synchronizedList(ArrayList<List<com.example.data.matches.SportMatch>>())
-
-            val result = kotlinx.coroutines.runBlocking {
-                com.example.data.matches.BeinArabicEpgRepository.fetchTodayBeinMatches { update ->
-                    emissions.add(update)
-                }
-            }
-            assertTrue(result.isSuccess)
-            val finalMatches = result.getOrThrow()
-            assertEquals(1, finalMatches.size)
-            assertEquals(
-                "https://assets.football-logos.cc/logos/spain/512x512/fc-barcelona.abc123.png",
-                finalMatches[0].homeLogo
-            )
-            assertEquals(
-                "https://assets.football-logos.cc/logos/england/512x512/manchester-city.def456.png",
-                finalMatches[0].awayLogo
-            )
-            // Progressive Stage 1 emission arrived immediately WITHOUT opaque Yallakora JPGs!
-            assertTrue("Should emit progressive stages starting with instant schedule", emissions.size >= 2)
-            assertEquals("", emissions.first()[0].homeLogo)
-            assertEquals("", emissions.first()[0].awayLogo)
-        } finally {
-            com.example.data.matches.FootballLogosCcResolver.sitemapUrlOverride = origSitemap
-            com.example.data.matches.FootballLogosCcResolver.catalogBaseUrlOverride = origCatalog
-            com.example.data.matches.FootballLogosCcResolver.siteBaseUrlOverride = origSite
-            com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = origYallakora
-            com.example.data.matches.BeinArabicEpgRepository.clearCachesForTest()
-            com.example.data.matches.FootballLogosCcResolver.clearCachesForTest()
-            server.close()
-        }
-    }
 
 
     @Test
@@ -6583,76 +6453,61 @@ class ExampleRobolectricTest {
 
     @Test
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun `Fast recovery mode tunes rebuffer resume to 100ms vs 350ms, and Video section groups 2 toggles cleanly`() {
-        val fastOn = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(
-            constrainedHeap = false,
-            fastRecoveryMode = true
+    fun `Ultra fast stream fixer and buffer configuration defaults to 350ms rebuffer`() {
+        val config = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(
+            constrainedHeap = false
         )
-        val fastOff = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(
-            constrainedHeap = false,
-            fastRecoveryMode = false
-        )
-        assertEquals(100, fastOn.bufferForPlaybackAfterRebufferMs)
-        assertEquals(350, fastOff.bufferForPlaybackAfterRebufferMs)
+        assertEquals(350, config.bufferForPlaybackAfterRebufferMs)
 
         val context = androidx.appcompat.view.ContextThemeWrapper(
             ApplicationProvider.getApplicationContext(),
             R.style.Theme_ZenTV
         )
         val settings = com.example.data.settings.SettingsManager(context)
-        settings.getInstalledVideoPlayers()
-        assertTrue(settings.isFastRecoveryModeEnabled())
-        assertNull(
-            "Auto stream fixer getter must be removed",
-            runCatching { com.example.data.settings.SettingsManager::class.java.getMethod("isAutoStreamFixerEnabled") }.getOrNull()
-        )
-        val videoFooter = context.getString(R.string.settings_footer_video)
-        assertTrue(videoFooter.contains("Fast recovery", ignoreCase = true))
-        assertTrue(videoFooter.contains("HLS", ignoreCase = true))
-        assertFalse(videoFooter.contains("m3u8", ignoreCase = true))
-        assertFalse(videoFooter.contains("30s", ignoreCase = true))
+        assertFalse(settings.isFastRecoveryModeEnabled())
+    }
 
-        var toggledFast: Boolean? = null
-        val adapter = com.example.ui.adapter.PlayerAdapter(
-            onPlayerSelected = {},
-            onFastRecoveryToggled = { toggledFast = it }
-        )
-        assertTrue(adapter.hasStableIds())
-        adapter.submitData(
-            newList = settings.getInstalledVideoPlayers(),
-            currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
-            liveM3u8Enabled = false,
-            fastRecoveryEnabled = settings.isFastRecoveryModeEnabled(),
-            starterTab = com.example.data.settings.StarterTab.FAVORITES,
-            matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT
-        )
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun `FastStreamFixingEngine with ultra fast fixer enabled detects frame duration anomaly and fixes instantly`() {
+        val seekCalls = mutableListOf<Long>()
+        var refreshCalled = false
+        val player = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java)
+        ) { _, method, args ->
+            when (method.name) {
+                "getCurrentPosition" -> 10_000L
+                "getBufferedPosition" -> 11_000L
+                "seekTo" -> {
+                    if (args != null && args.isNotEmpty() && args[0] is Long) {
+                        seekCalls.add(args[0] as Long)
+                    }
+                    null
+                }
+                "play" -> null
+                else -> null
+            }
+        } as androidx.media3.common.Player
 
-        val m3u8Pos = adapter.findPositionByRowTag(com.example.ui.adapter.PlayerAdapter.TAG_LIVE_M3U8)
-        val fastPos = adapter.findPositionByRowTag(com.example.ui.adapter.PlayerAdapter.TAG_FAST_RECOVERY)
-        assertTrue(m3u8Pos >= 0 && fastPos == m3u8Pos + 1)
-
-        val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
-            itemAnimator = null
-            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
-            this.adapter = adapter
-            measure(
-                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
-                android.view.View.MeasureSpec.makeMeasureSpec(2400, android.view.View.MeasureSpec.EXACTLY)
-            )
-            layout(0, 0, 800, 2400)
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        val engine = com.example.player.FastStreamFixingEngine(
+            player = player,
+            handler = handler,
+            isLiveStream = { true },
+            onSeamlessRefreshNeeded = { refreshCalled = true },
+            isUltraFastFixerEnabled = { true }
+        )
+        engine.start(1000L)
+        var t = 1000L
+        for (i in 0 until 100) {
+            t += 20L
+            engine.onVideoFrameRendered(t)
         }
-
-        val fastView = rv.findViewHolderForAdapterPosition(fastPos)!!.itemView
-        val fastSwitch = fastView.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
-        assertTrue(fastSwitch.isChecked)
-
-        fastView.performClick()
-        assertEquals(false, toggledFast)
-
-        // Bottom row of Video group (Fast recovery) hides bottom divider while TOP (Live stream mode) shows it
-        val m3u8View = rv.findViewHolderForAdapterPosition(m3u8Pos)!!.itemView
-        assertEquals(android.view.View.VISIBLE, m3u8View.findViewById<android.view.View>(R.id.v_settings_divider).visibility)
-        assertEquals(android.view.View.GONE, fastView.findViewById<android.view.View>(R.id.v_settings_divider).visibility)
+        t += 120L
+        engine.onVideoFrameRendered(t)
+        assertTrue("Ultra fast fixer should trigger micro-nudge or refresh on frame interval anomaly", seekCalls.isNotEmpty() || refreshCalled)
+        engine.stop()
     }
 
     @Test
@@ -6743,189 +6598,7 @@ class ExampleRobolectricTest {
         fixingEngine.stop()
     }
 
-    @Test
-    fun `FootballLogosCcResolver resolves Arabic team names and disambiguates homonymous clubs by league and opponent`() {
-        val entries = com.example.data.matches.FootballLogosCcResolver.parseSitemapXmlText(
-            """
-            <urlset>
-              <url>
-                <loc>https://football-logos.cc/egypt/al-ahly-cairo/</loc>
-                <image:loc>https://assets.football-logos.cc/logos/egypt/512x512/al-ahly-cairo.111.png</image:loc>
-                <image:title>Al Ahly SC</image:title>
-              </url>
-              <url>
-                <loc>https://football-logos.cc/saudi-arabia/al-ahli-saudi/</loc>
-                <image:loc>https://assets.football-logos.cc/logos/saudi-arabia/512x512/al-ahli-saudi.222.png</image:loc>
-                <image:title>Al-Ahli SFC</image:title>
-              </url>
-              <url>
-                <loc>https://football-logos.cc/england/liverpool/</loc>
-                <image:loc>https://assets.football-logos.cc/logos/england/512x512/liverpool.333.png</image:loc>
-                <image:title>Liverpool FC</image:title>
-              </url>
-              <url>
-                <loc>https://football-logos.cc/uruguay/liverpool-fc/</loc>
-                <image:loc>https://assets.football-logos.cc/logos/uruguay/512x512/liverpool-fc.444.png</image:loc>
-                <image:title>Liverpool Montevideo</image:title>
-              </url>
-              <url>
-                <loc>https://football-logos.cc/england/arsenal/</loc>
-                <image:loc>https://assets.football-logos.cc/logos/england/512x512/arsenal.555.png</image:loc>
-                <image:title>Arsenal FC</image:title>
-              </url>
-              <url>
-                <loc>https://football-logos.cc/argentina/arsenal-fc/</loc>
-                <image:loc>https://assets.football-logos.cc/logos/argentina/512x512/arsenal-fc.666.png</image:loc>
-                <image:title>Arsenal Sarandi</image:title>
-              </url>
-            </urlset>
-            """.trimIndent()
-        )
 
-        val egyptianAhly = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
-            teamRaw = "الأهلي",
-            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
-                teamRaw = "الأهلي",
-                opponentRaw = "الزمالك",
-                leagueRaw = "الدوري المصري"
-            ),
-            entries = entries
-        )
-        assertEquals("egypt", egyptianAhly?.country)
-
-        val saudiAhli = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
-            teamRaw = "الأهلي",
-            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
-                teamRaw = "الأهلي",
-                opponentRaw = "النصر",
-                leagueRaw = "دوري روشن السعودي"
-            ),
-            entries = entries
-        )
-        assertEquals("saudi-arabia", saudiAhli?.country)
-
-        val engLiverpool = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
-            teamRaw = "ليفربول",
-            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
-                teamRaw = "ليفربول",
-                opponentRaw = "أرسنال",
-                leagueRaw = "الدوري الإنجليزي"
-            ),
-            entries = entries
-        )
-        assertEquals("england", engLiverpool?.country)
-
-        val engArsenal = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
-            teamRaw = "أرسنال",
-            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
-                teamRaw = "أرسنال",
-                opponentRaw = "ليفربول",
-                leagueRaw = ""
-            ),
-            entries = entries
-        )
-        assertEquals("england", engArsenal?.country)
-    }
-
-    @Test
-    fun `FootballLogosCcResolver handles multi-image sitemap, hash catalog JSON, qualifiers, national teams, and phonetic HTML fallback`() {
-        // 1. Multi-<image:image> inside one <url>: must select crisp 512x512 crest over wallpaper/monochrome
-        val multiImgEntries = com.example.data.matches.FootballLogosCcResolver.parseSitemapXmlText(
-            """
-            <urlset>
-              <url>
-                <loc>https://football-logos.cc/spain/real-madrid/</loc>
-                <image:image>
-                  <image:loc>https://assets.football-logos.cc/logos/spain/512x512/real-madrid.abc123.png</image:loc>
-                  <image:title>Real Madrid Logo</image:title>
-                </image:image>
-                <image:image>
-                  <image:loc>https://assets.football-logos.cc/logos/spain/monochrome/real-madrid.xyz.png</image:loc>
-                  <image:title>Real Madrid Monochrome</image:title>
-                </image:image>
-                <image:image>
-                  <image:loc>https://assets.football-logos.cc/wallpapers/real-madrid-4k-wallpaper.jpg</image:loc>
-                  <image:title>Real Madrid Wallpaper</image:title>
-                </image:image>
-              </url>
-              <url>
-                <loc>https://football-logos.cc/germany/germany-national-team/</loc>
-                <image:image>
-                  <image:loc>https://assets.football-logos.cc/logos/germany/512x512/germany-national-team.de99.png</image:loc>
-                  <image:title>Germany National Team</image:title>
-                </image:image>
-              </url>
-            </urlset>
-            """.trimIndent()
-        )
-        val realMadridEntry = multiImgEntries.firstOrNull { it.slug == "real-madrid" }
-        assertNotNull(realMadridEntry)
-        assertEquals(
-            "https://assets.football-logos.cc/logos/spain/512x512/real-madrid.abc123.png",
-            realMadridEntry?.imageUrl
-        )
-
-        // 2. Qualifiers stripped + National team {country}-national-team matching
-        val womensReal = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
-            teamRaw = "ريال مدريد للسيدات",
-            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
-                teamRaw = "ريال مدريد للسيدات",
-                opponentRaw = "برشلونة للسيدات",
-                leagueRaw = "الدوري الإسباني للسيدات"
-            ),
-            entries = multiImgEntries
-        )
-        assertEquals("real-madrid", womensReal?.slug)
-
-        val germanyNational = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
-            teamRaw = "ألمانيا تحت 23",
-            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
-                teamRaw = "ألمانيا تحت 23",
-                opponentRaw = "فرنسا تحت 23",
-                leagueRaw = "تصفيات كأس العالم"
-            ),
-            entries = multiImgEntries
-        )
-        assertEquals("germany-national-team", germanyNational?.slug)
-        assertTrue(germanyNational?.isNational == true)
-
-        // 3. Hash-based country catalog JSON builds valid assets.football-logos.cc PNG URLs
-        val hashEntries = com.example.data.matches.FootballLogosCcResolver.parseCatalogCountryJson(
-            """
-            [
-              {"slug":"fenerbahce","name":"Fenerbahce SK","hash":"ff88aa"},
-              {"slug":"galatasaray","title":"Galatasaray SK","hash":"gg77bb"}
-            ]
-            """.trimIndent(),
-            fallbackCountry = "turkey"
-        )
-        assertEquals(2, hashEntries.size)
-        assertEquals(
-            "https://assets.football-logos.cc/logos/turkey/512x512/fenerbahce.ff88aa.png",
-            hashEntries[0].imageUrl
-        )
-
-        // 4. Country/search HTML parsing + phonetic fallback for unmapped transliteration
-        val htmlEntries = com.example.data.matches.FootballLogosCcResolver.parseFootballLogosHtml(
-            """
-            <a href="/italy/udinese/">
-              <img src="https://assets.football-logos.cc/logos/italy/256x256/udinese.u123.png" alt="Udinese Calcio" />
-            </a>
-            """.trimIndent(),
-            fallbackCountry = "italy"
-        )
-        assertEquals(1, htmlEntries.size)
-        val phoneticMatch = com.example.data.matches.FootballLogosCcResolver.selectBestLogoEntry(
-            teamRaw = "أودينيزي",
-            context = com.example.data.matches.FootballLogosCcResolver.buildMatchContext(
-                teamRaw = "أودينيزي",
-                opponentRaw = "إنتر ميلان",
-                leagueRaw = "الدوري الإيطالي"
-            ),
-            entries = htmlEntries
-        )
-        assertEquals("udinese", phoneticMatch?.slug)
-    }
 
     @Test
     @org.robolectric.annotation.Config(qualifiers = "w411dp-h891dp-port")

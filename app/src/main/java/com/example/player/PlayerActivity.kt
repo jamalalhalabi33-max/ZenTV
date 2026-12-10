@@ -706,8 +706,7 @@ class PlayerActivity : AppCompatActivity() {
                             }
                         }
                     }
-                } else null,
-                fastRecoveryMode = uiSettingsMgr.isFastRecoveryModeEnabled()
+                } else null
             )
             streamEngine = engine
             val exoPlayer = engine.initPlayer()
