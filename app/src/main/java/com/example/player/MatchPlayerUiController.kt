@@ -20,6 +20,7 @@ import com.example.R
 import com.example.data.matches.MatchServer
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
+import com.example.ui.util.ZenMotion
 
 /**
  * Minimal Obsidian Gold HUD for Live Matches:
@@ -190,17 +191,40 @@ class MatchPlayerUiController(
 
     fun showController(focusActiveServer: Boolean = true) {
         isHudVisible = true
-        hudGroup.visibility = View.VISIBLE
-        if (focusActiveServer && (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))) {
-            val targetPill = serverButtons.getOrNull(activeServerIndex)
-            if (targetPill != null) {
-                targetPill.requestFocus()
-                hsvServers.post {
-                    hsvServers.smoothScrollTo((targetPill.left - 32).coerceAtLeast(0), 0)
+        hudGroup.animate().cancel()
+        val shouldFocus = focusActiveServer &&
+            (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))
+        val focusAction = {
+            if (shouldFocus && isHudVisible) {
+                val targetPill = serverButtons.getOrNull(activeServerIndex)
+                if (targetPill != null) {
+                    targetPill.requestFocus()
+                    hsvServers.post {
+                        hsvServers.smoothScrollTo((targetPill.left - 32).coerceAtLeast(0), 0)
+                    }
+                } else {
+                    btnBack.requestFocus()
                 }
-            } else {
-                btnBack.requestFocus()
             }
+        }
+        if (ZenMotion.isSmoothEnabled && hudGroup.isLaidOut) {
+            if (hudGroup.visibility != View.VISIBLE) {
+                hudGroup.alpha = 0f
+                hudGroup.visibility = View.VISIBLE
+            }
+            hudGroup.animate()
+                .alpha(1f)
+                .setDuration(200L)
+                .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                .withEndAction {
+                    hudGroup.alpha = 1f
+                    focusAction()
+                }
+                .start()
+        } else {
+            hudGroup.alpha = 1f
+            hudGroup.visibility = View.VISIBLE
+            focusAction()
         }
         resetHideTimer()
     }
@@ -208,7 +232,23 @@ class MatchPlayerUiController(
     fun hideController() {
         if (isDialogOpen) return
         isHudVisible = false
-        hudGroup.visibility = View.GONE
+        hudGroup.animate().cancel()
+        if (ZenMotion.isSmoothEnabled && hudGroup.isLaidOut && hudGroup.visibility == View.VISIBLE) {
+            hudGroup.animate()
+                .alpha(0f)
+                .setDuration(180L)
+                .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                .withEndAction {
+                    if (!isHudVisible) {
+                        hudGroup.visibility = View.GONE
+                        hudGroup.alpha = 1f
+                    }
+                }
+                .start()
+        } else {
+            hudGroup.visibility = View.GONE
+            hudGroup.alpha = 1f
+        }
         handler.removeCallbacks(hideHudRunnable)
     }
 
@@ -290,6 +330,7 @@ class MatchPlayerUiController(
 
         activeErrorDialog = dialog
         dialog.show()
+        ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { win ->
             win.setBackgroundDrawableResource(R.drawable.bg_dialog)
             MobileScreenHelper.applyImmersiveFullscreen(win, activity)

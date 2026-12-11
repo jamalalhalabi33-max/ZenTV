@@ -15,6 +15,7 @@ import com.example.R
 import com.example.data.stalker.StalkerPortalClient
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
+import com.example.ui.util.ZenMotion
 
 class AddStalkerPortalDialog(
     private val context: Context,
@@ -154,6 +155,7 @@ class AddStalkerPortalDialog(
 
     fun show() {
         dialog.show()
+        ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
             window.setSoftInputMode(
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or

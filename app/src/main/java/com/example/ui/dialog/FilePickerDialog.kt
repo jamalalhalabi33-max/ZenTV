@@ -19,6 +19,7 @@ import com.example.R
 import com.example.ui.adapter.FilePickerAdapter
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
+import com.example.ui.util.ZenMotion
 import java.io.File
 
 class FilePickerDialog(
@@ -50,6 +51,7 @@ class FilePickerDialog(
         rvFiles = view.findViewById(R.id.rv_file_list)
         rvFiles.layoutManager = LinearLayoutManager(context)
         rvFiles.adapter = adapter
+        ZenMotion.attachSmoothScrollPhysics(rvFiles)
 
         val btnUp: Button = view.findViewById(R.id.btn_folder_up)
         val btnDownloads: Button = view.findViewById(R.id.btn_quick_downloads)
@@ -109,6 +111,7 @@ class FilePickerDialog(
             }
         }
         dialog.show()
+        ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
             MobileScreenHelper.applyImmersiveFullscreen(window, context)
             val dm = context.resources.displayMetrics

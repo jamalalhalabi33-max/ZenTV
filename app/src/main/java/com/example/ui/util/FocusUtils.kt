@@ -4,8 +4,6 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
-import android.view.animation.DecelerateInterpolator
-import android.view.animation.OvershootInterpolator
 import androidx.recyclerview.widget.RecyclerView
 
 object FocusUtils {
@@ -29,12 +27,17 @@ object FocusUtils {
         val elevationPx = elevationDp * density
 
         view.setOnFocusChangeListener { v, hasFocus ->
+            val targetDur = if (ZenMotion.isSmoothEnabled) {
+                if (hasFocus) 220L else 160L
+            } else {
+                if (hasFocus) duration else 100L
+            }
             if (hasFocus) {
-                val anim = v.animate().translationZ(elevationPx).setDuration(duration)
+                val anim = v.animate().translationZ(elevationPx).setDuration(targetDur)
                 if (scale != 1.0f) {
-                    anim.scaleX(scale).scaleY(scale).setInterpolator(OvershootInterpolator(1.1f))
+                    anim.scaleX(scale).scaleY(scale).setInterpolator(ZenMotion.snappyInterpolator())
                 } else {
-                    anim.setInterpolator(DecelerateInterpolator())
+                    anim.setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
                 }
                 anim.start()
             } else {
@@ -42,8 +45,8 @@ object FocusUtils {
                     .scaleX(1.0f)
                     .scaleY(1.0f)
                     .translationZ(0f)
-                    .setDuration(100L)
-                    .setInterpolator(DecelerateInterpolator())
+                    .setDuration(targetDur)
+                    .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = false))
                     .start()
             }
         }
@@ -87,8 +90,8 @@ object FocusUtils {
                     v.animate()
                         .scaleX(0.98f)
                         .scaleY(0.98f)
-                        .setDuration(60L)
-                        .setInterpolator(DecelerateInterpolator())
+                        .setDuration(if (ZenMotion.isSmoothEnabled) 80L else 60L)
+                        .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = false))
                         .start()
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -109,8 +112,8 @@ object FocusUtils {
                         v.animate()
                             .scaleX(1.0f)
                             .scaleY(1.0f)
-                            .setDuration(90L)
-                            .setInterpolator(DecelerateInterpolator())
+                            .setDuration(if (ZenMotion.isSmoothEnabled) 180L else 90L)
+                            .setInterpolator(ZenMotion.snappyInterpolator())
                             .start()
                     } else if (v.scaleX != 1.0f || v.scaleY != 1.0f) {
                         v.animate().cancel()
@@ -131,16 +134,16 @@ object FocusUtils {
                         v.animate()
                             .scaleX(0.98f)
                             .scaleY(0.98f)
-                            .setDuration(60L)
-                            .setInterpolator(DecelerateInterpolator())
+                            .setDuration(if (ZenMotion.isSmoothEnabled) 80L else 60L)
+                            .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = false))
                             .start()
                     }
                     KeyEvent.ACTION_UP -> {
                         v.animate()
                             .scaleX(1.0f)
                             .scaleY(1.0f)
-                            .setDuration(90L)
-                            .setInterpolator(DecelerateInterpolator())
+                            .setDuration(if (ZenMotion.isSmoothEnabled) 180L else 90L)
+                            .setInterpolator(ZenMotion.snappyInterpolator())
                             .start()
                     }
                 }
@@ -165,19 +168,21 @@ object FocusUtils {
         view.scaleX = 0.4f
         view.scaleY = 0.4f
         view.rotation = -30f
+        val riseMs = if (ZenMotion.isSmoothEnabled) 160L else 150L
+        val settleMs = if (ZenMotion.isSmoothEnabled) 260L else 160L
         view.animate()
             .scaleX(1.4f)
             .scaleY(1.4f)
             .rotation(12f)
-            .setDuration(150L)
-            .setInterpolator(DecelerateInterpolator())
+            .setDuration(riseMs)
+            .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
             .withEndAction {
                 view.animate()
                     .scaleX(1.0f)
                     .scaleY(1.0f)
                     .rotation(0f)
-                    .setDuration(160L)
-                    .setInterpolator(OvershootInterpolator(2.2f))
+                    .setDuration(settleMs)
+                    .setInterpolator(ZenMotion.bouncyInterpolator())
                     .start()
             }
             .start()

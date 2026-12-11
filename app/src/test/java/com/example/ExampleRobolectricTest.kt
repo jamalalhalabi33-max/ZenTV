@@ -6742,4 +6742,150 @@ class ExampleRobolectricTest {
         val density108 = kotlin.math.round(108f * context.resources.displayMetrics.density).toInt()
         assertEquals(density108, fgDrawable.intrinsicWidth)
     }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h891dp-port")
+    fun `Smooth animations defaults OFF, toggles cleanly in General, and animates Portrait touch-down without icon bounce`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val sm = com.example.data.settings.SettingsManager(context)
+        assertFalse("Smooth animations must be OFF by default", sm.isSmoothAnimationsEnabled())
+        com.example.ui.util.ZenMotion.setEnabled(false)
+
+        // Verify ZenMotion exact timing & physics curves
+        assertEquals(20f, com.example.ui.util.ZenMotion.PORTRAIT_SLIDE_DP, 0.01f)
+        assertEquals(70L, com.example.ui.util.ZenMotion.PORTRAIT_FADE_OUT_MS)
+        assertEquals(170L, com.example.ui.util.ZenMotion.PORTRAIT_FADE_IN_MS)
+        assertEquals(240L, com.example.ui.util.ZenMotion.PORTRAIT_SLIDE_MS)
+        assertEquals(36f, com.example.ui.util.ZenMotion.LANDSCAPE_SLIDE_DP, 0.01f)
+        assertEquals(90L, com.example.ui.util.ZenMotion.LANDSCAPE_FADE_OUT_MS)
+        assertEquals(210L, com.example.ui.util.ZenMotion.LANDSCAPE_FADE_IN_MS)
+        assertEquals(300L, com.example.ui.util.ZenMotion.LANDSCAPE_SLIDE_MS)
+        assertEquals(250L, com.example.ui.util.ZenMotion.LANDSCAPE_PILL_SLIDE_MS)
+        assertEquals(35L, com.example.ui.util.ZenMotion.LANDSCAPE_ROW_STAGGER_MS)
+        assertEquals(3, com.example.ui.util.ZenMotion.LANDSCAPE_MAX_STAGGER_ROWS)
+        assertEquals(150L, com.example.ui.util.ZenMotion.TAB_LOAD_DEBOUNCE_MS)
+
+        // Decelerate curve monotonic without overshoot
+        assertTrue(com.example.ui.util.ZenMotion.SPRING_SMOOTH_INTERPOLATOR.getInterpolation(0.5f) <= 1.0f)
+        val projNormal = com.example.ui.util.ZenMotion.projectFlingDistance(1000f, com.example.ui.util.ZenMotion.FLING_RATE_NORMAL)
+        assertEquals(499f, projNormal, 1f)
+        val projFast = com.example.ui.util.ZenMotion.projectFlingDistance(1000f, com.example.ui.util.ZenMotion.FLING_RATE_FAST)
+        assertEquals(99f, projFast, 1f)
+        val rb = com.example.ui.util.ZenMotion.rubberBandDistance(100f, 500f)
+        assertTrue(rb > 0f && rb < 100f)
+
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            val root = activity.window.decorView
+            root.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
+            )
+            root.layout(0, 0, 1080, 1920)
+
+            // Open Settings tab and toggle "Smooth animations"
+            val navSettings = activity.findViewById<android.view.View>(R.id.nav_tab_settings)
+            navSettings.performClick()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            val rvPlayers = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_players)
+            rvPlayers.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1000, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1400, android.view.View.MeasureSpec.EXACTLY)
+            )
+            rvPlayers.layout(0, 0, 1000, 1400)
+
+            val playerAdapter = rvPlayers.adapter as? com.example.ui.adapter.PlayerAdapter
+            val smoothPos = playerAdapter?.findPositionByRowTag(com.example.ui.adapter.PlayerAdapter.TAG_SMOOTH_ANIMATIONS) ?: -1
+            if (smoothPos >= 0) {
+                rvPlayers.scrollToPosition(smoothPos)
+                rvPlayers.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(1000, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(1400, android.view.View.MeasureSpec.EXACTLY)
+                )
+                rvPlayers.layout(0, 0, 1000, 1400)
+            }
+            val smoothRow = rvPlayers.findViewWithTag<android.view.View>(com.example.ui.adapter.PlayerAdapter.TAG_SMOOTH_ANIMATIONS)
+            assertNotNull("Smooth animations row must appear in Settings General section", smoothRow)
+            val titleView = smoothRow!!.findViewById<android.widget.TextView>(R.id.tv_player_name)
+            assertEquals("Smooth animations", titleView.text.toString())
+
+            // Check LUT-backed spring & zero-alloc lerpArgb accuracy
+            assertEquals(0f, com.example.ui.util.ZenMotion.SPRING_SNAPPY_INTERPOLATOR.getInterpolation(0f), 0.001f)
+            assertEquals(1f, com.example.ui.util.ZenMotion.SPRING_SNAPPY_INTERPOLATOR.getInterpolation(1f), 0.001f)
+            assertEquals(0xFF000000.toInt(), com.example.ui.util.ZenMotion.lerpArgb(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0f))
+            assertEquals(0xFFFFFFFF.toInt(), com.example.ui.util.ZenMotion.lerpArgb(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 1f))
+
+            root.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
+            )
+            root.layout(0, 0, 1080, 1920)
+            smoothRow.performClick()
+            assertTrue(sm.isSmoothAnimationsEnabled())
+            assertTrue(com.example.ui.util.ZenMotion.isSmoothEnabled)
+
+            // Portrait mode: full-tab sliding yellow pill visible (identical to static highlight), tiny icon pill remains GONE
+            val iconPillSettings = activity.findViewById<android.view.View>(R.id.v_nav_icon_pill_settings)
+            val iconPillHome = activity.findViewById<android.view.View>(R.id.v_nav_icon_pill_home)
+            val slidingPill = activity.findViewById<android.view.View>(R.id.v_nav_sliding_pill)
+            val navHome = activity.findViewById<android.view.View>(R.id.nav_tab_home)
+            val ivNavHome = activity.findViewById<android.widget.ImageView>(R.id.iv_nav_home)
+            val flipper = activity.findViewById<android.widget.ViewFlipper>(R.id.content_flipper)
+
+            assertEquals(android.view.View.GONE, iconPillSettings.visibility)
+            assertEquals(android.view.View.VISIBLE, slidingPill.visibility)
+            root.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
+            )
+            root.layout(0, 0, 1080, 1920)
+            assertEquals("Mobile highlight pill must match full tab width", navSettings.width, slidingPill.width)
+            assertEquals("Mobile highlight pill must match full tab height", navSettings.height, slidingPill.height)
+
+            // Touch-down starts tab transition and iOS-style sliding pill glide immediately
+            val downEvent = android.view.MotionEvent.obtain(100L, 100L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+            val upEvent = android.view.MotionEvent.obtain(100L, 120L, android.view.MotionEvent.ACTION_UP, 20f, 20f, 0)
+            navHome.dispatchTouchEvent(downEvent)
+            assertEquals("Touch-down must immediately switch to Home", 0, flipper.displayedChild)
+            assertEquals("Portrait tab icon must never bounce-scale", 1f, ivNavHome.scaleX, 0.001f)
+            assertEquals("Portrait tab icon must never bounce-scale", 1f, ivNavHome.scaleY, 0.001f)
+            assertEquals(android.view.View.GONE, iconPillHome.visibility)
+            assertEquals(android.view.View.VISIBLE, slidingPill.visibility)
+            assertNotNull("Touch-down must start iOS-style mobile sliding pill transition", activity.navSlidingPillAnimator)
+            navHome.dispatchTouchEvent(upEvent)
+            downEvent.recycle()
+            upEvent.recycle()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(0f, slidingPill.translationX, 1.5f)
+            assertEquals(1f, slidingPill.scaleX, 0.01f)
+            assertEquals(1f, slidingPill.scaleY, 0.01f)
+
+            // Verify Landscape switch shows sliding gold pill and rotation preserves screen without replaying transition
+            val navRail = activity.findViewById<android.view.View>(R.id.nav_rail)
+            val countBeforeConfigChange = activity.flipperTransitionCount
+            val landCfg = android.content.res.Configuration(activity.resources.configuration).apply {
+                orientation = android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                screenWidthDp = 960
+                screenHeightDp = 540
+            }
+            activity.onConfigurationChanged(landCfg)
+            root.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+            )
+            root.layout(0, 0, 1920, 1080)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            assertEquals("Rotation must not replay tab transitions", countBeforeConfigChange, activity.flipperTransitionCount)
+            assertEquals(0, flipper.displayedChild)
+            assertEquals(android.view.View.VISIBLE, slidingPill.visibility)
+            assertEquals(android.view.View.VISIBLE, navRail.visibility)
+        } finally {
+            com.example.ui.util.ZenMotion.setEnabled(false)
+            controller.pause().stop().destroy()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+    }
 }

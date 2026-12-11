@@ -61,6 +61,7 @@ class SettingsManager(private val context: Context) {
         private const val KEY_FAST_RECOVERY_MODE = "live_tv_fast_recovery_mode"
         private const val KEY_STARTER_TAB = "starter_app_tab"
         private const val KEY_MATCH_SOURCE_MODE = "matches_source_mode"
+        private const val KEY_SMOOTH_ANIMATIONS_ENABLED = "ui_smooth_animations_enabled"
         private const val KEY_BEIN_FAV_CAT_ID = "bein_fav_category_id"
         private const val KEY_BEIN_FAV_CAT_NAME = "bein_fav_category_name"
         const val PACKAGE_BUILT_IN = "zentv_built_in_player"
@@ -115,6 +116,13 @@ class SettingsManager(private val context: Context) {
 
     fun setMatchSourceMode(mode: MatchSourceMode) {
         prefs.edit().putString(KEY_MATCH_SOURCE_MODE, mode.name).apply()
+    }
+
+    fun isSmoothAnimationsEnabled(): Boolean = prefs.getBoolean(KEY_SMOOTH_ANIMATIONS_ENABLED, false)
+
+    fun setSmoothAnimationsEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SMOOTH_ANIMATIONS_ENABLED, enabled).apply()
+        com.example.ui.util.ZenMotion.setEnabled(enabled)
     }
 
     fun getBeinFavoriteCategoryId(): String =

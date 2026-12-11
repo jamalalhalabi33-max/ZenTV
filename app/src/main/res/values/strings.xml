@@ -41,6 +41,7 @@
     <string name="setting_live_m3u8_title">Live stream mode</string>
     <string name="setting_fast_recovery_title">Fast recovery mode</string>
     <string name="setting_starter_tab_title">Start screen</string>
+    <string name="setting_smooth_animations_title">Smooth animations</string>
     <string name="starter_tab_dialog_title">Start screen</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_save">Save</string>
@@ -51,7 +52,7 @@
     <string name="settings_section_general">General</string>
     <string name="settings_footer_playback">Play with the built-in player or an external app.</string>
     <string name="settings_footer_video">Choose HLS or MPEG-TS for live channels, and use Fast recovery mode to resume quicker after stalls.</string>
-    <string name="settings_footer_general">Choose your start screen and live match source.</string>
+    <string name="settings_footer_general">Choose your start screen, live match source, and motion style.</string>
     <string name="favorited_toast">Added to favorites</string>
     <string name="unfavorited_toast">Removed from favorites</string>
     <string name="category_favorited_toast">Added category to favorites</string>

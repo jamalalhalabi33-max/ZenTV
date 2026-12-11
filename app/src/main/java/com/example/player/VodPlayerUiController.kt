@@ -33,6 +33,7 @@ import com.example.ai.SubtitleLanguage
 import com.example.ai.TimedSubtitleCue
 import com.example.ui.util.ArabicTypography
 import com.example.ui.util.MobileScreenHelper
+import com.example.ui.util.ZenMotion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -307,9 +308,29 @@ class VodPlayerUiController(
 
     fun showController(focusPlayPause: Boolean = true) {
         isHudVisible = true
-        hudGroup.visibility = View.VISIBLE
-        if (focusPlayPause && (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))) {
-            btnPlayPause.requestFocus()
+        hudGroup.animate().cancel()
+        if (ZenMotion.isSmoothEnabled && hudGroup.isLaidOut) {
+            if (hudGroup.visibility != View.VISIBLE) {
+                hudGroup.alpha = 0f
+                hudGroup.visibility = View.VISIBLE
+            }
+            hudGroup.animate()
+                .alpha(1f)
+                .setDuration(200L)
+                .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                .withEndAction {
+                    hudGroup.alpha = 1f
+                    if (focusPlayPause && (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))) {
+                        btnPlayPause.requestFocus()
+                    }
+                }
+                .start()
+        } else {
+            hudGroup.alpha = 1f
+            hudGroup.visibility = View.VISIBLE
+            if (focusPlayPause && (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))) {
+                btnPlayPause.requestFocus()
+            }
         }
         resetHideTimer()
     }
@@ -317,7 +338,23 @@ class VodPlayerUiController(
     fun hideController() {
         if (isDialogOpen || isScrubbing) return
         isHudVisible = false
-        hudGroup.visibility = View.GONE
+        hudGroup.animate().cancel()
+        if (ZenMotion.isSmoothEnabled && hudGroup.isLaidOut && hudGroup.visibility == View.VISIBLE) {
+            hudGroup.animate()
+                .alpha(0f)
+                .setDuration(180L)
+                .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                .withEndAction {
+                    if (!isHudVisible) {
+                        hudGroup.visibility = View.GONE
+                        hudGroup.alpha = 1f
+                    }
+                }
+                .start()
+        } else {
+            hudGroup.visibility = View.GONE
+            hudGroup.alpha = 1f
+        }
         handler.removeCallbacks(hideHudRunnable)
     }
 
@@ -430,6 +467,7 @@ class VodPlayerUiController(
 
         activeErrorDialog = dialog
         dialog.show()
+        ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { win ->
             win.setBackgroundDrawableResource(R.drawable.bg_dialog)
             MobileScreenHelper.applyImmersiveFullscreen(win, activity)
@@ -837,6 +875,7 @@ class VodPlayerUiController(
             .create()
 
         dialog.show()
+        ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { win ->
             win.setBackgroundDrawableResource(R.drawable.bg_dialog)
             MobileScreenHelper.applyImmersiveFullscreen(win, activity)

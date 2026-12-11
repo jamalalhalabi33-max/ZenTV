@@ -14,6 +14,7 @@ import com.example.R
 import com.example.data.settings.StarterTab
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
+import com.example.ui.util.ZenMotion
 
 class StarterTabPickerDialog(
     private val context: Context,
@@ -108,6 +109,7 @@ class StarterTabPickerDialog(
 
     fun show() {
         dialog.show()
+        ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
             MobileScreenHelper.applyImmersiveFullscreen(window, context)
             val dm = context.resources.displayMetrics

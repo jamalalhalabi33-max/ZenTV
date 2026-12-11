@@ -963,6 +963,7 @@ internal object FavoriteMenuDialogs {
         maxWidthDp: Int,
         adjustResize: Boolean = false
     ) {
+        com.example.ui.util.ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
             window.setBackgroundDrawableResource(android.R.color.transparent)
             if (adjustResize) {

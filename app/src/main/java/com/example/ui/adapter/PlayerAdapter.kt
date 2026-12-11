@@ -52,6 +52,11 @@ sealed class PlayerListRow {
     data class MatchSourceSetting(
         val mode: MatchSourceMode,
         val beinCategoryName: String,
+        val groupPos: SettingsGroupPosition = SettingsGroupPosition.MIDDLE
+    ) : PlayerListRow()
+
+    data class SmoothAnimationsSetting(
+        val enabled: Boolean,
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.BOTTOM
     ) : PlayerListRow()
 }
@@ -61,7 +66,8 @@ class PlayerAdapter(
     private val onLiveM3u8Toggled: (Boolean) -> Unit = {},
     private val onFastRecoveryToggled: (Boolean) -> Unit = {},
     private val onStarterTabClick: () -> Unit = {},
-    private val onMatchSourceClick: () -> Unit = {}
+    private val onMatchSourceClick: () -> Unit = {},
+    private val onSmoothAnimationsToggled: (Boolean) -> Unit = {}
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private val items = mutableListOf<PlayerListRow>()
@@ -72,6 +78,7 @@ class PlayerAdapter(
     private var starterTab: StarterTab = StarterTab.FAVORITES
     private var matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT
     private var beinCategoryName: String = ""
+    private var smoothAnimationsEnabled: Boolean = false
     private var searchQuery: String = ""
     private var boundContext: Context? = null
     private var lastRowClickAtMs: Long = Long.MIN_VALUE
@@ -88,6 +95,7 @@ class PlayerAdapter(
         private const val VIEW_TYPE_SETTING_MATCH_SOURCE = 5
         private const val VIEW_TYPE_HEADER = 6
         private const val VIEW_TYPE_FOOTER = 7
+        private const val VIEW_TYPE_SETTING_SMOOTH_ANIMATIONS = 8
         private const val ROW_CLICK_DEBOUNCE_MS = 220L
 
         const val TAG_PLAYER_BUILTIN = "setting_player_builtin"
@@ -96,6 +104,7 @@ class PlayerAdapter(
         const val TAG_FAST_RECOVERY = "setting_fast_recovery"
         const val TAG_STARTER_TAB = "setting_starter_tab"
         const val TAG_MATCH_SOURCE = "setting_matches_source"
+        const val TAG_SMOOTH_ANIMATIONS = "setting_smooth_animations"
     }
 
     private fun consumeRowClick(): Boolean {
@@ -126,6 +135,7 @@ class PlayerAdapter(
             is PlayerListRow.FastRecoverySetting -> TAG_FAST_RECOVERY
             is PlayerListRow.StarterTabSetting -> TAG_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> TAG_MATCH_SOURCE
+            is PlayerListRow.SmoothAnimationsSetting -> TAG_SMOOTH_ANIMATIONS
             is PlayerListRow.SectionHeader, is PlayerListRow.SectionFooter -> null
         }
     }
@@ -154,6 +164,7 @@ class PlayerAdapter(
             is PlayerListRow.FastRecoverySetting -> 5L shl 32
             is PlayerListRow.StarterTabSetting -> 7L shl 32
             is PlayerListRow.MatchSourceSetting -> 8L shl 32
+            is PlayerListRow.SmoothAnimationsSetting -> 9L shl 32
         }
     }
 
@@ -165,6 +176,7 @@ class PlayerAdapter(
         starterTab: StarterTab = StarterTab.FAVORITES,
         matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT,
         beinCategoryName: String = "",
+        smoothAnimationsEnabled: Boolean = false,
         query: String = searchQuery
     ) {
         this.rawPlayers = newList
@@ -174,6 +186,7 @@ class PlayerAdapter(
         this.starterTab = starterTab
         this.matchSourceMode = matchSourceMode
         this.beinCategoryName = beinCategoryName
+        this.smoothAnimationsEnabled = smoothAnimationsEnabled
         this.searchQuery = query.trim()
         rebuildVisibleItems(boundContext)
         notifyDataSetChanged()
@@ -254,7 +267,11 @@ class PlayerAdapter(
             prepared.matches(
                 "${context.getString(R.string.setting_matches_source_title)} ${matchSourceMode.getDisplayName(context)} $beinCategoryName"
             )
-        val generalCount = (if (showStarter) 1 else 0) + (if (showMatchSource) 1 else 0)
+        val showSmoothAnimations = prepared == null || context == null ||
+            prepared.matches(context.getString(R.string.setting_smooth_animations_title))
+        val generalCount = (if (showStarter) 1 else 0) +
+            (if (showMatchSource) 1 else 0) +
+            (if (showSmoothAnimations) 1 else 0)
         if (generalCount > 0) {
             items.add(PlayerListRow.SectionHeader(R.string.settings_section_general))
             var idx = 0
@@ -271,6 +288,14 @@ class PlayerAdapter(
                     PlayerListRow.MatchSourceSetting(
                         mode = matchSourceMode,
                         beinCategoryName = beinCategoryName,
+                        groupPos = groupPositionFor(idx++, generalCount)
+                    )
+                )
+            }
+            if (showSmoothAnimations) {
+                items.add(
+                    PlayerListRow.SmoothAnimationsSetting(
+                        enabled = smoothAnimationsEnabled,
                         groupPos = groupPositionFor(idx, generalCount)
                     )
                 )
@@ -313,6 +338,7 @@ class PlayerAdapter(
             is PlayerListRow.FastRecoverySetting -> VIEW_TYPE_SETTING_FAST_RECOVERY
             is PlayerListRow.StarterTabSetting -> VIEW_TYPE_SETTING_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> VIEW_TYPE_SETTING_MATCH_SOURCE
+            is PlayerListRow.SmoothAnimationsSetting -> VIEW_TYPE_SETTING_SMOOTH_ANIMATIONS
         }
     }
 
@@ -327,7 +353,8 @@ class PlayerAdapter(
                 inflater.inflate(R.layout.item_settings_footer, parent, false)
             )
             VIEW_TYPE_SETTING_M3U8,
-            VIEW_TYPE_SETTING_FAST_RECOVERY -> SettingToggleViewHolder(
+            VIEW_TYPE_SETTING_FAST_RECOVERY,
+            VIEW_TYPE_SETTING_SMOOTH_ANIMATIONS -> SettingToggleViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
             )
             VIEW_TYPE_SETTING_STARTER_TAB -> StarterTabViewHolder(
@@ -351,6 +378,7 @@ class PlayerAdapter(
             is PlayerListRow.FastRecoverySetting -> (holder as SettingToggleViewHolder).bindFastRecovery(row)
             is PlayerListRow.StarterTabSetting -> (holder as StarterTabViewHolder).bind(row)
             is PlayerListRow.MatchSourceSetting -> (holder as MatchSourceViewHolder).bind(row)
+            is PlayerListRow.SmoothAnimationsSetting -> (holder as SettingToggleViewHolder).bindSmoothAnimations(row)
         }
     }
 
@@ -554,6 +582,24 @@ class PlayerAdapter(
                 }
                 swToggle.setChecked(newState, animate = true)
                 onFastRecoveryToggled(newState)
+            }
+        }
+
+        fun bindSmoothAnimations(row: PlayerListRow.SmoothAnimationsSetting) {
+            bindToggle(
+                iconRes = R.drawable.ic_smooth_animations,
+                titleRes = R.string.setting_smooth_animations_title,
+                tag = TAG_SMOOTH_ANIMATIONS,
+                enabled = row.enabled,
+                groupPos = row.groupPos
+            ) { hasPos, pos ->
+                val newState = !smoothAnimationsEnabled
+                smoothAnimationsEnabled = newState
+                if (hasPos) {
+                    items[pos] = PlayerListRow.SmoothAnimationsSetting(newState, row.groupPos)
+                }
+                swToggle.setChecked(newState, animate = true)
+                onSmoothAnimationsToggled(newState)
             }
         }
     }

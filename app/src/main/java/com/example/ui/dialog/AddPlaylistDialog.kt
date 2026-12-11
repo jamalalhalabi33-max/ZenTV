@@ -9,6 +9,7 @@ import android.widget.EditText
 import com.example.R
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
+import com.example.ui.util.ZenMotion
 import java.io.File
 
 class AddPlaylistDialog(
@@ -72,6 +73,7 @@ class AddPlaylistDialog(
 
     fun show() {
         dialog.show()
+        ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
             MobileScreenHelper.applyImmersiveFullscreen(window, context)
             val dm = context.resources.displayMetrics

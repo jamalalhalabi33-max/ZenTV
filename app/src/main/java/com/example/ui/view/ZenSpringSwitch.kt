@@ -92,15 +92,18 @@ class ZenSpringSwitch @JvmOverloads constructor(
 
         val start = progress
         val delta = target - start
+        val dur = com.example.ui.util.ZenMotion.switchDurationMs()
+        val dampingFactor = com.example.ui.util.ZenMotion.switchDampingFactor()
+        val bounceAmt = com.example.ui.util.ZenMotion.switchBounceAmount()
         val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 360L
+            duration = dur
             interpolator = LinearInterpolator()
             addUpdateListener { anim ->
                 val t = anim.animatedFraction
                 // Damped spring response: natural bounce & swift settle without oscillation tail
-                val damping = exp(-8.0f * t)
+                val damping = exp(-dampingFactor * t)
                 val spring = 1f - damping * cos(12.5f * t)
-                progress = (start + delta * spring).coerceIn(-0.08f, 1.08f)
+                progress = (start + delta * spring).coerceIn(-bounceAmt * 0.5f, 1f + bounceAmt * 0.5f)
                 stretchFactor = (damping * kotlin.math.sin(9.0f * t)).coerceIn(-0.18f, 0.18f)
                 invalidate()
             }
@@ -191,14 +194,8 @@ class ZenSpringSwitch @JvmOverloads constructor(
 
     private fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * t
 
-    private fun blendColor(from: Int, to: Int, t: Float): Int {
-        val f = t.coerceIn(0f, 1f)
-        val a = (Color.alpha(from) + (Color.alpha(to) - Color.alpha(from)) * f).toInt()
-        val r = (Color.red(from) + (Color.red(to) - Color.red(from)) * f).toInt()
-        val g = (Color.green(from) + (Color.green(to) - Color.green(from)) * f).toInt()
-        val b = (Color.blue(from) + (Color.blue(to) - Color.blue(from)) * f).toInt()
-        return Color.argb(a, r, g, b)
-    }
+    private fun blendColor(from: Int, to: Int, t: Float): Int =
+        com.example.ui.util.ZenMotion.lerpArgb(from, to, t)
 
     private inline fun ValueAnimator.doOnEndOrCancel(crossinline block: () -> Unit) {
         addListener(object : android.animation.AnimatorListenerAdapter() {

@@ -9,6 +9,7 @@ import android.widget.Button
 import com.example.R
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
+import com.example.ui.util.ZenMotion
 
 class AddSourceTypeDialog(
     private val context: Context,
@@ -54,6 +55,7 @@ class AddSourceTypeDialog(
 
     fun show() {
         dialog.show()
+        ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
             MobileScreenHelper.applyImmersiveFullscreen(window, context)
             val dm = context.resources.displayMetrics

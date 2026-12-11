@@ -18,6 +18,7 @@ import com.example.data.matches.BeinFavoriteCategoryOption
 import com.example.data.settings.MatchSourceMode
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
+import com.example.ui.util.ZenMotion
 
 /**
  * Obsidian Gold Settings dialog for switching Matches Source between Default and
@@ -70,6 +71,7 @@ class MatchesSourceDialog(
         FocusUtils.applyPressFeedback(btnCancel)
 
         rvBeinCategories.layoutManager = LinearLayoutManager(context)
+        ZenMotion.attachSmoothScrollPhysics(rvBeinCategories)
         if (favoriteCategories.size > 3) {
             val dm = context.resources.displayMetrics
             rvBeinCategories.layoutParams = rvBeinCategories.layoutParams.apply {
@@ -161,6 +163,7 @@ class MatchesSourceDialog(
             renderModeSelection()
         }
         dialog.show()
+        ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
             MobileScreenHelper.applyImmersiveFullscreen(window, context)
             val dm = context.resources.displayMetrics
