@@ -1,11 +1,10 @@
-
 name: Build Android APK
 
 on:
   push:
-    branches: ["main"]
+    branches: [ "main" ]
   pull_request:
-    branches: ["main"]
+    branches: [ "main" ]
   workflow_dispatch:
 
 permissions:
@@ -16,191 +15,191 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4.2.2
+    - name: Checkout repository
+      uses: actions/checkout@v4.2.2
 
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4.7.0
-        with:
-          java-version: "21"
-          distribution: "temurin"
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4.7.0
+      with:
+        java-version: '21'
+        distribution: 'temurin'
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v4
 
-      # STEP 1: Decode permanent keystore
-      - name: Prepare Permanent Signing Keystore
-        id: signing_key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
+    # Prepare permanent signing keystore:
+    # 1. Accepts KEYSTORE_BASE64 (or SIGNING_KEY, KEYSTORE, RELEASE_KEYSTORE).
+    # 2. If no custom secret is provided, falls back to permanent debug.keystore.base64.
+    # 3. Uses keytool to auto-detect store password and existing key aliases.
+    # 4. Aligns the alias name to 'upload' (required by app/build.gradle.kts release signingConfig).
+    # 5. Verifies the private key is 100% accessible before packaging.
+    - name: Prepare Permanent Signing Keystore
+      id: signing_key
+      env:
+        SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEY || secrets.KEYSTORE || secrets.RELEASE_KEYSTORE }}
+        SECRET_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD }}
+        SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ALIAS }}
+        SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.KEY_PASS }}
+      run: |
+        set -e
+        KEYSTORE_OUT="$RUNNER_TEMP/permanent-signing.keystore"
+        rm -f "$KEYSTORE_OUT"
 
-          KEYSTORE_OUT="$RUNNER_TEMP/permanent-signing.keystore"
+        if [ -n "$SECRET_KEYSTORE_BASE64" ]; then
+          echo "Decoding custom signing key from GitHub Actions secrets..."
+          printf '%s' "$SECRET_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KEYSTORE_OUT"
+        elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+          echo "Using permanent repository keystore (debug.keystore.base64)..."
+          tr -d '\n\r ' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 --decode > "$KEYSTORE_OUT"
+        elif [ -f "$GITHUB_WORKSPACE/debug.keystore" ]; then
+          echo "Using repository debug.keystore..."
+          cp "$GITHUB_WORKSPACE/debug.keystore" "$KEYSTORE_OUT"
+        else
+          echo "Error: No permanent signing keystore found."
+          exit 1
+        fi
 
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" \
-              | tr -d '\n\r ' \
-              | base64 --decode > "$KEYSTORE_OUT"
+        if [ ! -s "$KEYSTORE_OUT" ]; then
+          echo "Error: Decoded keystore file is empty."
+          exit 1
+        fi
 
-            echo "source=secret" >> "$GITHUB_OUTPUT"
-            echo "Using GitHub Actions signing keystore."
+        # 1. Determine and verify store password
+        PASSWORDS_TO_TRY=()
+        if [ -n "$SECRET_STORE_PASSWORD" ]; then
+          PASSWORDS_TO_TRY+=("$SECRET_STORE_PASSWORD")
+        fi
+        if [ -n "$SECRET_KEY_PASSWORD" ]; then
+          PASSWORDS_TO_TRY+=("$SECRET_KEY_PASSWORD")
+        fi
+        PASSWORDS_TO_TRY+=("android" "")
 
-          elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
-            tr -d '\n\r ' < "$GITHUB_WORKSPACE/debug.keystore.base64" \
-              | base64 --decode > "$KEYSTORE_OUT"
-
-            echo "source=repo_debug" >> "$GITHUB_OUTPUT"
-            echo "Using repository debug keystore."
-
-          else
-            echo "ERROR: No signing keystore found."
-            exit 1
+        STORE_PASS=""
+        for P in "${PASSWORDS_TO_TRY[@]}"; do
+          if keytool -list -keystore "$KEYSTORE_OUT" -storepass "$P" > /dev/null 2>&1; then
+            STORE_PASS="$P"
+            break
           fi
+        done
 
-          if [ ! -s "$KEYSTORE_OUT" ]; then
-            echo "ERROR: Decoded keystore is empty."
-            exit 1
+        if [ -z "$STORE_PASS" ] && [ "${#PASSWORDS_TO_TRY[@]}" -gt 0 ]; then
+          echo "Error: Could not open keystore with provided password. Please check KEYSTORE_PASSWORD."
+          exit 1
+        fi
+        echo "Keystore store password verified."
+
+        # 2. Extract existing aliases
+        ALIASES=$(keytool -list -v -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" 2>/dev/null | grep "^Alias name:" | sed 's/^Alias name: //g' | xargs)
+        echo "Found alias(es) in keystore: $ALIASES"
+
+        if [ -z "$ALIASES" ]; then
+          echo "Error: Keystore contains no entries."
+          exit 1
+        fi
+
+        # 3. Determine selected source alias
+        TARGET_ALIAS=""
+        if [ -n "$SECRET_KEY_ALIAS" ] && echo "$ALIASES" | grep -qw "$SECRET_KEY_ALIAS"; then
+          TARGET_ALIAS="$SECRET_KEY_ALIAS"
+        else
+          TARGET_ALIAS=$(echo "$ALIASES" | awk '{print $1}')
+        fi
+        echo "Source alias: $TARGET_ALIAS"
+
+        # 4. Determine key password
+        KEY_PASS=""
+        KEY_PASS_CANDIDATES=()
+        if [ -n "$SECRET_KEY_PASSWORD" ]; then
+          KEY_PASS_CANDIDATES+=("$SECRET_KEY_PASSWORD")
+        fi
+        KEY_PASS_CANDIDATES+=("$STORE_PASS" "android" "")
+        for KP in "${KEY_PASS_CANDIDATES[@]}"; do
+          if keytool -certreq -alias "$TARGET_ALIAS" -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" -keypass "$KP" -file /dev/null > /dev/null 2>&1; then
+            KEY_PASS="$KP"
+            break
           fi
+        done
 
-          echo "Keystore decoded successfully."
-          echo "File size: $(stat -c%s "$KEYSTORE_OUT") bytes."
+        if [ -z "$KEY_PASS" ]; then
+          KEY_PASS="$STORE_PASS"
+        fi
 
-      # STEP 2: VERIFY KEYSTORE AND ALIAS
-      - name: Verify Signing Keystore
-        env:
-          SIGNING_SOURCE: ${{ steps.signing_key.outputs.source }}
-          SECRET_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
+        # 5. Ensure alias name is 'upload' as required by app/build.gradle.kts release signingConfig
+        if [ "$TARGET_ALIAS" != "upload" ]; then
+          echo "Aligning keystore alias from '$TARGET_ALIAS' to 'upload'..."
+          keytool -changealias \
+            -alias "$TARGET_ALIAS" \
+            -destalias "upload" \
+            -keystore "$KEYSTORE_OUT" \
+            -storepass "$STORE_PASS" \
+            -keypass "$KEY_PASS" 2>/dev/null || \
+          keytool -changealias \
+            -alias "$TARGET_ALIAS" \
+            -destalias "upload" \
+            -keystore "$KEYSTORE_OUT" \
+            -storepass "$STORE_PASS" \
+            -keypass "$STORE_PASS"
+          echo "Alias successfully set to 'upload'."
+        fi
 
-          KEYSTORE_OUT="$RUNNER_TEMP/permanent-signing.keystore"
+        # 6. Verify that 'upload' key is fully readable and test-certifiable
+        keytool -certreq -alias "upload" -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" -keypass "$KEY_PASS" -file /dev/null
+        echo "Keystore verified: key 'upload' is fully accessible."
 
-          if [ "$SIGNING_SOURCE" = "secret" ]; then
-            STORE_PASSWORD="$SECRET_STORE_PASSWORD"
-            KEY_ALIAS="${SECRET_KEY_ALIAS:-upload}"
-            KEY_PASSWORD="${SECRET_KEY_PASSWORD:-$STORE_PASSWORD}"
-            STORE_TYPE="PKCS12"
+        # Pass values securely to subsequent steps via GITHUB_ENV
+        echo "KEYSTORE_PATH=$KEYSTORE_OUT" >> "$GITHUB_ENV"
+        echo "STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+        echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
 
-            if [ -z "$STORE_PASSWORD" ]; then
-              echo "ERROR: KEYSTORE_PASSWORD is missing."
-              exit 1
-            fi
-          else
-            STORE_PASSWORD="android"
-            KEY_ALIAS="androiddebugkey"
-            KEY_PASSWORD="android"
-            STORE_TYPE=""
-          fi
+    - name: Build Permanently Signed APK
+      run: |
+        chmod +x ./gradlew
+        ./gradlew assembleRelease \
+          -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+          -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
+          -Pandroid.injected.signing.key.alias="upload" \
+          -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
 
-          echo "Checking keystore..."
+    - name: Verify Signed APK
+      run: |
+        APK_PATH=$(find app/build/outputs/apk/release -maxdepth 2 -name "*.apk" ! -name "*-unsigned.apk" | head -n 1)
+        if [ -z "$APK_PATH" ]; then
+          echo "Error: No release APK found!"
+          exit 1
+        fi
+        echo "Found APK at: $APK_PATH"
 
-          if [ -n "$STORE_TYPE" ]; then
-            keytool -list \
-              -keystore "$KEYSTORE_OUT" \
-              -storetype "$STORE_TYPE" \
-              -storepass "$STORE_PASSWORD" \
-              -alias "$KEY_ALIAS" > /dev/null
-          else
-            keytool -list \
-              -keystore "$KEYSTORE_OUT" \
-              -storepass "$STORE_PASSWORD" \
-              -alias "$KEY_ALIAS" > /dev/null
-          fi
+        # Locate apksigner in Android SDK
+        APKSIGNER=$(find "${ANDROID_HOME:-/opt/android/sdk}"/build-tools -name apksigner 2>/dev/null | sort -V | tail -n 1)
+        if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+          echo "Verifying signature with $APKSIGNER..."
+          $APKSIGNER verify --verbose "$APK_PATH"
+        else
+          echo "apksigner not found in SDK path, checking zip alignment..."
+          unzip -l "$APK_PATH" | grep "META-INF" || true
+        fi
 
-          echo "SUCCESS: Keystore opened and alias exists."
+    - name: Upload APK as Workflow Artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-apk
+        path: app/build/outputs/apk/release/*.apk
+        if-no-files-found: error
 
-          # Verify that the private key can also be accessed.
-          echo "Checking private key..."
+    - name: Clean Up Decoded Keystore
+      if: always()
+      run: |
+        rm -f "$RUNNER_TEMP/permanent-signing.keystore"
 
-          if [ -n "$STORE_TYPE" ]; then
-            keytool -certreq \
-              -keystore "$KEYSTORE_OUT" \
-              -storetype "$STORE_TYPE" \
-              -storepass "$STORE_PASSWORD" \
-              -keypass "$KEY_PASSWORD" \
-              -alias "$KEY_ALIAS" \
-              -file "$RUNNER_TEMP/keystore-check.csr" \
-              -noprompt > /dev/null
-          else
-            keytool -certreq \
-              -keystore "$KEYSTORE_OUT" \
-              -storepass "$STORE_PASSWORD" \
-              -keypass "$KEY_PASSWORD" \
-              -alias "$KEY_ALIAS" \
-              -file "$RUNNER_TEMP/keystore-check.csr" \
-              -noprompt > /dev/null
-          fi
-
-          rm -f "$RUNNER_TEMP/keystore-check.csr"
-
-          echo "SUCCESS: Private key is accessible."
-          echo "Keystore verification completed."
-
-      # STEP 3: BUILD SIGNED APK
-      - name: Build Permanently Signed APK
-        env:
-          SIGNING_SOURCE: ${{ steps.signing_key.outputs.source }}
-          SECRET_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-
-          KEYSTORE_OUT="$RUNNER_TEMP/permanent-signing.keystore"
-
-          if [ "$SIGNING_SOURCE" = "secret" ]; then
-            EFFECTIVE_STORE_PASSWORD="$SECRET_STORE_PASSWORD"
-            EFFECTIVE_KEY_ALIAS="${SECRET_KEY_ALIAS:-upload}"
-            EFFECTIVE_KEY_PASSWORD="${SECRET_KEY_PASSWORD:-$SECRET_STORE_PASSWORD}"
-          else
-            EFFECTIVE_STORE_PASSWORD="android"
-            EFFECTIVE_KEY_ALIAS="androiddebugkey"
-            EFFECTIVE_KEY_PASSWORD="android"
-          fi
-
-          export KEYSTORE_PATH="$KEYSTORE_OUT"
-          export STORE_PASSWORD="$EFFECTIVE_STORE_PASSWORD"
-          export KEY_PASSWORD="$EFFECTIVE_KEY_PASSWORD"
-
-          chmod +x ./gradlew
-
-          ./gradlew assembleRelease \
-            -Pandroid.injected.signing.store.file="$KEYSTORE_OUT" \
-            -Pandroid.injected.signing.store.password="$EFFECTIVE_STORE_PASSWORD" \
-            -Pandroid.injected.signing.key.alias="$EFFECTIVE_KEY_ALIAS" \
-            -Pandroid.injected.signing.key.password="$EFFECTIVE_KEY_PASSWORD"
-
-      # STEP 4: CLEANUP
-      - name: Clean Up Decoded Keystore
-        if: always()
-        run: |
-          rm -f "$RUNNER_TEMP/permanent-signing.keystore"
-          rm -f "$RUNNER_TEMP/keystore-check.csr"
-
-      # STEP 5: UPLOAD APK
-      - name: Upload APK to Release
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          APK_PATH=$(find app/build/outputs/apk/release \
-            -maxdepth 2 \
-            -name "*.apk" \
-            ! -name "*-unsigned.apk" \
-            | head -n 1)
-
-          if [ -z "$APK_PATH" ]; then
-            echo "ERROR: No signed APK found."
-            exit 1
-          fi
-
-          gh release create "dev-build" "$APK_PATH" \
-            --title "Latest Dev Build" \
-            --notes "Automated APK build signed with permanent keystore" \
-            --prerelease || \
-          gh release upload "dev-build" "$APK_PATH" --clobber
+    - name: Upload APK to Release
+      if: github.event_name != 'pull_request'
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        APK_PATH=$(find app/build/outputs/apk/release -maxdepth 2 -name "*.apk" ! -name "*-unsigned.apk" | head -n 1)
+        if [ -z "$APK_PATH" ]; then
+          echo "No signed release APK found!"
+          exit 1
+        fi
+        gh release create "dev-build" "$APK_PATH" --title "Latest Dev Build" --notes "Automated APK build signed with permanent keystore" --prerelease || \
+        gh release upload "dev-build" "$APK_PATH" --clobber
