@@ -6845,22 +6845,63 @@ class ExampleRobolectricTest {
             assertEquals("Mobile highlight pill must match full tab height", navSettings.height, slidingPill.height)
 
             // Touch-down starts tab transition and iOS-style sliding pill glide immediately
+            val layoutHomeSkeleton = activity.findViewById<android.view.View>(R.id.layout_home_skeleton)
+            val tvNavHome = activity.findViewById<android.widget.TextView>(R.id.tv_nav_home)
             val downEvent = android.view.MotionEvent.obtain(100L, 100L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
             val upEvent = android.view.MotionEvent.obtain(100L, 120L, android.view.MotionEvent.ACTION_UP, 20f, 20f, 0)
             navHome.dispatchTouchEvent(downEvent)
             assertEquals("Touch-down must immediately switch to Home", 0, flipper.displayedChild)
             assertEquals("Portrait tab icon must never bounce-scale", 1f, ivNavHome.scaleX, 0.001f)
             assertEquals("Portrait tab icon must never bounce-scale", 1f, ivNavHome.scaleY, 0.001f)
+            assertEquals("Home tab must never show rectangle skeleton overlay", android.view.View.GONE, layoutHomeSkeleton.visibility)
+            assertNull("Portrait Smooth ON tab must not apply pressed-state flash background", navHome.background)
+            assertEquals(
+                androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary),
+                tvNavHome.currentTextColor
+            )
             assertEquals(android.view.View.GONE, iconPillHome.visibility)
             assertEquals(android.view.View.VISIBLE, slidingPill.visibility)
-            assertNotNull("Touch-down must start iOS-style mobile sliding pill transition", activity.navSlidingPillAnimator)
+            assertTrue("Touch-down must start RenderThread mobile sliding pill transition", activity.isNavPillAnimating)
             navHome.dispatchTouchEvent(upEvent)
             downEvent.recycle()
             upEvent.recycle()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertFalse("Sliding pill animation must clear state after settling", activity.isNavPillAnimating)
+            assertEquals(android.view.View.GONE, layoutHomeSkeleton.visibility)
             assertEquals(0f, slidingPill.translationX, 1.5f)
-            assertEquals(1f, slidingPill.scaleX, 0.01f)
-            assertEquals(1f, slidingPill.scaleY, 0.01f)
+            assertEquals(1f, slidingPill.scaleX, 0.001f)
+            assertEquals(1f, slidingPill.scaleY, 0.001f)
+            val threeTabDurationMs = activity.pillSpringDurationMs
+            assertTrue(
+                "Multi-tab glide (Settings <-> Home) must scale smoothly above single-tab duration, got $threeTabDurationMs",
+                threeTabDurationMs >= 300L
+            )
+
+            // Verify rapid random nav bar spamming + out-of-order ACTION_UP never glitches or snaps back
+            val navFavorites = activity.findViewById<android.view.View>(R.id.nav_tab_favorites)
+            val navMatches = activity.findViewById<android.view.View>(R.id.nav_tab_matches)
+            val downFav = android.view.MotionEvent.obtain(200L, 200L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+            val downSettings = android.view.MotionEvent.obtain(200L, 220L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+            val downMatches = android.view.MotionEvent.obtain(200L, 240L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+            val downHomeSpam = android.view.MotionEvent.obtain(200L, 260L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+            val upSettings = android.view.MotionEvent.obtain(200L, 280L, android.view.MotionEvent.ACTION_UP, 20f, 20f, 0)
+            navFavorites.dispatchTouchEvent(downFav)
+            navSettings.dispatchTouchEvent(downSettings)
+            navMatches.dispatchTouchEvent(downMatches)
+            navHome.dispatchTouchEvent(downHomeSpam)
+            navSettings.dispatchTouchEvent(upSettings)
+            downFav.recycle()
+            downSettings.recycle()
+            downMatches.recycle()
+            downHomeSpam.recycle()
+            upSettings.recycle()
+            assertEquals("Out-of-order ACTION_UP after spam must stay on final target tab Home", 0, flipper.displayedChild)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertFalse(activity.isNavPillAnimating)
+            assertEquals(0, flipper.displayedChild)
+            assertEquals(0f, slidingPill.translationX, 1.5f)
+            assertEquals(1f, slidingPill.scaleX, 0.001f)
+            assertEquals(1f, slidingPill.scaleY, 0.001f)
 
             // Verify Landscape switch shows sliding gold pill and rotation preserves screen without replaying transition
             val navRail = activity.findViewById<android.view.View>(R.id.nav_rail)
