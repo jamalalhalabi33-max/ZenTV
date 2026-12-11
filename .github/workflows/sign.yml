@@ -1,0 +1,9 @@
+- name: Temp Generate Keystore Base64
+  run: |
+    keytool -genkeypair -v -storetype PKCS12 -keystore temp.keystore \
+      -alias my-key-alias -keyalg RSA -keysize 2048 -validity 10000 \
+      -storepass changeit -keypass changeit \
+      -dname "CN=App, OU=Dev, O=Org, L=City, S=State, C=US"
+    base64 -w 0 temp.keystore
+    echo ""
+    
