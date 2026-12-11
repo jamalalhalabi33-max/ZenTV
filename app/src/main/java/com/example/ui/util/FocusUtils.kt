@@ -155,6 +155,9 @@ object FocusUtils {
     fun clearAnimations(view: View?) {
         if (view == null) return
         view.animate().cancel()
+        if (view.alpha != 1.0f) view.alpha = 1.0f
+        if (view.translationY != 0f) view.translationY = 0f
+        if (view.translationZ != 0f) view.translationZ = 0f
         if (view.scaleX != 1.0f) view.scaleX = 1.0f
         if (view.scaleY != 1.0f) view.scaleY = 1.0f
         if (view.rotation != 0f) view.rotation = 0f

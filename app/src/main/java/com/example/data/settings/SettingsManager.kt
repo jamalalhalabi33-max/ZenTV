@@ -118,7 +118,7 @@ class SettingsManager(private val context: Context) {
         prefs.edit().putString(KEY_MATCH_SOURCE_MODE, mode.name).apply()
     }
 
-    fun isSmoothAnimationsEnabled(): Boolean = prefs.getBoolean(KEY_SMOOTH_ANIMATIONS_ENABLED, false)
+    fun isSmoothAnimationsEnabled(): Boolean = prefs.getBoolean(KEY_SMOOTH_ANIMATIONS_ENABLED, true)
 
     fun setSmoothAnimationsEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SMOOTH_ANIMATIONS_ENABLED, enabled).apply()

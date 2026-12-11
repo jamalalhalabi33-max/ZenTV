@@ -13,6 +13,7 @@ import android.os.VibratorManager
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.Interpolator
@@ -46,7 +47,7 @@ import kotlin.math.sqrt
 object ZenMotion {
 
     @Volatile
-    var isSmoothEnabled: Boolean = false
+    var isSmoothEnabled: Boolean = true
         private set
 
     fun setEnabled(enabled: Boolean) {
@@ -275,13 +276,14 @@ object ZenMotion {
     }
 
     /**
-     * Soft iOS-style rubber-band displacement formula:
-     * (1 - 1 / ((offset * 0.55 / dim) + 1)) * dim
+     * Organic, physical elastic displacement formula:
+     * Resistance builds smoothly with pull distance without hitting an abrupt clamp or artificial wall.
      */
     fun rubberBandDistance(offsetPx: Float, dimensionPx: Float): Float {
         if (dimensionPx <= 0f || offsetPx == 0f) return 0f
         val absOffset = abs(offsetPx)
-        val damped = (1f - (1f / ((absOffset * RUBBER_BAND_CONSTANT / dimensionPx) + 1f))) * dimensionPx
+        val tension = 1f / (1f + (absOffset / (dimensionPx * 0.42f)))
+        val damped = absOffset * 0.45f * tension
         return if (offsetPx < 0f) -damped else damped
     }
 
@@ -320,7 +322,7 @@ object ZenMotion {
         if (count <= 0) return
         val offsetY = rv.computeVerticalScrollOffset()
         if (offsetY <= 0) return
-        if (isSmoothEnabled && rv.height > 0) {
+        if (isSmoothEnabled && !MobileScreenHelper.isTelevisionDevice(rv.context) && rv.height > 0) {
             // Jump close first if very far down (1000s of channels) so smoothScroll takes <= 300ms cleanly
             val maxSmoothDist = (rv.height * 2.5f).toInt().coerceAtLeast(800)
             if (offsetY > maxSmoothDist) {
@@ -340,87 +342,350 @@ object ZenMotion {
     }
 
     /**
-     * Attaches weighted smooth deceleration fling & ultra-lightweight 0.55f rubber-band edge pull
-     * to a RecyclerView. Zero allocations per scroll frame, safe for 1GB 32-bit Amlogic TV boxes.
+     * Mobile-only refined kinetic scrolling & natural organic elastic bounce.
+     * Strictly NO-OPs on Android TV devices so TV D-pad and focus scrolling stay 100% native.
      */
     fun attachSmoothScrollPhysics(rv: RecyclerView) {
+        if (MobileScreenHelper.isTelevisionDevice(rv.context)) {
+            if (rv.onFlingListener is ZenFlingListener) {
+                rv.onFlingListener = null
+            }
+            rv.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            return
+        }
+
+        // Disable platform EdgeEffect on mobile to eliminate double-stretch shader conflict & GPU lag
+        rv.overScrollMode = View.OVER_SCROLL_NEVER
+
         val prevListener = rv.onFlingListener
-        if (prevListener is ZenFlingListener) return
+        if (prevListener !is ZenFlingListener) {
+            rv.onFlingListener = ZenFlingListener(rv)
+        }
 
-        rv.onFlingListener = ZenFlingListener(rv)
-
-        // Lightweight touch over-pull rubber-band on translationY only when Smooth animations is ON
+        val touchSlop = ViewConfiguration.get(rv.context).scaledTouchSlop.toFloat()
+        var downX = 0f
         var downY = 0f
-        var dragging = false
-        var overPullPx = 0f
-        rv.addOnItemTouchListener(object : RecyclerView.SimpleOnItemTouchListener() {
-            override fun onInterceptTouchEvent(recyclerView: RecyclerView, e: MotionEvent): Boolean {
-                if (!isSmoothEnabled) {
-                    if (dragging || overPullPx != 0f) {
-                        dragging = false
-                        overPullPx = 0f
-                        recyclerView.animate().cancel()
+        var lastY = 0f
+        var accumulatedPull = 0f
+        var isOverPulling = false
+        var overPullDirection = 0 // 1 = top bounce (pulling down), -1 = bottom bounce (pulling up)
+        var wasAtTopOnDown = false
+        var wasAtBottomOnDown = false
+
+        val resetOverPullImmediate = { recyclerView: RecyclerView ->
+            isOverPulling = false
+            overPullDirection = 0
+            accumulatedPull = 0f
+            if (recyclerView.translationY != 0f) {
+                recyclerView.animate().cancel()
+                recyclerView.translationY = 0f
+            }
+        }
+
+        val finishOverPull = { recyclerView: RecyclerView ->
+            isOverPulling = false
+            overPullDirection = 0
+            accumulatedPull = 0f
+            if (recyclerView.translationY != 0f) {
+                val dist = abs(recyclerView.translationY)
+                val h = recyclerView.height.toFloat().coerceAtLeast(300f)
+                // Natural critical-damping snap-back without cheap bouncy overshoot
+                val snapDurationMs = (120f + (dist / (h * 0.12f).coerceAtLeast(1f)) * 80f)
+                    .toLong()
+                    .coerceIn(120L, 200L)
+                recyclerView.animate()
+                    .translationY(0f)
+                    .setDuration(snapDurationMs)
+                    .setInterpolator(DECELERATE_INTERPOLATOR)
+                    .withEndAction {
                         recyclerView.translationY = 0f
                     }
+                    .start()
+            }
+        }
+
+        // Prevent detached / recycled children from ever retaining partial stagger alpha or translationY
+        rv.addOnChildAttachStateChangeListener(object : RecyclerView.OnChildAttachStateChangeListener {
+            override fun onChildViewAttachedToWindow(view: View) {}
+            override fun onChildViewDetachedFromWindow(view: View) {
+                if (view.alpha != 1f || view.translationY != 0f) {
+                    view.animate().cancel()
+                    view.alpha = 1f
+                    view.translationY = 0f
+                }
+            }
+        })
+
+        // Cancel edge-pull animations cleanly when RecyclerView detaches or scrolls programmatically
+        rv.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                resetOverPullImmediate(rv)
+                resetRecyclerStagger(rv)
+            }
+        })
+
+        rv.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                if (newState == RecyclerView.SCROLL_STATE_SETTLING &&
+                    (accumulatedPull != 0f || recyclerView.translationY != 0f)
+                ) {
+                    resetOverPullImmediate(recyclerView)
+                }
+            }
+        })
+
+        // High-performance natural elastic bounce (intercepts when pulling past edge so children don't press/stuck)
+        // Works seamlessly on long lists AND short lists (e.g. 2 rows on Matches tab) without zero-out cancel bugs
+        rv.addOnItemTouchListener(object : RecyclerView.OnItemTouchListener {
+            override fun onInterceptTouchEvent(recyclerView: RecyclerView, e: MotionEvent): Boolean {
+                if (!isSmoothEnabled || MobileScreenHelper.isTelevisionDevice(recyclerView.context)) {
+                    resetOverPullImmediate(recyclerView)
                     return false
                 }
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        downX = e.x
+                        downY = e.y
+                        lastY = e.y
+                        isOverPulling = false
+                        overPullDirection = 0
+                        accumulatedPull = 0f
+                        wasAtTopOnDown = !recyclerView.canScrollVertically(-1)
+                        wasAtBottomOnDown = !recyclerView.canScrollVertically(1)
                         if (recyclerView.translationY != 0f) {
                             recyclerView.animate().cancel()
-                            overPullPx = recyclerView.translationY
+                            recyclerView.translationY = 0f
                         }
-                        downY = e.y
-                        dragging = false
+                        recyclerView.stopScroll()
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dy = e.y - downY
-                        if (dy > 8f) {
-                            if (!recyclerView.canScrollVertically(-1)) {
-                                dragging = true
-                                val h = recyclerView.height.toFloat().coerceAtLeast(300f)
-                                val clamped = rubberBandDistance(dy * 0.34f, h).coerceAtMost(h * 0.08f)
-                                overPullPx = clamped
-                                recyclerView.translationY = clamped
-                            } else if (overPullPx != 0f) {
-                                overPullPx = 0f
-                                dragging = false
-                                recyclerView.translationY = 0f
-                            }
-                        } else if (dy < -8f) {
-                            if (!recyclerView.canScrollVertically(1)) {
-                                dragging = true
-                                val h = recyclerView.height.toFloat().coerceAtLeast(300f)
-                                val clamped = rubberBandDistance(dy * 0.34f, h).coerceAtLeast(-h * 0.08f)
-                                overPullPx = clamped
-                                recyclerView.translationY = clamped
-                            } else if (overPullPx != 0f) {
-                                overPullPx = 0f
-                                dragging = false
-                                recyclerView.translationY = 0f
+                        val dx = e.x - downX
+                        val stepY = e.y - lastY
+                        lastY = e.y
+
+                        if (!isOverPulling) {
+                            if (abs(dy) > abs(dx) && (abs(dy) > touchSlop || abs(stepY) > touchSlop)) {
+                                val canScrollUp = recyclerView.canScrollVertically(-1)
+                                val canScrollDown = recyclerView.canScrollVertically(1)
+
+                                val pullingDownAtTop = (dy > 0f || stepY > 0f) && !canScrollUp
+                                val pullingUpAtBottom = (dy < 0f || stepY < 0f) && !canScrollDown
+
+                                if (pullingDownAtTop) {
+                                    isOverPulling = true
+                                    overPullDirection = 1
+                                    accumulatedPull = if (wasAtTopOnDown) (dy - touchSlop).coerceAtLeast(0f) else stepY
+                                    val h = recyclerView.height.toFloat().coerceAtLeast(300f)
+                                    recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                    return true
+                                } else if (pullingUpAtBottom) {
+                                    isOverPulling = true
+                                    overPullDirection = -1
+                                    accumulatedPull = if (wasAtBottomOnDown) (dy + touchSlop).coerceAtMost(0f) else stepY
+                                    val h = recyclerView.height.toFloat().coerceAtLeast(300f)
+                                    recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                    return true
+                                }
                             }
                         }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (overPullPx != 0f || recyclerView.translationY != 0f) {
-                            overPullPx = 0f
-                            dragging = false
-                            recyclerView.animate()
-                                .translationY(0f)
-                                .setDuration(240L)
-                                .setInterpolator(SPRING_SNAPPY_INTERPOLATOR)
-                                .start()
-                        }
+                        finishOverPull(recyclerView)
                     }
                 }
-                return false
+                return isOverPulling
+            }
+
+            override fun onTouchEvent(recyclerView: RecyclerView, e: MotionEvent) {
+                if (!isSmoothEnabled || MobileScreenHelper.isTelevisionDevice(recyclerView.context)) {
+                    resetOverPullImmediate(recyclerView)
+                    return
+                }
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_MOVE -> {
+                        val stepY = e.y - lastY
+                        lastY = e.y
+
+                        if (!isOverPulling) {
+                            val dy = e.y - downY
+                            val dx = e.x - downX
+                            if (abs(dy) > abs(dx) && (abs(dy) > touchSlop || abs(stepY) > touchSlop)) {
+                                val canScrollUp = recyclerView.canScrollVertically(-1)
+                                val canScrollDown = recyclerView.canScrollVertically(1)
+                                if ((dy > 0f || stepY > 0f) && !canScrollUp) {
+                                    isOverPulling = true
+                                    overPullDirection = 1
+                                    accumulatedPull = if (wasAtTopOnDown) (dy - touchSlop).coerceAtLeast(0f) else stepY
+                                } else if ((dy < 0f || stepY < 0f) && !canScrollDown) {
+                                    isOverPulling = true
+                                    overPullDirection = -1
+                                    accumulatedPull = if (wasAtBottomOnDown) (dy + touchSlop).coerceAtMost(0f) else stepY
+                                }
+                            }
+                        }
+
+                        if (isOverPulling) {
+                            accumulatedPull += stepY
+                            val canScrollUp = recyclerView.canScrollVertically(-1)
+                            val canScrollDown = recyclerView.canScrollVertically(1)
+
+                            if (overPullDirection == 1) {
+                                if (accumulatedPull <= 0f) {
+                                    if (!canScrollDown) {
+                                        // Content fits within viewport (e.g. 2 rows on Matches):
+                                        // Allow seamless zero-crossing into upward pull
+                                        if (accumulatedPull < 0f) {
+                                            overPullDirection = -1
+                                            val h = recyclerView.height.toFloat().coerceAtLeast(300f)
+                                            recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                        } else {
+                                            accumulatedPull = 0f
+                                            recyclerView.translationY = 0f
+                                        }
+                                    } else {
+                                        // Normal scrollable content: return to 0 and exit overpull so list can scroll down
+                                        accumulatedPull = 0f
+                                        recyclerView.translationY = 0f
+                                        isOverPulling = false
+                                        overPullDirection = 0
+                                        return
+                                    }
+                                } else {
+                                    val h = recyclerView.height.toFloat().coerceAtLeast(300f)
+                                    recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                }
+                            } else if (overPullDirection == -1) {
+                                if (accumulatedPull >= 0f) {
+                                    if (!canScrollUp) {
+                                        // Content fits within viewport (e.g. 2 rows on Matches):
+                                        // Allow seamless zero-crossing into downward pull
+                                        if (accumulatedPull > 0f) {
+                                            overPullDirection = 1
+                                            val h = recyclerView.height.toFloat().coerceAtLeast(300f)
+                                            recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                        } else {
+                                            accumulatedPull = 0f
+                                            recyclerView.translationY = 0f
+                                        }
+                                    } else {
+                                        // Normal scrollable content: return to 0 and exit overpull so list can scroll up
+                                        accumulatedPull = 0f
+                                        recyclerView.translationY = 0f
+                                        isOverPulling = false
+                                        overPullDirection = 0
+                                        return
+                                    }
+                                } else {
+                                    val h = recyclerView.height.toFloat().coerceAtLeast(300f)
+                                    recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                }
+                            }
+                        }
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        finishOverPull(recyclerView)
+                    }
+                }
+            }
+
+            override fun onRequestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+                if (disallowIntercept && isOverPulling) {
+                    finishOverPull(rv)
+                }
             }
         })
     }
 
+    /**
+     * Attaches organic elastic bounce to non-scrollable containers (e.g. empty tab views).
+     * Mobile-only; NO-OP on TV devices.
+     */
+    fun attachViewElasticBounce(view: View) {
+        if (MobileScreenHelper.isTelevisionDevice(view.context)) return
+
+        val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
+        var downX = 0f
+        var downY = 0f
+        var lastY = 0f
+        var accumulatedPull = 0f
+        var isOverPulling = false
+
+        val finishPull = {
+            isOverPulling = false
+            accumulatedPull = 0f
+            if (view.translationY != 0f) {
+                val dist = abs(view.translationY)
+                val h = view.height.toFloat().coerceAtLeast(300f)
+                val snapDurationMs = (120f + (dist / (h * 0.12f).coerceAtLeast(1f)) * 80f)
+                    .toLong()
+                    .coerceIn(120L, 200L)
+                view.animate()
+                    .translationY(0f)
+                    .setDuration(snapDurationMs)
+                    .setInterpolator(DECELERATE_INTERPOLATOR)
+                    .withEndAction { view.translationY = 0f }
+                    .start()
+            }
+        }
+
+        view.setOnTouchListener { v, e ->
+            if (!isSmoothEnabled || MobileScreenHelper.isTelevisionDevice(v.context)) {
+                return@setOnTouchListener false
+            }
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = e.x
+                    downY = e.y
+                    lastY = e.y
+                    accumulatedPull = 0f
+                    isOverPulling = false
+                    if (v.translationY != 0f) {
+                        v.animate().cancel()
+                        v.translationY = 0f
+                    }
+                    false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dy = e.y - downY
+                    val dx = e.x - downX
+                    val stepY = e.y - lastY
+                    lastY = e.y
+
+                    if (!isOverPulling && abs(dy) > abs(dx) && (abs(dy) > touchSlop || abs(stepY) > touchSlop)) {
+                        isOverPulling = true
+                        accumulatedPull = if (dy > 0f) (dy - touchSlop).coerceAtLeast(0f) else (dy + touchSlop).coerceAtMost(0f)
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+
+                    if (isOverPulling) {
+                        accumulatedPull += stepY
+                        val h = v.height.toFloat().coerceAtLeast(300f)
+                        v.translationY = rubberBandDistance(accumulatedPull, h)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (isOverPulling || v.translationY != 0f) {
+                        finishPull()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                else -> false
+            }
+        }
+    }
+
     private class ZenFlingListener(private val rv: RecyclerView) : RecyclerView.OnFlingListener() {
         override fun onFling(velocityX: Int, velocityY: Int): Boolean {
-            if (!isSmoothEnabled) return false
+            if (!isSmoothEnabled || !rv.isAttachedToWindow || MobileScreenHelper.isTelevisionDevice(rv.context)) {
+                return false
+            }
             val lm = rv.layoutManager ?: return false
             val minFling = rv.minFlingVelocity
             val maxFling = rv.maxFlingVelocity
@@ -431,41 +696,64 @@ object ZenMotion {
             val vy = if (canV) velocityY.coerceIn(-maxFling, maxFling) else 0
             val vx = if (canH) velocityX.coerceIn(-maxFling, maxFling) else 0
 
-            val fastThresh = (1400f * rv.resources.displayMetrics.density)
-            val rateY = if (abs(vy) > fastThresh) FLING_RATE_FAST else FLING_RATE_NORMAL
-            val rateX = if (abs(vx) > fastThresh) FLING_RATE_FAST else FLING_RATE_NORMAL
-
-            // Weighted projection capped gently for TV hardware stability
-            val rawDy = projectFlingDistance(vy.toFloat(), rateY) * 0.34f
-            val rawDx = projectFlingDistance(vx.toFloat(), rateX) * 0.34f
-            val maxDistV = (rv.height * 4.5f).coerceAtLeast(1200f)
-            val maxDistH = (rv.width * 4.5f).coerceAtLeast(1200f)
+            // Values reduced by 75% so scrolling feels natural and much closer to original platform kinetic scrolling
+            val rawDy = projectFlingDistance(vy.toFloat(), FLING_RATE_NORMAL) * 0.085f
+            val rawDx = projectFlingDistance(vx.toFloat(), FLING_RATE_NORMAL) * 0.085f
+            val maxDistV = (rv.height * 1.125f).coerceAtLeast(300f)
+            val maxDistH = (rv.width * 1.125f).coerceAtLeast(300f)
             val dy = rawDy.coerceIn(-maxDistV, maxDistV).roundToInt()
             val dx = rawDx.coerceIn(-maxDistH, maxDistH).roundToInt()
             if (dx == 0 && dy == 0) return false
 
             val speed = maxOf(abs(vx), abs(vy)).toFloat()
-            val durationMs = (280f + (speed / maxFling.coerceAtLeast(1)) * 520f)
+            // Duration reduced by 75% for snappy, immediate kinetic stop without floaty glide
+            val durationMs = (70f + (speed / maxFling.coerceAtLeast(1)) * 130f)
                 .roundToInt()
-                .coerceIn(280, 820)
-            rv.smoothScrollBy(dx, dy, DECELERATE_INTERPOLATOR, durationMs)
+                .coerceIn(70, 205)
+            rv.smoothScrollBy(dx, dy, EASE_OUT_INTERPOLATOR, durationMs)
             return true
         }
     }
 
+    fun resetRecyclerStagger(rv: RecyclerView?) {
+        if (rv == null) return
+        if (rv.translationY != 0f) {
+            rv.animate().cancel()
+            rv.translationY = 0f
+        }
+        for (i in 0 until rv.childCount) {
+            val child = rv.getChildAt(i) ?: continue
+            if (child.alpha != 1f || child.translationY != 0f) {
+                child.animate().cancel()
+                child.alpha = 1f
+                child.translationY = 0f
+            }
+        }
+    }
+
     /**
-     * Staggers at most the first 3 visual rows of a RecyclerView (Landscape / TV only) using
-     * purely alpha + tiny translationY. Single-pass O(N), zero heap allocations.
+     * Staggers at most the first 3 visible rows of a RecyclerView (Landscape / TV only) using
+     * purely alpha + tiny translationY. Single-pass O(N), zero heap/FBO layer allocations.
      */
     fun applyLandscapeRowStagger(rv: RecyclerView?, density: Float) {
         if (rv == null || !isSmoothEnabled || rv.childCount == 0) return
         val maxShiftPx = 10f * density
-        val useLayer = rv.isAttachedToWindow
+        val minVisibleTop = rv.paddingTop
+        val maxVisibleBottom = rv.height - rv.paddingBottom
+        val checkViewportBounds = rv.height > 0
         var lastRowTop = Int.MIN_VALUE
         var rowIdx = -1
 
         for (i in 0 until rv.childCount) {
             val child = rv.getChildAt(i) ?: continue
+            if (checkViewportBounds && (child.bottom <= minVisibleTop || child.top >= maxVisibleBottom)) {
+                if (child.alpha != 1f || child.translationY != 0f) {
+                    child.animate().cancel()
+                    child.alpha = 1f
+                    child.translationY = 0f
+                }
+                continue
+            }
             val top = child.top
             if (lastRowTop == Int.MIN_VALUE || abs(top - lastRowTop) > 12) {
                 rowIdx++
@@ -483,16 +771,13 @@ object ZenMotion {
             val delayMs = rowIdx * LANDSCAPE_ROW_STAGGER_MS
             child.alpha = 0f
             child.translationY = maxShiftPx
-            val anim = child.animate()
+            child.animate()
                 .alpha(1f)
                 .translationY(0f)
                 .setStartDelay(delayMs)
                 .setDuration(LANDSCAPE_FADE_IN_MS)
                 .setInterpolator(DECELERATE_INTERPOLATOR)
-            if (useLayer) {
-                anim.withLayer()
-            }
-            anim.start()
+                .start()
         }
     }
 

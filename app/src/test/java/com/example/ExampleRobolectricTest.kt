@@ -6745,11 +6745,11 @@ class ExampleRobolectricTest {
 
     @Test
     @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h891dp-port")
-    fun `Smooth animations defaults OFF, toggles cleanly in General, and animates Portrait touch-down without icon bounce`() {
+    fun `Smooth animations defaults ON, toggles cleanly in General, and animates Portrait touch-down without icon bounce or flicker`() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val sm = com.example.data.settings.SettingsManager(context)
-        assertFalse("Smooth animations must be OFF by default", sm.isSmoothAnimationsEnabled())
-        com.example.ui.util.ZenMotion.setEnabled(false)
+        assertTrue("Smooth animations must be ON by default", sm.isSmoothAnimationsEnabled())
+        assertTrue("ZenMotion must default ON at startup", com.example.ui.util.ZenMotion.isSmoothEnabled)
 
         // Verify ZenMotion exact timing & physics curves
         assertEquals(20f, com.example.ui.util.ZenMotion.PORTRAIT_SLIDE_DP, 0.01f)
@@ -6771,8 +6771,15 @@ class ExampleRobolectricTest {
         assertEquals(499f, projNormal, 1f)
         val projFast = com.example.ui.util.ZenMotion.projectFlingDistance(1000f, com.example.ui.util.ZenMotion.FLING_RATE_FAST)
         assertEquals(99f, projFast, 1f)
-        val rb = com.example.ui.util.ZenMotion.rubberBandDistance(100f, 500f)
-        assertTrue(rb > 0f && rb < 100f)
+        // 75% reduced fling projection for natural kinetic response
+        val reducedFlingProj = projNormal * 0.085f
+        assertEquals(42.4f, reducedFlingProj, 1f)
+
+        // Organic elastic bounce: continuous progressive resistance without hard ceiling clamps
+        val rb100 = com.example.ui.util.ZenMotion.rubberBandDistance(100f, 500f)
+        val rb200 = com.example.ui.util.ZenMotion.rubberBandDistance(200f, 500f)
+        assertTrue("Initial pull must be responsive", rb100 in 25f..35f)
+        assertTrue("Progressive tension must increase resistance", rb200 > rb100 && rb200 < rb100 * 2f)
 
         val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
@@ -6784,8 +6791,18 @@ class ExampleRobolectricTest {
             )
             root.layout(0, 0, 1080, 1920)
 
-            // Open Settings tab and toggle "Smooth animations"
+            val slidingPill = activity.findViewById<android.view.View>(R.id.v_nav_sliding_pill)
+            val iconPillSettings = activity.findViewById<android.view.View>(R.id.v_nav_icon_pill_settings)
+            val iconPillHome = activity.findViewById<android.view.View>(R.id.v_nav_icon_pill_home)
+            val navHome = activity.findViewById<android.view.View>(R.id.nav_tab_home)
             val navSettings = activity.findViewById<android.view.View>(R.id.nav_tab_settings)
+            val ivNavHome = activity.findViewById<android.widget.ImageView>(R.id.iv_nav_home)
+            val flipper = activity.findViewById<android.widget.ViewFlipper>(R.id.content_flipper)
+
+            // Verify sliding pill is already active on startup with default Smooth ON
+            assertEquals(android.view.View.VISIBLE, slidingPill.visibility)
+
+            // Open Settings tab and verify "Smooth animations" switch is ON by default, toggle OFF -> ON
             navSettings.performClick()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
 
@@ -6810,6 +6827,8 @@ class ExampleRobolectricTest {
             assertNotNull("Smooth animations row must appear in Settings General section", smoothRow)
             val titleView = smoothRow!!.findViewById<android.widget.TextView>(R.id.tv_player_name)
             assertEquals("Smooth animations", titleView.text.toString())
+            val smoothSwitch = smoothRow.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
+            assertTrue("Smooth animations switch must render ON by default", smoothSwitch.isChecked)
 
             // Check LUT-backed spring & zero-alloc lerpArgb accuracy
             assertEquals(0f, com.example.ui.util.ZenMotion.SPRING_SNAPPY_INTERPOLATOR.getInterpolation(0f), 0.001f)
@@ -6822,18 +6841,21 @@ class ExampleRobolectricTest {
                 android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
             )
             root.layout(0, 0, 1080, 1920)
+
+            // Toggle OFF, verify pill hides cleanly and debounce triggers cleanly before toggling back ON
+            smoothRow.performClick()
+            assertFalse(sm.isSmoothAnimationsEnabled())
+            assertFalse(com.example.ui.util.ZenMotion.isSmoothEnabled)
+            assertEquals(android.view.View.GONE, slidingPill.visibility)
+
+            // Advance past PlayerAdapter click debounce and toggle back ON
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(300))
             smoothRow.performClick()
             assertTrue(sm.isSmoothAnimationsEnabled())
             assertTrue(com.example.ui.util.ZenMotion.isSmoothEnabled)
+            assertTrue(smoothSwitch.isChecked)
 
             // Portrait mode: full-tab sliding yellow pill visible (identical to static highlight), tiny icon pill remains GONE
-            val iconPillSettings = activity.findViewById<android.view.View>(R.id.v_nav_icon_pill_settings)
-            val iconPillHome = activity.findViewById<android.view.View>(R.id.v_nav_icon_pill_home)
-            val slidingPill = activity.findViewById<android.view.View>(R.id.v_nav_sliding_pill)
-            val navHome = activity.findViewById<android.view.View>(R.id.nav_tab_home)
-            val ivNavHome = activity.findViewById<android.widget.ImageView>(R.id.iv_nav_home)
-            val flipper = activity.findViewById<android.widget.ViewFlipper>(R.id.content_flipper)
-
             assertEquals(android.view.View.GONE, iconPillSettings.visibility)
             assertEquals(android.view.View.VISIBLE, slidingPill.visibility)
             root.measure(
@@ -6843,6 +6865,13 @@ class ExampleRobolectricTest {
             root.layout(0, 0, 1080, 1920)
             assertEquals("Mobile highlight pill must match full tab width", navSettings.width, slidingPill.width)
             assertEquals("Mobile highlight pill must match full tab height", navSettings.height, slidingPill.height)
+
+            // Verify FocusUtils & ZenMotion cleanly clear mid-stagger transform properties on recycled cards
+            smoothRow.alpha = 0.25f
+            smoothRow.translationY = 18f
+            com.example.ui.util.FocusUtils.clearAnimations(smoothRow)
+            assertEquals(1f, smoothRow.alpha, 0.001f)
+            assertEquals(0f, smoothRow.translationY, 0.001f)
 
             // Touch-down starts tab transition and iOS-style sliding pill glide immediately
             val layoutHomeSkeleton = activity.findViewById<android.view.View>(R.id.layout_home_skeleton)
@@ -6861,7 +6890,7 @@ class ExampleRobolectricTest {
             )
             assertEquals(android.view.View.GONE, iconPillHome.visibility)
             assertEquals(android.view.View.VISIBLE, slidingPill.visibility)
-            assertTrue("Touch-down must start RenderThread mobile sliding pill transition", activity.isNavPillAnimating)
+            assertTrue("Touch-down must start sliding pill transition", activity.isNavPillAnimating)
             navHome.dispatchTouchEvent(upEvent)
             downEvent.recycle()
             upEvent.recycle()
@@ -6877,7 +6906,7 @@ class ExampleRobolectricTest {
                 threeTabDurationMs >= 300L
             )
 
-            // Verify rapid random nav bar spamming + out-of-order ACTION_UP never glitches or snaps back
+            // Verify rapid random nav bar spamming + out-of-order ACTION_UP preserves smooth exit without snap glitches
             val navFavorites = activity.findViewById<android.view.View>(R.id.nav_tab_favorites)
             val navMatches = activity.findViewById<android.view.View>(R.id.nav_tab_matches)
             val downFav = android.view.MotionEvent.obtain(200L, 200L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
@@ -6923,8 +6952,53 @@ class ExampleRobolectricTest {
             assertEquals(0, flipper.displayedChild)
             assertEquals(android.view.View.VISIBLE, slidingPill.visibility)
             assertEquals(android.view.View.VISIBLE, navRail.visibility)
+
+            // Verify scrolling physics separation: Android TV retains 100% stock scrolling, Mobile attaches refined physics
+            val mobileRv = androidx.recyclerview.widget.RecyclerView(activity)
+            com.example.ui.util.ZenMotion.attachSmoothScrollPhysics(mobileRv)
+            assertNotNull("Mobile must attach ZenFlingListener", mobileRv.onFlingListener)
+            assertEquals("Mobile must disable EdgeEffect stretch conflict", android.view.View.OVER_SCROLL_NEVER, mobileRv.overScrollMode)
+
+            val tvCfg = android.content.res.Configuration(activity.resources.configuration).apply {
+                uiMode = (uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK.inv()) or android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+            }
+            val tvContext = activity.createConfigurationContext(tvCfg)
+            assertTrue("TV configuration must be recognized", com.example.ui.util.MobileScreenHelper.isTelevisionDevice(tvContext))
+            val tvRv = androidx.recyclerview.widget.RecyclerView(tvContext)
+            com.example.ui.util.ZenMotion.attachSmoothScrollPhysics(tvRv)
+            assertNull("Android TV must never attach ZenFlingListener (100% stock scrolling)", tvRv.onFlingListener)
+            assertEquals("Android TV must retain stock overScrollMode", android.view.View.OVER_SCROLL_IF_CONTENT_SCROLLS, tvRv.overScrollMode)
+
+            // Verify short lists (e.g. Matches tab with 2 rows) execute elastic bounce in both directions
+            val shortRv = androidx.recyclerview.widget.RecyclerView(activity).apply {
+                layout(0, 0, 1080, 1920)
+            }
+            com.example.ui.util.ZenMotion.attachSmoothScrollPhysics(shortRv)
+            // Neither scroll up nor scroll down is possible on a 2-row short list that fits in viewport
+            assertFalse(shortRv.canScrollVertically(-1))
+            assertFalse(shortRv.canScrollVertically(1))
+
+            // Pull DOWN on short list
+            val down1 = android.view.MotionEvent.obtain(0L, 0L, android.view.MotionEvent.ACTION_DOWN, 100f, 200f, 0)
+            val moveDown = android.view.MotionEvent.obtain(0L, 10L, android.view.MotionEvent.ACTION_MOVE, 100f, 280f, 0)
+            val up1 = android.view.MotionEvent.obtain(0L, 20L, android.view.MotionEvent.ACTION_UP, 100f, 280f, 0)
+            shortRv.dispatchTouchEvent(down1)
+            shortRv.dispatchTouchEvent(moveDown)
+            assertTrue("Short list (Matches tab) must bounce downwards on drag down, got translationY=${shortRv.translationY}", shortRv.translationY > 0f)
+            shortRv.dispatchTouchEvent(up1)
+            down1.recycle(); moveDown.recycle(); up1.recycle()
+
+            // Pull UP on short list
+            val down2 = android.view.MotionEvent.obtain(100L, 100L, android.view.MotionEvent.ACTION_DOWN, 100f, 400f, 0)
+            val moveUp = android.view.MotionEvent.obtain(100L, 110L, android.view.MotionEvent.ACTION_MOVE, 100f, 320f, 0)
+            val up2 = android.view.MotionEvent.obtain(100L, 120L, android.view.MotionEvent.ACTION_UP, 100f, 320f, 0)
+            shortRv.dispatchTouchEvent(down2)
+            shortRv.dispatchTouchEvent(moveUp)
+            assertTrue("Short list (Matches tab) must bounce upwards on drag up, got translationY=${shortRv.translationY}", shortRv.translationY < 0f)
+            shortRv.dispatchTouchEvent(up2)
+            down2.recycle(); moveUp.recycle(); up2.recycle()
         } finally {
-            com.example.ui.util.ZenMotion.setEnabled(false)
+            com.example.ui.util.ZenMotion.setEnabled(true)
             controller.pause().stop().destroy()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
         }

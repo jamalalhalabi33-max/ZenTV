@@ -344,6 +344,7 @@ class MatchPlayerUiController(
     }
 
     fun release() {
+        hudGroup.animate().cancel()
         runCatching { activeErrorDialog?.dismiss() }
         activeErrorDialog = null
         handler.removeCallbacksAndMessages(null)

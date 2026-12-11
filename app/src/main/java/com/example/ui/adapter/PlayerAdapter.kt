@@ -78,7 +78,7 @@ class PlayerAdapter(
     private var starterTab: StarterTab = StarterTab.FAVORITES
     private var matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT
     private var beinCategoryName: String = ""
-    private var smoothAnimationsEnabled: Boolean = false
+    private var smoothAnimationsEnabled: Boolean = true
     private var searchQuery: String = ""
     private var boundContext: Context? = null
     private var lastRowClickAtMs: Long = Long.MIN_VALUE
@@ -176,7 +176,7 @@ class PlayerAdapter(
         starterTab: StarterTab = StarterTab.FAVORITES,
         matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT,
         beinCategoryName: String = "",
-        smoothAnimationsEnabled: Boolean = false,
+        smoothAnimationsEnabled: Boolean = true,
         query: String = searchQuery
     ) {
         this.rawPlayers = newList
