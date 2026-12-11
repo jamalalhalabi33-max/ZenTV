@@ -5,6 +5,7 @@ on:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -26,31 +27,87 @@ jobs:
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v4
 
-    # Create a standard debug keystore on the runner
-    - name: Generate Temporary Debug Keystore
+    # Decode ONE permanent signing keystore so every build signs with the exact same key
+    # (allows Android to update existing installs in-place without deleting app data).
+    # Recommended GitHub Actions Secrets:
+    #   KEYSTORE_BASE64    - Base64-encoded .jks/.keystore file
+    #   KEYSTORE_PASSWORD  - Keystore password
+    #   KEY_ALIAS          - Key alias (defaults to "upload" if omitted)
+    #   KEY_PASSWORD       - Key password (defaults to KEYSTORE_PASSWORD if omitted)
+    # If KEYSTORE_BASE64 is not set yet, falls back to the repo's permanent debug.keystore.base64
+    # (never generates a new random keystore per run).
+    - name: Prepare Permanent Signing Keystore
+      id: signing_key
+      env:
+        KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
       run: |
-        mkdir -p ~/.android
-        keytool -genkey -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+        KEYSTORE_OUT="$RUNNER_TEMP/permanent-signing.keystore"
+        if [ -n "$KEYSTORE_BASE64" ]; then
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KEYSTORE_OUT"
+          echo "source=secret" >> "$GITHUB_OUTPUT"
+          echo "Using permanent signing key from GitHub Actions secret (KEYSTORE_BASE64)."
+        elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+          tr -d '\n\r ' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 --decode > "$KEYSTORE_OUT"
+          echo "source=repo_debug" >> "$GITHUB_OUTPUT"
+          echo "Using permanent repository keystore (debug.keystore.base64). Add KEYSTORE_BASE64 secret to use a custom release key."
+        else
+          echo "Error: No permanent signing keystore found. Configure KEYSTORE_BASE64 in GitHub Actions Secrets."
+          exit 1
+        fi
 
-    # Build while overriding signing configurations to point to the newly created keystore
-    - name: Force Build APK
+        if [ ! -s "$KEYSTORE_OUT" ]; then
+          echo "Error: Decoded keystore file is empty."
+          exit 1
+        fi
+
+    - name: Build Permanently Signed APK
+      env:
+        SIGNING_SOURCE: ${{ steps.signing_key.outputs.source }}
+        SECRET_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       run: |
-        gradle assembleDebug \
-          -Pandroid.injected.signing.store.file=$HOME/.android/debug.keystore \
-          -Pandroid.injected.signing.store.password=android \
-          -Pandroid.injected.signing.key.alias=androiddebugkey \
-          -Pandroid.injected.signing.key.password=android
+        KEYSTORE_OUT="$RUNNER_TEMP/permanent-signing.keystore"
 
-    # Locate and upload whichever .apk file was generated to a GitHub Release
+        if [ "$SIGNING_SOURCE" = "secret" ]; then
+          if [ -z "$SECRET_STORE_PASSWORD" ]; then
+            echo "Error: KEYSTORE_PASSWORD secret is required when KEYSTORE_BASE64 is set."
+            exit 1
+          fi
+          EFFECTIVE_STORE_PASSWORD="$SECRET_STORE_PASSWORD"
+          EFFECTIVE_KEY_ALIAS="${SECRET_KEY_ALIAS:-upload}"
+          EFFECTIVE_KEY_PASSWORD="${SECRET_KEY_PASSWORD:-$SECRET_STORE_PASSWORD}"
+        else
+          EFFECTIVE_STORE_PASSWORD="android"
+          EFFECTIVE_KEY_ALIAS="androiddebugkey"
+          EFFECTIVE_KEY_PASSWORD="android"
+        fi
+
+        export KEYSTORE_PATH="$KEYSTORE_OUT"
+        export STORE_PASSWORD="$EFFECTIVE_STORE_PASSWORD"
+        export KEY_PASSWORD="$EFFECTIVE_KEY_PASSWORD"
+
+        chmod +x ./gradlew
+        ./gradlew assembleRelease \
+          -Pandroid.injected.signing.store.file="$KEYSTORE_OUT" \
+          -Pandroid.injected.signing.store.password="$EFFECTIVE_STORE_PASSWORD" \
+          -Pandroid.injected.signing.key.alias="$EFFECTIVE_KEY_ALIAS" \
+          -Pandroid.injected.signing.key.password="$EFFECTIVE_KEY_PASSWORD"
+
+    - name: Clean Up Decoded Keystore
+      if: always()
+      run: |
+        rm -f "$RUNNER_TEMP/permanent-signing.keystore"
+
     - name: Upload APK to Release
+      if: github.event_name != 'pull_request'
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       run: |
-        APK_PATH=$(find . -path "*/build/outputs/apk/*.apk" -o -path "*/build/outputs/apk/**/*.apk" | head -n 1)
+        APK_PATH=$(find app/build/outputs/apk/release -maxdepth 2 -name "*.apk" ! -name "*-unsigned.apk" | head -n 1)
         if [ -z "$APK_PATH" ]; then
-          echo "No APK found!"
+          echo "No signed release APK found!"
           exit 1
         fi
-        gh release create "dev-build" "$APK_PATH" --title "Latest Dev Build" --notes "Automated APK build" --prerelease || \
+        gh release create "dev-build" "$APK_PATH" --title "Latest Dev Build" --notes "Automated APK build signed with permanent keystore" --prerelease || \
         gh release upload "dev-build" "$APK_PATH" --clobber
-        
