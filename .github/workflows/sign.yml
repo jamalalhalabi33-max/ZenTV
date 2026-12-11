@@ -1,11 +1,14 @@
+
 name: Generate Keystore Base64
 
 on:
+  push:
   workflow_dispatch:
 
 jobs:
   generate-keystore:
     runs-on: ubuntu-latest
+
     steps:
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -25,6 +28,7 @@ jobs:
             -storepass changeit \
             -keypass changeit \
             -dname "CN=App, OU=Dev, O=Org, L=City, S=State, C=US"
+
           echo "=== COPY THE LINE BELOW ==="
           base64 -w 0 temp.keystore
           echo ""
