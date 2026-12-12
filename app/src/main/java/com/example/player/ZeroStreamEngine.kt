@@ -160,6 +160,8 @@ class ZeroStreamEngine(
     private var lastPlaybackAdvanceElapsedMs: Long = 0L
     private var lastBufferAdvanceElapsedMs: Long = 0L
     private var isWatchdogActive = false
+    @androidx.annotation.VisibleForTesting
+    internal var channelOpenElapsedMs: Long = 0L
 
     private var lastRefreshElapsedMs = 0L
     private var lastFastRefreshElapsedMs = 0L
@@ -420,12 +422,12 @@ class ZeroStreamEngine(
             val builder = buildUponParameters()
                 .setTunnelingEnabled(false)
                 .setMaxVideoSize(capVideoW, capVideoH)
-                .setAllowVideoMixedMimeTypeAdaptiveness(false)
-                .setAllowVideoNonSeamlessAdaptiveness(false)
+                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                .setAllowVideoNonSeamlessAdaptiveness(true)
                 .setAllowAudioMixedMimeTypeAdaptiveness(true)
                 .setAllowAudioMixedSampleRateAdaptiveness(true)
                 .setAllowAudioMixedChannelCountAdaptiveness(true)
-                .setExceedRendererCapabilitiesIfNecessary(false)
+                .setExceedRendererCapabilitiesIfNecessary(true)
                 .setExceedVideoConstraintsIfNecessary(true)
                 .setExceedAudioConstraintsIfNecessary(true)
             if (forceStereoPcm) {
@@ -449,7 +451,7 @@ class ZeroStreamEngine(
                     DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                 }
             )
-            setAllowedVideoJoiningTimeMs(5000L)
+            setAllowedVideoJoiningTimeMs(if (isTvDevice) 15_000L else 5_000L)
             setEnableDecoderFallback(true)
             setMediaCodecSelector(buildCodecSelector())
             if (!isVodContent && !forceSoftwareVideo && !isTvDevice &&
@@ -479,7 +481,7 @@ class ZeroStreamEngine(
             .setPauseAtEndOfMediaItems(false)
             .setUsePlatformDiagnostics(false)
             .setVideoChangeFrameRateStrategy(
-                if (settings.autoFrameRate && !preferUniversal8Bit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (settings.autoFrameRate && !preferUniversal8Bit && !isTvDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
                 } else {
                     C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
@@ -508,7 +510,8 @@ class ZeroStreamEngine(
             activeAudioCodecProvider = { activeAudioDecoderName },
             onFallbackRequired = { reason ->
                 triggerAudioSoftwareFallback(exo, reason)
-            }
+            },
+            initialGracePeriodMs = if (isVodContent) 0L else CHANNEL_OPEN_GRACE_PERIOD_MS
         ).also { it.start() }
 
         if (!isVodContent) {
@@ -1154,6 +1157,7 @@ class ZeroStreamEngine(
         consecutiveErrorCount = 0
         recoveryTriggered = false
         val now = SystemClock.elapsedRealtime()
+        channelOpenElapsedMs = now
         lastObservedPositionMs = -1L
         lastObservedBufferedMs = -1L
         lastPlaybackAdvanceElapsedMs = now
@@ -1168,8 +1172,9 @@ class ZeroStreamEngine(
             exo.prepare()
             exo.playWhenReady = true
             if (!isVodContent) {
+                silentAudioWatchdog?.resetChannelOpenTimer(now)
                 startWatchdog()
-                streamFixingEngine?.start()
+                streamFixingEngine?.resetForNewChannel(now)
             }
         }
     }
@@ -1179,7 +1184,7 @@ class ZeroStreamEngine(
         val item = currentMediaItem ?: return
 
         val now = SystemClock.elapsedRealtime()
-        if (!forceImmediate && now - lastRefreshElapsedMs < MIN_WATCHDOG_REFRESH_GAP_MS) {
+        if (!forceImmediate && (now - channelOpenElapsedMs < CHANNEL_OPEN_GRACE_PERIOD_MS || now - lastRefreshElapsedMs < MIN_WATCHDOG_REFRESH_GAP_MS)) {
             return
         }
         lastRefreshElapsedMs = now
@@ -1260,8 +1265,8 @@ class ZeroStreamEngine(
         if (!settings.zeroRefreshEngine) return
         isWatchdogActive = true
         val now = SystemClock.elapsedRealtime()
-        if (lastPlaybackAdvanceElapsedMs == 0L) lastPlaybackAdvanceElapsedMs = now
-        if (lastBufferAdvanceElapsedMs == 0L) lastBufferAdvanceElapsedMs = now
+        lastPlaybackAdvanceElapsedMs = now
+        lastBufferAdvanceElapsedMs = now
         handler.removeCallbacks(watchdogRunnable)
         handler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
     }
@@ -1271,7 +1276,8 @@ class ZeroStreamEngine(
         handler.removeCallbacks(watchdogRunnable)
     }
 
-    private fun checkStreamHealth() {
+    @androidx.annotation.VisibleForTesting
+    internal fun checkStreamHealth(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         val exo = player ?: return
         if (!exo.playWhenReady) {
             exo.playWhenReady = true
@@ -1282,12 +1288,21 @@ class ZeroStreamEngine(
             return
         }
 
-        val now = SystemClock.elapsedRealtime()
-        if (lastPlaybackAdvanceElapsedMs == 0L) lastPlaybackAdvanceElapsedMs = now
-        if (lastBufferAdvanceElapsedMs == 0L) lastBufferAdvanceElapsedMs = now
-
+        val now = nowElapsedMs
         val currentPos = exo.currentPosition
         val bufferedPos = exo.bufferedPosition
+
+        // Fast and normal recovery strictly locked out during first 20 seconds of channel opening
+        if (now - channelOpenElapsedMs < CHANNEL_OPEN_GRACE_PERIOD_MS) {
+            lastObservedPositionMs = currentPos
+            lastObservedBufferedMs = bufferedPos
+            lastPlaybackAdvanceElapsedMs = now
+            lastBufferAdvanceElapsedMs = now
+            return
+        }
+
+        if (lastPlaybackAdvanceElapsedMs == 0L) lastPlaybackAdvanceElapsedMs = now
+        if (lastBufferAdvanceElapsedMs == 0L) lastBufferAdvanceElapsedMs = now
 
         if (currentPos != lastObservedPositionMs) {
             lastObservedPositionMs = currentPos
@@ -1463,9 +1478,10 @@ class ZeroStreamEngine(
         private const val MAX_RECOVERY_TIERS = 2
         private const val WATCHDOG_INTERVAL_MS = 1_000L
         private const val MIN_WATCHDOG_REFRESH_GAP_MS = 8_000L
+        internal const val CHANNEL_OPEN_GRACE_PERIOD_MS = 20_000L
         private const val DEAD_BUFFERING_STALL_MS = 20_000L
         private const val MAX_BUFFERING_STALL_MS = 30_000L
-        private const val READY_FREEZE_STALL_MS = 12_000L
+        private const val READY_FREEZE_STALL_MS = 20_000L
 
         private val CODEC_NAME_REGEX = Regex("""Decoder(?:\s+init)?\s+failed:\s*([^\s,]+)""", RegexOption.IGNORE_CASE)
 

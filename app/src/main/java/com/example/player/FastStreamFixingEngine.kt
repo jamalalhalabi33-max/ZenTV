@@ -50,6 +50,9 @@ class FastStreamFixingEngine(
     private var consecutiveFixCount: Int = 0
     private var lastObservedState: Int = Player.STATE_IDLE
 
+    @VisibleForTesting
+    internal var channelOpenElapsedMs: Long = 0L
+
     // Ultra-fast stream fixer state (written strictly on ExoPlayer:Playback or during start/refresh reset)
     private var playbackStartElapsedMs: Long = 0L
     private var renderedFrameCount: Int = 0
@@ -83,6 +86,7 @@ class FastStreamFixingEngine(
         if (started) return
         ultraFastEnabled = isUltraFastFixerEnabled()
         started = true
+        channelOpenElapsedMs = nowElapsedMs
         firstFrameRendered = false
         hasVideoFrameSignal = false
         lastVideoFrameElapsedMs = nowElapsedMs
@@ -107,6 +111,11 @@ class FastStreamFixingEngine(
     fun stop() {
         started = false
         handler.removeCallbacks(checkRunnable)
+    }
+
+    fun resetForNewChannel(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        stop()
+        start(nowElapsedMs)
     }
 
     fun onFrameRendered(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
@@ -180,6 +189,13 @@ class FastStreamFixingEngine(
     internal fun evaluate(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
         if (!started || !isLiveStream()) return false
         ultraFastEnabled = isUltraFastFixerEnabled()
+
+        // Fast and normal recovery strictly locked out during first 20 seconds of channel opening
+        if (nowElapsedMs - channelOpenElapsedMs < CHANNEL_OPEN_GRACE_PERIOD_MS) {
+            lastAdvanceElapsedMs = nowElapsedMs
+            lastVideoFrameElapsedMs = nowElapsedMs
+            return false
+        }
 
         val playWhenReady = runCatching { player.playWhenReady }.getOrDefault(false)
         if (!playWhenReady) {
@@ -338,7 +354,8 @@ class FastStreamFixingEngine(
         const val HEALTHY_PLAYBACK_RESET_MS = 6_000L
         const val BUFFER_AVAILABLE_THRESHOLD_MS = 500L
         const val MICRO_NUDGE_OFFSET_MS = 40L
-        const val INITIAL_GRACE_PERIOD_MS = 4_000L
+        const val CHANNEL_OPEN_GRACE_PERIOD_MS = 20_000L
+        const val INITIAL_GRACE_PERIOD_MS = 20_000L
         const val FPS_SAMPLE_WINDOW_MS = 2_000L
         const val FPS_SAMPLE_GAP_RESET_MS = 250L
         const val MIN_FPS_SAMPLE_FRAMES = 15

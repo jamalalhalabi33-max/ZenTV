@@ -54,6 +54,7 @@ class ZenSpringSwitch @JvmOverloads constructor(
     private val offThumbColor = 0xFFC5C0B6.toInt()
     private val onThumbColor = 0xFF141311.toInt()
 
+    private val isTvDevice = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)
     private val density = resources.displayMetrics.density
     private val desiredWidthPx = (48f * density + 0.5f).toInt()
     private val desiredHeightPx = (28f * density + 0.5f).toInt()
@@ -92,28 +93,48 @@ class ZenSpringSwitch @JvmOverloads constructor(
 
         val start = progress
         val delta = target - start
-        val dur = com.example.ui.util.ZenMotion.switchDurationMs()
-        val dampingFactor = com.example.ui.util.ZenMotion.switchDampingFactor()
-        val bounceAmt = com.example.ui.util.ZenMotion.switchBounceAmount()
-        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = dur
-            interpolator = LinearInterpolator()
-            addUpdateListener { anim ->
-                val t = anim.animatedFraction
-                // Damped spring response: natural bounce & swift settle without oscillation tail
-                val damping = exp(-dampingFactor * t)
-                val spring = 1f - damping * cos(12.5f * t)
-                progress = (start + delta * spring).coerceIn(-bounceAmt * 0.5f, 1f + bounceAmt * 0.5f)
-                stretchFactor = (damping * kotlin.math.sin(9.0f * t)).coerceIn(-0.18f, 0.18f)
-                invalidate()
-            }
-            doOnEndOrCancel {
-                progress = target
-                stretchFactor = 0f
-                if (springAnimator === this) {
-                    springAnimator = null
+        val animator = if (isTvDevice) {
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 220L
+                interpolator = com.example.ui.util.ZenMotion.SPRING_SNAPPY_INTERPOLATOR
+                addUpdateListener { anim ->
+                    progress = start + delta * anim.animatedFraction
+                    stretchFactor = 0f
+                    invalidate()
                 }
-                invalidate()
+                doOnEndOrCancel {
+                    progress = target
+                    stretchFactor = 0f
+                    if (springAnimator === this) {
+                        springAnimator = null
+                    }
+                    invalidate()
+                }
+            }
+        } else {
+            val dur = com.example.ui.util.ZenMotion.switchDurationMs()
+            val dampingFactor = com.example.ui.util.ZenMotion.switchDampingFactor()
+            val bounceAmt = com.example.ui.util.ZenMotion.switchBounceAmount()
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = dur
+                interpolator = LinearInterpolator()
+                addUpdateListener { anim ->
+                    val t = anim.animatedFraction
+                    // Damped spring response: natural bounce & swift settle without oscillation tail
+                    val damping = exp(-dampingFactor * t)
+                    val spring = 1f - damping * cos(12.5f * t)
+                    progress = (start + delta * spring).coerceIn(-bounceAmt * 0.5f, 1f + bounceAmt * 0.5f)
+                    stretchFactor = (damping * kotlin.math.sin(9.0f * t)).coerceIn(-0.18f, 0.18f)
+                    invalidate()
+                }
+                doOnEndOrCancel {
+                    progress = target
+                    stretchFactor = 0f
+                    if (springAnimator === this) {
+                        springAnimator = null
+                    }
+                    invalidate()
+                }
             }
         }
         springAnimator = animator

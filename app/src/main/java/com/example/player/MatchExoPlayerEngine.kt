@@ -172,11 +172,17 @@ class MatchExoPlayerEngine(
         val (capW, capH) = PlayerStreamHelpers.resolveDisplayCapSize(context)
         val downmixStereo = PlayerStreamHelpers.shouldDownmixSurroundToStereo(context, forceStereoPcm)
 
+        val isTvDevice = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)
         val trackSelector = DefaultTrackSelector(context).apply {
             val builder = buildUponParameters()
                 .setTunnelingEnabled(false)
                 .setMaxVideoSize(capW, capH)
-                .setExceedRendererCapabilitiesIfNecessary(false)
+                .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                .setAllowVideoNonSeamlessAdaptiveness(true)
+                .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                .setAllowAudioMixedSampleRateAdaptiveness(true)
+                .setAllowAudioMixedChannelCountAdaptiveness(true)
+                .setExceedRendererCapabilitiesIfNecessary(true)
                 .setExceedVideoConstraintsIfNecessary(true)
                 .setExceedAudioConstraintsIfNecessary(true)
             if (forceStereoPcm) {
@@ -193,9 +199,10 @@ class MatchExoPlayerEngine(
                     DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                 }
             )
+            setAllowedVideoJoiningTimeMs(15_000L)
             setEnableDecoderFallback(true)
             setMediaCodecSelector(buildCodecSelector())
-            if (!forceSoftwareVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!forceSoftwareVideo && !isTvDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 forceEnableMediaCodecAsynchronousQueueing()
             }
         }
@@ -212,6 +219,13 @@ class MatchExoPlayerEngine(
             .setAudioAttributes(audioAttributes, false)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setUsePlatformDiagnostics(false)
+            .setVideoChangeFrameRateStrategy(
+                if (isTvDevice) {
+                    C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+                } else {
+                    C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                }
+            )
             .setLivePlaybackSpeedControl(
                 DefaultLivePlaybackSpeedControl.Builder()
                     .setFallbackMinPlaybackSpeed(1.0f)
@@ -297,7 +311,8 @@ class MatchExoPlayerEngine(
                         onCodecRecoveryNeeded?.invoke(forceSoftwareVideo, true, true)
                     }
                 }
-            }
+            },
+            initialGracePeriodMs = ZeroStreamEngine.CHANNEL_OPEN_GRACE_PERIOD_MS
         ).also { it.start() }
 
         player = exo
@@ -309,6 +324,7 @@ class MatchExoPlayerEngine(
         candidateUrls = server.allCandidateUrls()
         candidateIdx = 0
         recoveryTriggered = false
+        silentAudioWatchdog?.resetChannelOpenTimer()
 
         activeHeadersRef.set(
             RequestHeaders(

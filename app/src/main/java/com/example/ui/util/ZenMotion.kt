@@ -723,20 +723,18 @@ object ZenMotion {
         }
         for (i in 0 until rv.childCount) {
             val child = rv.getChildAt(i) ?: continue
-            if (child.alpha != 1f || child.translationY != 0f) {
-                child.animate().cancel()
-                child.alpha = 1f
-                child.translationY = 0f
-            }
+            child.animate().cancel()
+            if (child.alpha != 1f) child.alpha = 1f
+            if (child.translationY != 0f) child.translationY = 0f
         }
     }
 
     /**
-     * Staggers at most the first 3 visible rows of a RecyclerView (Landscape / TV only) using
-     * purely alpha + tiny translationY. Single-pass O(N), zero heap/FBO layer allocations.
+     * Staggers at most the first 3 visible rows of a RecyclerView (Mobile Landscape only) using
+     * purely alpha + tiny translationY. Strictly disabled on Android TV to eliminate GPU fill-rate thrashing.
      */
     fun applyLandscapeRowStagger(rv: RecyclerView?, density: Float) {
-        if (rv == null || !isSmoothEnabled || rv.childCount == 0) return
+        if (rv == null || !isSmoothEnabled || rv.childCount == 0 || MobileScreenHelper.isTelevisionDevice(rv.context)) return
         val maxShiftPx = 10f * density
         val minVisibleTop = rv.paddingTop
         val maxVisibleBottom = rv.height - rv.paddingBottom
@@ -785,7 +783,7 @@ object ZenMotion {
      * Lightweight alpha pulse for skeleton placeholder containers (no spinners, zero shaders).
      */
     fun startSkeletonPulse(container: View?): ObjectAnimator? {
-        if (container == null) return null
+        if (container == null || MobileScreenHelper.isTelevisionDevice(container.context)) return null
         val anim = ObjectAnimator.ofFloat(container, View.ALPHA, 0.45f, 0.85f).apply {
             duration = 650L
             repeatMode = ValueAnimator.REVERSE
@@ -805,18 +803,25 @@ object ZenMotion {
     fun applyDialogEntrance(dialog: Dialog?) {
         if (dialog == null || !isSmoothEnabled) return
         val decor = dialog.window?.decorView ?: return
-        decor.animate().cancel()
-        val shiftPx = 12f * decor.resources.displayMetrics.density
-        decor.alpha = 0f
-        decor.translationY = shiftPx
-        decor.animate()
+        val isTv = MobileScreenHelper.isTelevisionDevice(decor.context)
+        val target = if (isTv) {
+            dialog.window?.findViewById<View>(android.R.id.content) ?: decor
+        } else {
+            decor
+        }
+        target.animate().cancel()
+        val shiftPx = (if (isTv) 6f else 12f) * decor.resources.displayMetrics.density
+        val durationMs = if (isTv) 140L else DURATION_TRANSITION_DEFAULT_MS
+        target.alpha = 0f
+        target.translationY = shiftPx
+        target.animate()
             .alpha(1f)
             .translationY(0f)
-            .setDuration(DURATION_TRANSITION_DEFAULT_MS)
+            .setDuration(durationMs)
             .setInterpolator(DECELERATE_INTERPOLATOR)
             .withEndAction {
-                decor.alpha = 1f
-                decor.translationY = 0f
+                target.alpha = 1f
+                target.translationY = 0f
             }
             .start()
     }

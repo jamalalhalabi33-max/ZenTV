@@ -6408,46 +6408,51 @@ class ExampleRobolectricTest {
 
         fixingEngine.start(10_000L)
 
-        // 2. Initial state before first frame: during initial grace period with STATE_BUFFERING, evaluate returns false
+        // 2. Initial state before first frame: during 20s channel open grace period, evaluate strictly returns false
         mockPlaybackState = androidx.media3.common.Player.STATE_BUFFERING
         assertFalse(fixingEngine.evaluate(10_500L))
+        assertFalse(fixingEngine.evaluate(29_999L))
 
-        // 3. First frame rendered and in STATE_READY
+        // 3. First frame rendered and in STATE_READY after 20s grace period expires
         mockPlaybackState = androidx.media3.common.Player.STATE_READY
-        fixingEngine.onFrameRendered(10_600L)
+        fixingEngine.onFrameRendered(30_000L)
 
         // 4. Normal playback advancing: position changes on each check -> returns false (zero false positives)
         mockCurrentPosition = 10_100L
-        assertFalse(fixingEngine.evaluate(11_000L))
+        assertFalse(fixingEngine.evaluate(30_200L))
         mockCurrentPosition = 10_350L
-        assertFalse(fixingEngine.evaluate(11_250L))
+        assertFalse(fixingEngine.evaluate(30_450L))
 
-        // 5. Stuck frame at live edge (buffer < 500ms): position does not advance for >= 900ms (11_250 -> 12_200 = 950ms)
+        // 5. Stuck frame at live edge (buffer < 500ms): position does not advance for >= 900ms (30_450 -> 31_400 = 950ms)
         mockBufferedPosition = 10_500L
-        val fixedLiveEdge = fixingEngine.evaluate(12_200L)
-        assertTrue("Stuck frame at live edge must trigger instant snap to live edge", fixedLiveEdge)
+        val fixedLiveEdge = fixingEngine.evaluate(31_400L)
+        assertTrue("Stuck frame at live edge after 20s must trigger instant snap to live edge", fixedLiveEdge)
         assertEquals(1, seekToDefaultCalls)
         assertEquals(1, playCalls)
 
         // 6. Strict 5-second anti-spam cooldown: ticks within 5s after fix return false
-        assertFalse(fixingEngine.evaluate(12_500L))
-        assertFalse(fixingEngine.evaluate(17_100L))
+        assertFalse(fixingEngine.evaluate(31_700L))
+        assertFalse(fixingEngine.evaluate(36_300L))
 
-        // 7. Stuck frame with buffer available ahead (>= 500ms) after 5s cooldown expires:
+        // Brief playback advance resets the per-stall timer without clearing consecutiveFixCount (< 6s healthy reset)
+        mockCurrentPosition = 10_400L
+        assertFalse(fixingEngine.evaluate(36_350L))
+
+        // 7. Stuck frame with buffer available ahead (>= 500ms) after 5s cooldown expires (500ms new stall):
         mockBufferedPosition = 11_500L
-        val fixedDecoderNudge = fixingEngine.evaluate(17_300L)
+        val fixedDecoderNudge = fixingEngine.evaluate(36_850L)
         assertTrue("Stuck frame with buffer available ahead must trigger micro-nudge after 5s cooldown", fixedDecoderNudge)
         assertEquals(1, seekToCalls.size)
-        assertEquals(10_350L + 40L, seekToCalls[0])
+        assertEquals(10_400L + 40L, seekToCalls[0])
 
         // 8. Persistent stall (consecutiveFixCount >= 2 after 5s cooldown expires) -> triggers seamless refresh
-        val fixedRefresh = fixingEngine.evaluate(22_400L)
+        val fixedRefresh = fixingEngine.evaluate(41_900L)
         assertTrue("Persistent stuck frame after consecutive fixes must trigger seamless refresh", fixedRefresh)
         assertEquals(1, refreshCalls)
 
         // 9. User paused stream: playWhenReady = false -> evaluate returns false (no intervention)
         mockPlayWhenReady = false
-        assertFalse(fixingEngine.evaluate(17_000L))
+        assertFalse(fixingEngine.evaluate(42_000L))
 
         fixingEngine.stop()
     }
@@ -6515,13 +6520,17 @@ class ExampleRobolectricTest {
         )
         engine.start(1_000L)
 
-        // During initial buffering before frames arrive, evaluate() must never break startup
+        // During initial 20s channel-open grace period, evaluate() must strictly block ALL fixes
         assertFalse(engine.evaluate(1_300L))
         mockState = androidx.media3.common.Player.STATE_READY
         engine.onPlaybackReady(1_400L)
+        engine.onVideoFrameRendered(1_450L)
+        assertFalse("Ultra-fast fixer must remain locked out before 20s", engine.evaluate(5_000L))
+        assertFalse("Ultra-fast fixer must remain locked out at 19.9s", engine.evaluate(20_999L))
+        assertTrue(seekCalls.isEmpty() && seekToDefaultCalls == 0 && refreshCalls == 0)
 
-        // Simulate 2+ seconds of 50fps frames with realistic 60Hz VSync pulldown (20ms + 33ms max gap)
-        var t = 1_400L
+        // Simulate 2+ seconds of 50fps frames after 20s grace period with realistic 60Hz VSync pulldown (20ms + 33ms max gap)
+        var t = 21_400L
         frameCallbackThreadActive = true
         for (i in 0..105) {
             t += if (i % 5 == 4) 33L else 20L
@@ -6540,7 +6549,7 @@ class ExampleRobolectricTest {
 
         // 1) Genuine 55ms frame stall -> triggers instant micro-nudge #1
         t += 55L
-        assertTrue("55ms freeze must trigger Fix #1 immediately", engine.evaluate(t))
+        assertTrue("55ms freeze must trigger Fix #1 immediately after 20s", engine.evaluate(t))
         assertEquals(1, seekCalls.size)
 
         // 2) Strict 5-second anti-spam lock: any stall / repeated checks inside 5s after Fix #1 must NOT fix again
@@ -6563,6 +6572,13 @@ class ExampleRobolectricTest {
         engine.onVideoFrameRendered(t + 10_050L)
         assertFalse(engine.fpsCalculated)
         assertTrue("Post-refresh stalls after 5s must recover at ultra-fast speed", engine.evaluate(t + 10_110L))
+        assertEquals(2, seekCalls.size)
+
+        // 5) Opening a new channel resets the 20-second lockout cleanly
+        engine.resetForNewChannel(t + 11_000L)
+        engine.onPlaybackReady(t + 11_100L)
+        engine.onVideoFrameRendered(t + 11_150L)
+        assertFalse("Channel switch must enforce a fresh 20s lockout", engine.evaluate(t + 25_000L))
         assertEquals(2, seekCalls.size)
         engine.stop()
     }
@@ -6639,16 +6655,22 @@ class ExampleRobolectricTest {
         fixingEngine.start(1_000L)
         fixingEngine.onVideoFrameRendered(1_000L)
 
-        // Video frame stops arriving even though audio clock keeps moving -> catches freeze at 500ms (>= 450ms)
+        // First 20 seconds of channel opening strictly suppress frozen-frame intervention
         mockCurrentPosition = 10_400L
-        assertTrue(fixingEngine.evaluate(1_500L))
+        assertFalse(fixingEngine.evaluate(1_500L))
+        assertFalse(fixingEngine.evaluate(20_999L))
+        assertEquals(0, seekToCalls.size)
+
+        // After 20s expires, video frame stops arriving even though audio clock keeps moving -> catches freeze at 500ms (>= 450ms)
+        fixingEngine.onVideoFrameRendered(21_000L)
+        assertTrue(fixingEngine.evaluate(21_500L))
         assertEquals(1, seekToCalls.size)
 
         // Live-edge freeze with defaultPosition behind currentPosition -> must NOT jump backwards via seekToDefaultPosition
         mockBufferedPosition = 10_420L // < 80ms ahead
         mockDefaultPositionMs = 9_500L
-        fixingEngine.onVideoFrameRendered(6_600L)
-        assertTrue(fixingEngine.evaluate(7_100L))
+        fixingEngine.onVideoFrameRendered(26_600L)
+        assertTrue(fixingEngine.evaluate(27_100L))
         assertEquals("Must not seek backwards via seekToDefaultPosition when already ahead of default edge", 0, seekToDefaultCalls)
         assertEquals(1, refreshCalls)
 
@@ -6997,6 +7019,222 @@ class ExampleRobolectricTest {
             assertTrue("Short list (Matches tab) must bounce upwards on drag up, got translationY=${shortRv.translationY}", shortRv.translationY < 0f)
             shortRv.dispatchTouchEvent(up2)
             down2.recycle(); moveUp.recycle(); up2.recycle()
+        } finally {
+            com.example.ui.util.ZenMotion.setEnabled(true)
+            controller.pause().stop().destroy()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television")
+    fun `Android TV playback startup fixes downmix HDMI surround audio, disable frame-rate stall, and enforce 20s recovery lockout`() {
+        val baseContext = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val tvCfg = android.content.res.Configuration(baseContext.resources.configuration).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK.inv()) or
+                android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        }
+        val tvContext = baseContext.createConfigurationContext(tvCfg)
+        assertTrue(com.example.ui.util.MobileScreenHelper.isTelevisionDevice(tvContext))
+
+        // TV always downmixes surround audio to stereo PCM so HDMI EDIDs never stall startup AudioTrack
+        assertTrue(com.example.player.PlayerStreamHelpers.shouldDownmixSurroundToStereo(tvContext, forceStereoPcm = false))
+
+        // SilentAudioWatchdog strictly enforces 20s channel-open grace period even on AudioSink errors
+        val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+        val proc = com.example.player.SilentAudioDetectorProcessor()
+        val dummyTracks = androidx.media3.common.Tracks.EMPTY
+        val fakeExo = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.media3.exoplayer.ExoPlayer::class.java.classLoader,
+            arrayOf(androidx.media3.exoplayer.ExoPlayer::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
+                "getPlayWhenReady" -> true
+                "getVolume" -> 1.0f
+                "getCurrentTracks" -> dummyTracks
+                else -> when (method.returnType) {
+                    java.lang.Boolean.TYPE -> false
+                    java.lang.Integer.TYPE -> 0
+                    java.lang.Long.TYPE -> 0L
+                    java.lang.Float.TYPE -> 0f
+                    else -> null
+                }
+            }
+        } as androidx.media3.exoplayer.ExoPlayer
+
+        var fallbackTriggers = 0
+        val wd = com.example.player.SilentAudioWatchdog(
+            player = fakeExo,
+            handler = mainHandler,
+            processor = proc,
+            forceSoftwareAudio = false,
+            isSoftwareCodec = { com.example.player.ZeroStreamEngine.isSoftwareCodecName(it) },
+            activeAudioCodecProvider = { "c2.android.ac3.decoder" },
+            onFallbackRequired = { fallbackTriggers++ },
+            initialGracePeriodMs = com.example.player.ZeroStreamEngine.CHANNEL_OPEN_GRACE_PERIOD_MS
+        )
+        wd.start(1_000L)
+        wd.onAudioSinkError()
+        assertFalse("Watchdog must stay locked out inside first 20s even on sink error", wd.evaluateHealth(10_000L))
+        assertFalse(wd.evaluateHealth(20_999L))
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(0, fallbackTriggers)
+
+        assertTrue("Watchdog recovers once 20s channel-open lockout expires", wd.evaluateHealth(21_000L))
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(1, fallbackTriggers)
+        wd.stop()
+
+        // ZeroStreamEngine normal recovery watchdog & TV videoChangeFrameRateStrategy
+        val refreshLatch = java.util.concurrent.CountDownLatch(1)
+        val refreshTriggers = java.util.concurrent.atomic.AtomicInteger(0)
+        val engine = com.example.player.ZeroStreamEngine(
+            context = tvContext,
+            settings = com.example.settings.PlayerSettings(
+                amlogicFix = true,
+                autoFrameRate = true,
+                useSurfaceView = true,
+                hardwareVideoDecoding = true,
+                hardwareAudioDecoding = true,
+                zeroRefreshEngine = true,
+                testStreamUrl = "http://127.0.0.1/live.ts"
+            ),
+            isVodContent = false,
+            onRefreshLiveSource = {
+                refreshTriggers.incrementAndGet()
+                refreshLatch.countDown()
+                null
+            }
+        )
+        try {
+            val exo = engine.initPlayer()
+            assertEquals(
+                "Android TV must keep frame rate strategy OFF to avoid API 31+ frame-0 HDMI reset stalls",
+                androidx.media3.common.C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF,
+                exo.videoChangeFrameRateStrategy
+            )
+            assertTrue(
+                "Live track selector must allow mixed mime/non-seamless video adaptiveness on TV",
+                (exo.trackSelector as androidx.media3.exoplayer.trackselection.DefaultTrackSelector)
+                    .parameters.allowVideoMixedMimeTypeAdaptiveness
+            )
+
+            // Attach proxied stalled ExoPlayer to verify ZeroStreamEngine.checkStreamHealth 20s lockout
+            val stalledExo = java.lang.reflect.Proxy.newProxyInstance(
+                androidx.media3.exoplayer.ExoPlayer::class.java.classLoader,
+                arrayOf(androidx.media3.exoplayer.ExoPlayer::class.java)
+            ) { _, method, _ ->
+                when (method.name) {
+                    "getPlayWhenReady" -> true
+                    "getPlaybackState" -> androidx.media3.common.Player.STATE_BUFFERING
+                    "getCurrentPosition" -> 0L
+                    "getBufferedPosition" -> 0L
+                    "isCurrentMediaItemLive" -> true
+                    "getDuration" -> androidx.media3.common.C.TIME_UNSET
+                    else -> when (method.returnType) {
+                        java.lang.Boolean.TYPE -> false
+                        java.lang.Integer.TYPE -> 0
+                        java.lang.Long.TYPE -> 0L
+                        java.lang.Float.TYPE -> 0f
+                        else -> null
+                    }
+                }
+            } as androidx.media3.exoplayer.ExoPlayer
+
+            val playerField = com.example.player.ZeroStreamEngine::class.java.getDeclaredField("player").apply { isAccessible = true }
+            val itemField = com.example.player.ZeroStreamEngine::class.java.getDeclaredField("currentMediaItem").apply { isAccessible = true }
+            exo.release()
+            playerField.set(engine, stalledExo)
+            itemField.set(engine, androidx.media3.common.MediaItem.fromUri("http://127.0.0.1/live.ts"))
+            val openNow = android.os.SystemClock.elapsedRealtime()
+            engine.channelOpenElapsedMs = openNow
+
+            // Buffering for 19.99s after channel open must not trigger normal watchdog recovery
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(14_000L))
+            engine.checkStreamHealth(android.os.SystemClock.elapsedRealtime())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(5_990L))
+            engine.checkStreamHealth(android.os.SystemClock.elapsedRealtime())
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals("Normal recovery must be locked out during first 20s", 0, refreshTriggers.get())
+
+            // After 20s expires + DEAD_BUFFERING_STALL_MS (20_000ms) -> normal watchdog recovers
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(20L))
+            engine.checkStreamHealth(android.os.SystemClock.elapsedRealtime())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(20_100L))
+            engine.checkStreamHealth(android.os.SystemClock.elapsedRealtime())
+            assertTrue("Normal watchdog async refresh must fire after 20s lockout + stall", refreshLatch.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals("Normal recovery must activate after 20s channel-open window", 1, refreshTriggers.get())
+        } finally {
+            engine.release()
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television")
+    fun `Android TV smooth animations keep tab elevation Z-order, RenderThread pill glide, and lightweight TV pulse optimizations`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            assertTrue(com.example.ui.util.MobileScreenHelper.isTelevisionDevice(activity))
+            com.example.ui.util.ZenMotion.setEnabled(true)
+
+            val root = activity.window.decorView
+            root.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+            )
+            root.layout(0, 0, 1920, 1080)
+
+            val flipper = activity.findViewById<android.widget.ViewFlipper>(R.id.content_flipper)
+            val pill = activity.findViewById<android.view.View>(R.id.v_nav_sliding_pill)
+            val navHome = activity.findViewById<android.view.View>(R.id.nav_tab_home)
+            val navSettings = activity.findViewById<android.view.View>(R.id.nav_tab_settings)
+            val navMatches = activity.findViewById<android.view.View>(R.id.nav_tab_matches)
+
+            // TV skeleton containers skip infinite alpha pulse
+            assertNull(
+                "Android TV must skip infinite skeleton pulse animation",
+                com.example.ui.util.ZenMotion.startSkeletonPulse(android.view.View(activity))
+            )
+
+            // TV ZenSpringSwitch toggles cleanly without per-frame trig lag
+            val tvSwitch = com.example.ui.view.ZenSpringSwitch(activity)
+            tvSwitch.setChecked(true, animate = true)
+            assertTrue(tvSwitch.isChecked)
+
+            // Navigate Settings -> Home and assert Home elevates cleanly above Settings (zero Z-pop flicker)
+            assertTrue(navSettings.requestFocus())
+            navSettings.performClick()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(3, flipper.displayedChild)
+
+            assertTrue(navHome.requestFocus())
+            navHome.performClick()
+            assertEquals(0, flipper.displayedChild)
+            assertTrue(
+                "Home entering Settings on TV must elevate Z above Settings",
+                flipper.getChildAt(0).translationZ > flipper.getChildAt(3).translationZ
+            )
+            assertTrue(activity.isNavPillAnimating)
+
+            // Rapid tab spam -> settle leaves zero lingering hardware layers or stuck animations
+            assertTrue(navMatches.requestFocus())
+            navMatches.performClick()
+            assertTrue(navSettings.requestFocus())
+            navSettings.performClick()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            assertFalse(activity.isNavPillAnimating)
+            assertEquals(android.view.View.LAYER_TYPE_NONE, pill.layerType)
+            for (i in 0 until flipper.childCount) {
+                assertEquals(
+                    "All ViewFlipper children must return to LAYER_TYPE_NONE after settling",
+                    android.view.View.LAYER_TYPE_NONE,
+                    flipper.getChildAt(i).layerType
+                )
+            }
         } finally {
             com.example.ui.util.ZenMotion.setEnabled(true)
             controller.pause().stop().destroy()

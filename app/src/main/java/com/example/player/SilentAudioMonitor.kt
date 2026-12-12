@@ -161,13 +161,16 @@ class SilentAudioWatchdog(
     private val forceSoftwareAudio: Boolean,
     private val isSoftwareCodec: (String?) -> Boolean,
     private val activeAudioCodecProvider: () -> String?,
-    private val onFallbackRequired: (String) -> Unit
+    private val onFallbackRequired: (String) -> Unit,
+    private val initialGracePeriodMs: Long = 0L
 ) {
     private var started = false
     private var fallbackFired = false
     private var audioSinkErrorSeen = false
     private var videoFrameRendered = false
     private var readyWithAudioSinceMs = 0L
+    @Volatile
+    private var channelOpenElapsedMs = SystemClock.elapsedRealtime()
 
     private val checkRunnable = object : Runnable {
         override fun run() {
@@ -183,13 +186,20 @@ class SilentAudioWatchdog(
         }
     }
 
-    fun start() {
+    fun start(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
         if (forceSoftwareAudio || fallbackFired) return
         started = true
+        channelOpenElapsedMs = nowElapsedMs
         readyWithAudioSinceMs = 0L
         audioSinkErrorSeen = false
         handler.removeCallbacks(checkRunnable)
         handler.postDelayed(checkRunnable, CHECK_INTERVAL_MS)
+    }
+
+    fun resetChannelOpenTimer(nowElapsedMs: Long = SystemClock.elapsedRealtime()) {
+        channelOpenElapsedMs = nowElapsedMs
+        readyWithAudioSinceMs = 0L
+        audioSinkErrorSeen = false
     }
 
     fun stop() {
@@ -204,12 +214,20 @@ class SilentAudioWatchdog(
     fun onAudioSinkError() {
         if (forceSoftwareAudio || fallbackFired) return
         audioSinkErrorSeen = true
+        val now = SystemClock.elapsedRealtime()
+        if (initialGracePeriodMs > 0L && now - channelOpenElapsedMs < initialGracePeriodMs) {
+            return
+        }
         fireFallback("AudioSink error on hardware decoder (${activeAudioCodecProvider() ?: "unknown"})")
     }
 
     @VisibleForTesting
     internal fun evaluateHealth(nowElapsedMs: Long = SystemClock.elapsedRealtime()): Boolean {
         if (forceSoftwareAudio || fallbackFired || processor.nonZeroAudioObserved) {
+            return false
+        }
+        if (initialGracePeriodMs > 0L && nowElapsedMs - channelOpenElapsedMs < initialGracePeriodMs) {
+            readyWithAudioSinceMs = 0L
             return false
         }
         if (audioSinkErrorSeen) {

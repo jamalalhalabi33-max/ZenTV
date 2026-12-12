@@ -7,7 +7,6 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -15,7 +14,6 @@ import android.os.Looper
 import android.util.Log
 import android.util.Rational
 import android.view.KeyEvent
-import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
@@ -711,6 +709,7 @@ class PlayerActivity : AppCompatActivity() {
             streamEngine = engine
             val exoPlayer = engine.initPlayer()
 
+            var firstLiveFrameRendered = false
             if (settings.useSurfaceView) {
                 val surfaceView = SurfaceView(this).apply {
                     layoutParams = FrameLayout.LayoutParams(
@@ -720,18 +719,6 @@ class PlayerActivity : AppCompatActivity() {
                     isClickable = false
                     isFocusable = false
                     holder.setKeepScreenOn(true)
-                    holder.setFormat(PixelFormat.OPAQUE)
-                    holder.addCallback(object : SurfaceHolder.Callback {
-                        override fun surfaceCreated(holder: SurfaceHolder) {
-                            val fps = exoPlayer.videoFormat?.frameRate ?: 0f
-                            if (settings.autoFrameRate && fps > 0f) {
-                                afrHelper?.applyFrameRate(fps, holder.surface)
-                            }
-                        }
-
-                        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-                        override fun surfaceDestroyed(holder: SurfaceHolder) {}
-                    })
                 }
                 rawSurfaceView = surfaceView
                 container.addView(surfaceView)
@@ -752,6 +739,18 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             exoPlayer.addListener(object : Player.Listener {
+                override fun onRenderedFirstFrame() {
+                    firstLiveFrameRendered = true
+                    val rawFps = exoPlayer.videoFormat?.frameRate ?: 0f
+                    if (settings.autoFrameRate && rawFps > 0f) {
+                        rawSurfaceView?.post {
+                            if (!isFinishing && !isDestroyed) {
+                                afrHelper?.applyFrameRate(rawFps, rawSurfaceView?.holder?.surface)
+                            }
+                        }
+                    }
+                }
+
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         currentVideoWidth = videoSize.width
@@ -762,7 +761,7 @@ class PlayerActivity : AppCompatActivity() {
                             videoSize.pixelWidthHeightRatio
                         )
                         val rawFps = exoPlayer.videoFormat?.frameRate ?: 0f
-                        if (settings.autoFrameRate && rawFps > 0f) {
+                        if (firstLiveFrameRendered && settings.autoFrameRate && rawFps > 0f) {
                             afrHelper?.applyFrameRate(rawFps, rawSurfaceView?.holder?.surface)
                         }
                     }
@@ -880,7 +879,13 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             val lp = videoView.layoutParams as? FrameLayout.LayoutParams ?: return@post
-            if (lp.width != targetW || lp.height != targetH || lp.gravity != android.view.Gravity.CENTER) {
+            val alreadyFullMatchParent = targetW == containerWidth &&
+                targetH == containerHeight &&
+                lp.width == FrameLayout.LayoutParams.MATCH_PARENT &&
+                lp.height == FrameLayout.LayoutParams.MATCH_PARENT
+            if (!alreadyFullMatchParent &&
+                (lp.width != targetW || lp.height != targetH || lp.gravity != android.view.Gravity.CENTER)
+            ) {
                 lp.width = targetW
                 lp.height = targetH
                 lp.gravity = android.view.Gravity.CENTER

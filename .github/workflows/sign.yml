@@ -179,12 +179,6 @@ jobs:
           unzip -l "$APK_PATH" | grep "META-INF" || true
         fi
 
-    - name: Upload APK as Workflow Artifact
-      uses: actions/upload-artifact@v4
-      with:
-        name: release-apk
-        path: app/build/outputs/apk/release/*.apk
-        if-no-files-found: error
 
     - name: Clean Up Decoded Keystore
       if: always()

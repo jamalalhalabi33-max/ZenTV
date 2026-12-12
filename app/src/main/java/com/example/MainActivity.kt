@@ -1260,6 +1260,12 @@ class MainActivity : FragmentActivity() {
             pillSpringAnimator = null
             anim.cancel()
         }
+        if (::vNavSlidingPill.isInitialized) {
+            vNavSlidingPill.animate().cancel()
+            if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
+                vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
+            }
+        }
     }
 
     private fun applyNavigationPillMode(isPortrait: Boolean, selectedTabIndex: Int) {
@@ -1392,7 +1398,72 @@ class MainActivity : FragmentActivity() {
             return
         }
 
+        val isTv = MobileScreenHelper.isTelevisionDevice(this)
         val tabPitch = if (isPortrait) targetW.toFloat().coerceAtLeast(1f) else targetH.toFloat().coerceAtLeast(1f)
+        if (isTv && !isPortrait) {
+            pillSpringAnimator?.let { anim ->
+                pillSpringAnimator = null
+                anim.cancel()
+            }
+            vNavSlidingPill.animate().cancel()
+            val tabsCrossed = (distPx / tabPitch).coerceIn(0.4f, 3.2f)
+            val durMs = (165f + (tabsCrossed - 1f).coerceAtLeast(0f) * 35f).toLong().coerceIn(160L, 240L)
+            pillSpringTargetX = targetX
+            pillSpringTargetY = targetY
+            pillSpringDurationMs = durMs
+            pillSpringLastFraction = 0f
+            pillSpringV0X = 0f
+            pillSpringV0Y = 0f
+            isNavPillAnimating = true
+            if (vNavSlidingPill.isAttachedToWindow) {
+                vNavSlidingPill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            }
+            vNavSlidingPill.animate()
+                .translationX(targetX)
+                .translationY(targetY)
+                .setDuration(durMs)
+                .setInterpolator(ZenMotion.DECELERATE_INTERPOLATOR)
+                .withEndAction {
+                    if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
+                        vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
+                    if (isNavPillAnimating &&
+                        kotlin.math.abs(pillSpringTargetX - targetX) < 0.5f &&
+                        kotlin.math.abs(pillSpringTargetY - targetY) < 0.5f
+                    ) {
+                        isNavPillAnimating = false
+                        pillSpringLastFraction = 0f
+                        pillSpringV0X = 0f
+                        pillSpringV0Y = 0f
+                        val liveTarget = navTabUiList.firstOrNull { it.index == currentTab }?.tab
+                        val endX = if (liveTarget != null && liveTarget.width > 0) {
+                            llNavTabsContainer.x + liveTarget.left
+                        } else {
+                            pillSpringTargetX
+                        }
+                        val endY = if (liveTarget != null && liveTarget.height > 0) {
+                            llNavTabsContainer.y + liveTarget.top
+                        } else {
+                            pillSpringTargetY
+                        }
+                        val endW = liveTarget?.width?.takeIf { it > 0 } ?: pillPendingTargetW
+                        val endH = liveTarget?.height?.takeIf { it > 0 } ?: pillPendingTargetH
+                        vNavSlidingPill.translationX = endX
+                        vNavSlidingPill.translationY = endY
+                        vNavSlidingPill.scaleX = 1f
+                        vNavSlidingPill.scaleY = 1f
+                        val endLp = vNavSlidingPill.layoutParams
+                        if (endW > 0 && endH > 0 && (endLp.width != endW || endLp.height != endH)) {
+                            endLp.width = endW
+                            endLp.height = endH
+                            vNavSlidingPill.layoutParams = endLp
+                        }
+                    }
+                }
+                .start()
+            return
+        }
+
         val maxVel = tabPitch * 18f
         val safeVelX = curVelX.coerceIn(-maxVel, maxVel)
         val safeVelY = curVelY.coerceIn(-maxVel, maxVel)
@@ -1416,13 +1487,12 @@ class MainActivity : FragmentActivity() {
         pillSpringLastFraction = 0f
         isNavPillAnimating = true
 
-        if (runningAnim != null && runningAnim.isRunning) {
-            runningAnim.duration = durMs
-            runningAnim.currentPlayTime = 0L
-            return
+        if (runningAnim != null) {
+            pillSpringAnimator = null
+            runningAnim.cancel()
         }
+        isNavPillAnimating = true
 
-        runningAnim?.cancel()
         val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durMs
             interpolator = LinearInterpolator()
@@ -2619,13 +2689,22 @@ class MainActivity : FragmentActivity() {
             for (i in 0 until contentFlipper.childCount) {
                 val child = contentFlipper.getChildAt(i) ?: continue
                 child.animate().cancel()
+                if (child.translationZ != 0f) child.translationZ = 0f
                 if (child.layerType != View.LAYER_TYPE_NONE) {
                     child.setLayerType(View.LAYER_TYPE_NONE, null)
                 }
                 (child as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             }
         }
+        if (::rvPlaylists.isInitialized) ZenMotion.resetRecyclerStagger(rvPlaylists)
+        if (::rvCategories.isInitialized) ZenMotion.resetRecyclerStagger(rvCategories)
+        if (::rvChannels.isInitialized) ZenMotion.resetRecyclerStagger(rvChannels)
+        if (::rvStalker.isInitialized) ZenMotion.resetRecyclerStagger(rvStalker)
+        if (::rvFavorites.isInitialized) ZenMotion.resetRecyclerStagger(rvFavorites)
+        if (::rvMatches.isInitialized) ZenMotion.resetRecyclerStagger(rvMatches)
+        if (::rvPlayers.isInitialized) ZenMotion.resetRecyclerStagger(rvPlayers)
         activeOutgoingTabChild = null
+        TvImageLoader.get(this).setPreloadsPaused(false)
     }
 
     private fun setSkeletonVisible(tabIndex: Int, visible: Boolean) {
@@ -2859,24 +2938,34 @@ class MainActivity : FragmentActivity() {
         }
 
         val forward = targetChild > prevChild
-        val isPortraitMobile = !MobileScreenHelper.isTelevisionDevice(this) &&
+        val isTv = MobileScreenHelper.isTelevisionDevice(this)
+        val isPortraitMobile = !isTv &&
             MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
         val smooth = ZenMotion.isSmoothEnabled
 
         if (smooth) {
-            val slideDp = if (isPortraitMobile) ZenMotion.PORTRAIT_SLIDE_DP else ZenMotion.LANDSCAPE_SLIDE_DP
-            val fadeOutMs = if (isPortraitMobile) ZenMotion.PORTRAIT_FADE_OUT_MS else ZenMotion.LANDSCAPE_FADE_OUT_MS
-            val fadeInMs = if (isPortraitMobile) ZenMotion.PORTRAIT_FADE_IN_MS else ZenMotion.LANDSCAPE_FADE_IN_MS
-            val rawOverlapDelayMs = if (isPortraitMobile) {
-                ZenMotion.PORTRAIT_FADE_IN_OVERLAP_DELAY_MS
-            } else {
-                ZenMotion.LANDSCAPE_FADE_IN_OVERLAP_DELAY_MS
+            val slideDp = when {
+                isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_DP
+                isTv -> 14f
+                else -> ZenMotion.LANDSCAPE_SLIDE_DP
             }
-            val slideMs = if (isPortraitMobile) ZenMotion.PORTRAIT_SLIDE_MS else ZenMotion.LANDSCAPE_SLIDE_MS
+            val fadeOutMs = when {
+                isPortraitMobile -> ZenMotion.PORTRAIT_FADE_OUT_MS
+                isTv -> 75L
+                else -> ZenMotion.LANDSCAPE_FADE_OUT_MS
+            }
+            val slideMs = when {
+                isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_MS
+                isTv -> 175L
+                else -> ZenMotion.LANDSCAPE_SLIDE_MS
+            }
             val shiftPx = dpToPx(slideDp).toFloat() * (if (forward) 1f else -1f)
+            val useTvHardwareLayer = isTv && contentFlipper.isAttachedToWindow
+            if (isTv) {
+                TvImageLoader.get(this).setPreloadsPaused(true)
+            }
 
             val hasVisibleOutgoing = outgoing != null && startOutAlpha > 0.08f
-            val overlapDelayMs = if (hasVisibleOutgoing) rawOverlapDelayMs else 0L
 
             if (hasVisibleOutgoing) {
                 activeOutgoingTabChild = outgoing
@@ -2888,6 +2977,9 @@ class MainActivity : FragmentActivity() {
                 outgoing.scaleX = 1f
                 outgoing.scaleY = 1f
                 (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                if (useTvHardwareLayer) {
+                    outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                }
                 val outDurMs = (fadeOutMs * startOutAlpha).toLong().coerceAtLeast(36L)
                 outgoing.animate()
                     .alpha(0f)
@@ -2896,6 +2988,9 @@ class MainActivity : FragmentActivity() {
                     .setInterpolator(ZenMotion.DECELERATE_INTERPOLATOR)
                     .withEndAction {
                         if (tabTransitionEpoch == epoch || activeOutgoingTabChild === outgoing) {
+                            if (outgoing.layerType != View.LAYER_TYPE_NONE) {
+                                outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
+                            }
                             (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
                             outgoing.visibility = View.GONE
                             outgoing.alpha = 1f
@@ -2915,67 +3010,51 @@ class MainActivity : FragmentActivity() {
             }
 
             incoming.visibility = View.VISIBLE
-            incoming.translationZ = 4f
+            // Keep entering view Z-sorted above outgoing regardless of ViewFlipper index; disable outline shadow work on TV
+            if (isTv) {
+                incoming.outlineProvider = null
+            }
+            incoming.translationZ = 1f
             incoming.alpha = 0f
             incoming.scaleX = 1f
             incoming.scaleY = 1f
             incoming.translationX = shiftPx
             incoming.translationY = 0f
+            if (useTvHardwareLayer) {
+                incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            }
 
-            val fadeEndMs = (overlapDelayMs + fadeInMs).toFloat()
-            val slideTotalMs = slideMs.toFloat().coerceAtLeast(1f)
-            val fadeInFloatMs = fadeInMs.toFloat().coerceAtLeast(1f)
-            val overlapFloatMs = overlapDelayMs.toFloat()
-            val decel = ZenMotion.DECELERATE_INTERPOLATOR
             var fadeNotified = false
-
-            val inAnim = ValueAnimator.ofFloat(0f, slideTotalMs).apply {
-                duration = slideMs
-                interpolator = LinearInterpolator()
-                addUpdateListener { va ->
-                    if (tabTransitionEpoch != epoch) return@addUpdateListener
-                    val tMs = va.animatedValue as Float
-                    val slideT = (tMs / slideTotalMs).coerceIn(0f, 1f)
-                    incoming.translationX = shiftPx * (1f - decel.getInterpolation(slideT))
-                    val alphaRaw = if (tMs <= overlapFloatMs) {
-                        0f
-                    } else {
-                        ((tMs - overlapFloatMs) / fadeInFloatMs).coerceIn(0f, 1f)
-                    }
-                    incoming.alpha = if (alphaRaw <= 0f) 0f else decel.getInterpolation(alphaRaw)
-                    if (!fadeNotified && tMs >= fadeEndMs) {
-                        fadeNotified = true
+            incoming.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .translationY(0f)
+                .setDuration(slideMs)
+                .setInterpolator(ZenMotion.DECELERATE_INTERPOLATOR)
+                .withEndAction {
+                    if (tabTransitionEpoch == epoch) {
+                        if (incoming.layerType != View.LAYER_TYPE_NONE) {
+                            incoming.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
+                        if (isTv) {
+                            TvImageLoader.get(this).setPreloadsPaused(false)
+                        }
                         incoming.alpha = 1f
-                        onFadeInComplete?.invoke()
-                    }
-                }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(animation: Animator) {
-                        activeTabAnimators.remove(animation)
-                        if (tabTransitionEpoch == epoch) {
-                            incoming.alpha = 1f
-                            incoming.translationX = 0f
-                            incoming.translationY = 0f
-                            incoming.translationZ = 0f
-                            incoming.scaleX = 1f
-                            incoming.scaleY = 1f
-                            if (!fadeNotified) {
-                                fadeNotified = true
-                                onFadeInComplete?.invoke()
-                            }
+                        incoming.translationX = 0f
+                        incoming.translationY = 0f
+                        incoming.translationZ = 0f
+                        incoming.scaleX = 1f
+                        incoming.scaleY = 1f
+                        if (!fadeNotified) {
+                            fadeNotified = true
+                            onFadeInComplete?.invoke()
                         }
                     }
-                    override fun onAnimationCancel(animation: Animator) {
-                        activeTabAnimators.remove(animation)
-                    }
-                })
-            }
-            activeTabAnimators.add(inAnim)
-            inAnim.start()
+                }
+                .start()
 
-            // Landscape / TV subtle row stagger (35ms apart, max 3 visual rows, alpha+translation only)
-            // Applied synchronously when laid out, or on PreDraw before frame-1 draw to eliminate frame-2 flash.
-            if (!isPortraitMobile) {
+            // Mobile landscape subtle row stagger (strictly bypassed on TV to eliminate GPU fill-rate thrashing)
+            if (!isPortraitMobile && !isTv) {
                 val rv = activeRecyclerViewForTab(targetChild)
                 if (rv != null && rv.visibility == View.VISIBLE) {
                     if (rv.isLaidOut && rv.childCount > 0) {
@@ -3058,8 +3137,11 @@ class MainActivity : FragmentActivity() {
         }
 
         // Keep entering view above outgoing regardless of ViewFlipper child index (fixes entering Home index 0)
+        if (isTv) {
+            incoming.outlineProvider = null
+        }
         incoming.visibility = View.VISIBLE
-        incoming.translationZ = 4f
+        incoming.translationZ = 1f
         incoming.alpha = 0f
         incoming.scaleX = 1f
         incoming.scaleY = 1f

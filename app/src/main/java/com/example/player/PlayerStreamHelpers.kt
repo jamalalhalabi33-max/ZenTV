@@ -86,6 +86,9 @@ internal object PlayerStreamHelpers {
 
     fun shouldDownmixSurroundToStereo(context: Context, forceStereoPcm: Boolean): Boolean {
         if (forceStereoPcm) return true
+        // Android TV HDMI EDIDs frequently advertise 6/8ch for compressed passthrough while rejecting
+        // or stalling multi-channel decoded PCM in DefaultAudioSink; stereo PCM guarantees reliable startup.
+        if (com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)) return true
         return try {
             val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && am != null) {
