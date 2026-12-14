@@ -2097,8 +2097,9 @@ class StalkerController(
         progressLoading.visibility = View.VISIBLE
         activity.lifecycleScope.launch {
             try {
+                val appSettings = com.example.data.settings.SettingsManager(activity)
                 val preferLiveM3u8 = item.mediaType == com.example.data.stalker.StalkerMediaType.ITV &&
-                    com.example.data.settings.SettingsManager(activity).isLiveM3u8Enabled()
+                    appSettings.isLiveM3u8Enabled()
                 val (updatedPortal, streamUrl) = withContext(Dispatchers.IO) {
                     stalkerClient.resolvePlaybackUrl(
                         portal = portal,
@@ -2112,19 +2113,40 @@ class StalkerController(
                     activePortal = updatedPortal
                     updateAdapterImageHeaders(StalkerPortalClient.buildImageHeaders(updatedPortal))
                 }
-                progressLoading.visibility = View.GONE
                 if (streamUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(streamUrl)) {
+                    progressLoading.visibility = View.GONE
                     Log.w("StalkerController", "Could not resolve stream link for '${item.name}'")
                     return@launch
                 }
                 val isVod = item.kind == StalkerItemKind.MOVIE ||
                     item.kind == StalkerItemKind.EPISODE ||
                     item.mediaType != StalkerMediaType.ITV
+                val effectiveUpstreamUrl = if (!isVod) {
+                    appSettings.applyLiveM3u8Preference(streamUrl, isVod = false)
+                } else {
+                    streamUrl
+                }
                 val headers = StalkerPortalClient.buildStreamPlaybackHeaders(
                     portal = updatedPortal,
-                    streamUrl = streamUrl,
+                    streamUrl = effectiveUpstreamUrl,
                     includeLiveSessionAuth = !isVod
                 )
+                val proxied = if (!isVod && appSettings.isHlsProxyEnabled()) {
+                    withContext(Dispatchers.IO) {
+                        com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                            context = activity.applicationContext,
+                            portal = updatedPortal,
+                            item = item,
+                            resolvedUrl = effectiveUpstreamUrl,
+                            headers = headers
+                        )
+                    }
+                } else {
+                    null
+                }
+                progressLoading.visibility = View.GONE
+                val launchUrl = proxied?.proxyUrl ?: effectiveUpstreamUrl
+                val launchHeaders = if (proxied != null) emptyMap() else headers
                 val showTitle = activeShow?.name?.trim().orEmpty()
                 val displayTitle = if (item.kind == StalkerItemKind.EPISODE &&
                     showTitle.isNotEmpty() &&
@@ -2137,11 +2159,13 @@ class StalkerController(
                 val playbackCtx = com.example.data.stalker.StalkerPlaybackContext.from(
                     portal = updatedPortal,
                     item = item,
-                    watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id)
+                    watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id),
+                    proxySessionId = proxied?.sessionId,
+                    upstreamUrl = if (!isVod) effectiveUpstreamUrl else null
                 )
                 onLaunchPlayback(
-                    streamUrl,
-                    headers,
+                    launchUrl,
+                    launchHeaders,
                     displayTitle,
                     item.id,
                     position,
@@ -2594,6 +2618,9 @@ class StalkerController(
             }
             if (activity.isFinishing || activity.isDestroyed) return@launch
             val subtitle = activeCategory?.title ?: portal.name
+            val canCopyLink = item.kind == StalkerItemKind.CHANNEL ||
+                item.kind == StalkerItemKind.MOVIE ||
+                item.kind == StalkerItemKind.EPISODE
             com.example.ui.FavoriteMenuDialogs.showAddToFavoriteMenu(
                 activity = activity,
                 itemTitle = item.name,
@@ -2604,8 +2631,46 @@ class StalkerController(
                 },
                 onAddToFavoriteCategory = {
                     showChooseFavoriteCategoryForStalkerItem(portal, item)
+                },
+                onCopyLink = if (!canCopyLink) null else {
+                    {
+                        copyStalkerItemLink(portal, item)
+                    }
                 }
             )
+        }
+    }
+
+    private fun copyStalkerItemLink(portalOverride: StalkerPortal?, item: StalkerMediaItem) {
+        if (item.portalId.startsWith(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)) {
+            com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(activity, item.cmd)
+            return
+        }
+        val portal = portalOverride ?: activePortal ?: db.getStalkerPortalById(item.portalId)
+        activity.lifecycleScope.launch {
+            val resolvedUrl = withContext(Dispatchers.IO) {
+                val p = portal ?: db.getStalkerPortalById(item.portalId)
+                if (p != null) {
+                    val preferLiveM3u8 = item.mediaType == StalkerMediaType.ITV &&
+                        com.example.data.settings.SettingsManager(activity).isLiveM3u8Enabled()
+                    val (updatedPortal, url) = stalkerClient.resolvePlaybackUrl(
+                        portal = p,
+                        item = item,
+                        preferLiveM3u8 = preferLiveM3u8
+                    ) { hs ->
+                        db.updateStalkerPortalSession(p.id, hs.endpointUrl, hs.token, hs.stbModel)
+                    }
+                    if (activePortal?.id == updatedPortal.id) {
+                        activePortal = updatedPortal
+                    }
+                    if (!url.isNullOrBlank()) url else StalkerPortalClient.cleanCommandPrefix(item.cmd)
+                } else {
+                    StalkerPortalClient.cleanCommandPrefix(item.cmd)
+                }
+            }
+            if (!activity.isFinishing && !activity.isDestroyed) {
+                com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(activity, resolvedUrl)
+            }
         }
     }
 
@@ -2791,6 +2856,13 @@ class StalkerController(
                         }
                     }
                 },
+                onCopyLink = if (item.kind == StalkerItemKind.CHANNEL || item.kind == StalkerItemKind.MOVIE || item.kind == StalkerItemKind.EPISODE) {
+                    {
+                        copyStalkerItemLink(portalSnapshot, item)
+                    }
+                } else {
+                    null
+                },
                 onMove = if (destinations.isEmpty()) null else {
                     {
                         com.example.ui.FavoriteMenuDialogs.showMoveToCategoryDialog(
@@ -2809,6 +2881,26 @@ class StalkerController(
                                     restoreScrollPos = position
                                 )
                             }
+                        }
+                    }
+                },
+                onMoveOut = {
+                    activity.lifecycleScope.launch {
+                        val moved = withContext(Dispatchers.IO) {
+                            db.moveCachedFavoriteCategoryItemOutToFavorites(favCatId, itemKey)
+                        }
+                        if (moved) {
+                            onFavoritesDirty()
+                            android.widget.Toast.makeText(
+                                activity,
+                                R.string.fav_moved_out_toast,
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                            displayCachedFavoriteCategory(
+                                favCatId = favCatId,
+                                focusGrid = true,
+                                restoreScrollPos = position
+                            )
                         }
                     }
                 },

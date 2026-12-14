@@ -2075,6 +2075,135 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         return movedOrDeduplicated
     }
 
+    /**
+     * Moves a single channel/VOD item out of a cached favorite category directly into top-level
+     * Favorites (NOT into any other category), preserving any custom rename or image.
+     */
+    fun moveCachedFavoriteCategoryItemOutToFavorites(
+        favCategoryId: String,
+        itemKey: String
+    ): Boolean {
+        if (favCategoryId.isBlank() || itemKey.isBlank()) return false
+        val db = writableDatabase
+        val (whereTail, tailArgs) = resolveCachedItemWhereClause(itemKey)
+        var moved = false
+        var m3uChannelIdToMark: String? = null
+
+        db.beginTransactionNonExclusive()
+        try {
+            var sourceRowId = ""
+            var sourceType = ""
+            var portalOrPlaylistId = ""
+            var portalOrPlaylistName = ""
+            var mediaTypeStr = "ITV"
+            var itemKindStr = "CHANNEL"
+            var sourceItemId = ""
+            var categoryId = ""
+            var parentId = ""
+            var sortOrder = 0L
+            var name = ""
+            var logoUrl: String? = null
+            var hasProviderLogo = 0
+            var aiLogoStatus = LOGO_STATUS_UNCHECKED
+            var groupTitle = ""
+            var streamUrl = ""
+            var cmd = ""
+            var parentCmd = ""
+            var seriesNumber = 0
+
+            db.query(
+                TABLE_CACHED_FAV_CAT_ITEMS,
+                arrayOf(
+                    "id", "source_type", "portal_or_playlist_id", "portal_or_playlist_name",
+                    "media_type", "item_kind", "item_id", "category_id", "parent_id",
+                    "sort_order", "name", "logo_url", "has_provider_logo", "ai_logo_status",
+                    "group_title", "stream_url", "cmd", "parent_cmd", "series_number"
+                ),
+                whereTail,
+                arrayOf(favCategoryId, *tailArgs),
+                null,
+                null,
+                null,
+                "1"
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    sourceRowId = c.getString(0).orEmpty()
+                    sourceType = c.getString(1).orEmpty()
+                    portalOrPlaylistId = c.getString(2).orEmpty()
+                    portalOrPlaylistName = c.getString(3).orEmpty()
+                    mediaTypeStr = c.getString(4).orEmpty()
+                    itemKindStr = c.getString(5).orEmpty()
+                    sourceItemId = c.getString(6).orEmpty()
+                    categoryId = c.getString(7).orEmpty()
+                    parentId = c.getString(8).orEmpty()
+                    sortOrder = c.getLong(9)
+                    name = c.getString(10).orEmpty()
+                    logoUrl = c.getString(11)
+                    hasProviderLogo = c.getInt(12)
+                    aiLogoStatus = c.getInt(13)
+                    groupTitle = c.getString(14).orEmpty()
+                    streamUrl = c.getString(15).orEmpty()
+                    cmd = c.getString(16).orEmpty()
+                    parentCmd = c.getString(17).orEmpty()
+                    seriesNumber = c.getInt(18)
+                }
+            }
+
+            if (sourceRowId.isEmpty() || sourceItemId.isEmpty()) {
+                return false
+            }
+
+            if (sourceType == "M3U") {
+                val ch = Channel(
+                    id = sourceItemId,
+                    playlistId = portalOrPlaylistId,
+                    playlistName = portalOrPlaylistName,
+                    name = name,
+                    logoUrl = logoUrl,
+                    groupTitle = groupTitle,
+                    streamUrl = streamUrl,
+                    isFavorite = true,
+                    sortOrder = sortOrder
+                )
+                insertFavoriteChannelLocked(db, ch)
+                m3uChannelIdToMark = sourceItemId
+            } else {
+                val mt = runCatching { StalkerMediaType.valueOf(mediaTypeStr) }.getOrDefault(StalkerMediaType.ITV)
+                val kind = runCatching { StalkerItemKind.valueOf(itemKindStr) }.getOrDefault(StalkerItemKind.CHANNEL)
+                val favId = buildStalkerFavoriteId(portalOrPlaylistId, mt, kind, sourceItemId)
+                val cleanLogo = logoUrl?.trim()?.takeIf { it.isNotEmpty() }
+                val cv = ContentValues().apply {
+                    put("id", favId)
+                    put("portal_id", portalOrPlaylistId)
+                    put("portal_name", portalOrPlaylistName)
+                    put("media_type", mt.name)
+                    put("item_kind", kind.name)
+                    put("item_id", sourceItemId)
+                    put("category_id", categoryId)
+                    put("parent_id", parentId)
+                    put("name", name)
+                    put("cmd", cmd)
+                    put("parent_cmd", parentCmd)
+                    put("series_number", seriesNumber)
+                    if (cleanLogo != null) put("logo_url", cleanLogo) else putNull("logo_url")
+                    put("has_provider_logo", if (cleanLogo != null) hasProviderLogo.coerceAtLeast(1) else 0)
+                    put("ai_logo_status", if (cleanLogo != null) aiLogoStatus.coerceAtLeast(LOGO_STATUS_RESOLVED) else LOGO_STATUS_UNCHECKED)
+                    put("created_at", System.currentTimeMillis())
+                }
+                db.insertWithOnConflict(TABLE_STALKER_FAVORITES, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+
+            db.delete(TABLE_CACHED_FAV_CAT_ITEMS, "id = ?", arrayOf(sourceRowId))
+            updateM3uFavCategoryCountLocked(db, favCategoryId)
+            db.setTransactionSuccessful()
+            moved = true
+        } finally {
+            db.endTransaction()
+        }
+        m3uChannelIdToMark?.let { playlistCache.setFavoriteInCache(it, true) }
+        return moved
+    }
+
     fun addM3uChannelToFavoriteCategory(
         targetFavCategoryId: String,
         channel: Channel

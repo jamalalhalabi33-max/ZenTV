@@ -23,6 +23,32 @@ import com.example.ui.util.MobileScreenHelper
  */
 internal object FavoriteMenuDialogs {
 
+    fun copyLinkToClipboard(context: android.content.Context, rawUrl: String?) {
+        val cleaned = com.example.data.stalker.StalkerPortalClient
+            .cleanCommandPrefix(rawUrl.orEmpty())
+            .trim()
+        val isPlayable = cleaned.isNotBlank() && (
+            cleaned.startsWith("http://", ignoreCase = true) ||
+                cleaned.startsWith("https://", ignoreCase = true) ||
+                cleaned.startsWith("rtsp://", ignoreCase = true) ||
+                cleaned.startsWith("rtmp://", ignoreCase = true) ||
+                cleaned.startsWith("udp://", ignoreCase = true) ||
+                cleaned.startsWith("rtp://", ignoreCase = true) ||
+                cleaned.startsWith("mms://", ignoreCase = true)
+            )
+        if (!isPlayable) {
+            Toast.makeText(context, R.string.fav_copy_link_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+        if (cm == null) {
+            Toast.makeText(context, R.string.fav_copy_link_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Channel Link", cleaned))
+        Toast.makeText(context, R.string.fav_copy_link_success, Toast.LENGTH_SHORT).show()
+    }
+
     fun showOptionsMenu(
         activity: Activity,
         title: String,
@@ -30,8 +56,10 @@ internal object FavoriteMenuDialogs {
         isCategory: Boolean,
         onChangeImage: (() -> Unit)? = null,
         onRename: () -> Unit,
+        onCopyLink: (() -> Unit)? = null,
         onColor: (() -> Unit)? = null,
         onMove: (() -> Unit)? = null,
+        onMoveOut: (() -> Unit)? = null,
         onRemove4k8k: (() -> Unit)? = null,
         removeLabelRes: Int? = null,
         onRemove: () -> Unit
@@ -42,8 +70,10 @@ internal object FavoriteMenuDialogs {
         val btnImage = view.findViewById<View>(R.id.btn_fav_opt_image)
         val btnRename = view.findViewById<View>(R.id.btn_fav_opt_rename)
         val tvRenameLabel = view.findViewById<TextView>(R.id.tv_fav_opt_rename_label)
+        val btnCopyLink = view.findViewById<View>(R.id.btn_fav_opt_copy_link)
         val btnColor = view.findViewById<View>(R.id.btn_fav_opt_color)
         val btnMove = view.findViewById<View>(R.id.btn_fav_opt_move)
+        val btnMoveOut = view.findViewById<View>(R.id.btn_fav_opt_move_out)
         val btnRemove4k8k = view.findViewById<View>(R.id.btn_fav_opt_remove_4k_8k)
         val btnRemove = view.findViewById<View>(R.id.btn_fav_opt_remove)
         val tvRemoveLabel = view.findViewById<TextView>(R.id.tv_fav_opt_remove_label)
@@ -63,9 +93,28 @@ internal object FavoriteMenuDialogs {
             tvRemoveLabel.setText(removeLabelRes ?: R.string.fav_opt_remove_channel)
         }
 
+        btnCopyLink?.visibility = if (!isCategory && onCopyLink != null) View.VISIBLE else View.GONE
         btnColor.visibility = if (isCategory && onColor != null) View.VISIBLE else View.GONE
         btnMove.visibility = if (!isCategory && onMove != null) View.VISIBLE else View.GONE
+        btnMoveOut?.visibility = if (!isCategory && onMoveOut != null) View.VISIBLE else View.GONE
         btnRemove4k8k?.visibility = if (isCategory && onRemove4k8k != null) View.VISIBLE else View.GONE
+
+        val topGapPx = (10f * activity.resources.displayMetrics.density).toInt()
+        val orderedRows = listOfNotNull(btnImage, btnRename, btnCopyLink, btnColor, btnMove, btnMoveOut, btnRemove4k8k, btnRemove)
+        var seenVisible = false
+        for (row in orderedRows) {
+            if (row.visibility == View.VISIBLE) {
+                val lp = row.layoutParams as? ViewGroup.MarginLayoutParams
+                if (lp != null) {
+                    val wantTop = if (seenVisible) topGapPx else 0
+                    if (lp.topMargin != wantTop) {
+                        lp.topMargin = wantTop
+                        row.layoutParams = lp
+                    }
+                }
+                seenVisible = true
+            }
+        }
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(view)
@@ -79,6 +128,10 @@ internal object FavoriteMenuDialogs {
             dialog.dismiss()
             onRename()
         }
+        btnCopyLink?.setOnClickListener {
+            dialog.dismiss()
+            onCopyLink?.invoke()
+        }
         btnColor.setOnClickListener {
             dialog.dismiss()
             onColor?.invoke()
@@ -86,6 +139,10 @@ internal object FavoriteMenuDialogs {
         btnMove.setOnClickListener {
             dialog.dismiss()
             onMove?.invoke()
+        }
+        btnMoveOut?.setOnClickListener {
+            dialog.dismiss()
+            onMoveOut?.invoke()
         }
         btnRemove4k8k?.setOnClickListener {
             dialog.dismiss()
@@ -98,7 +155,7 @@ internal object FavoriteMenuDialogs {
         btnCancel.setOnClickListener { dialog.dismiss() }
 
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 460)
+        styleDialogWindow(activity, dialog, maxWidthDp = 460, contentView = view)
         if (btnImage.visibility == View.VISIBLE) {
             btnImage.requestFocus()
         } else {
@@ -197,7 +254,6 @@ internal object FavoriteMenuDialogs {
             dialog.dismiss()
             onColorSelected(null)
         }
-        root.addView(defaultRow)
 
         val customHexPreset = if (currentPreset.isCustomHex) currentPreset else FavoriteCategoryPalette.fromCustomColor(0xFFE91E63.toInt())
         val hexRow = android.widget.LinearLayout(activity).apply {
@@ -258,7 +314,6 @@ internal object FavoriteMenuDialogs {
                 onColorSelected = onColorSelected
             )
         }
-        root.addView(hexRow)
 
         val grid = android.widget.GridLayout(activity).apply {
             columnCount = 4
@@ -321,17 +376,29 @@ internal object FavoriteMenuDialogs {
             grid.addView(swatch)
         }
 
-        val maxScrollPx = ((dm.heightPixels * 0.44f).toInt()).coerceAtLeast(dp(180))
-        val idealGridPx = ((customPresets.size + 3) / 4) * dp(64)
-        val scroll = android.widget.ScrollView(activity).apply {
+        val scrollBody = android.widget.LinearLayout(activity).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        scrollBody.addView(defaultRow)
+        scrollBody.addView(hexRow)
+        scrollBody.addView(grid)
+
+        val outerScroll = android.widget.ScrollView(activity).apply {
             isFocusable = false
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                minOf(idealGridPx, maxScrollPx)
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
             )
-            addView(grid)
+            addView(scrollBody)
         }
-        root.addView(scroll)
+        root.addView(outerScroll)
 
         val btnRow = android.widget.LinearLayout(activity).apply {
             gravity = android.view.Gravity.END
@@ -354,7 +421,7 @@ internal object FavoriteMenuDialogs {
 
         if (activity.isFinishing || activity.isDestroyed) return
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 500)
+        styleDialogWindow(activity, dialog, maxWidthDp = 500, contentView = root)
         (selectedFocusView ?: defaultRow).requestFocus()
     }
 
@@ -534,7 +601,8 @@ internal object FavoriteMenuDialogs {
         itemSubtitle: String,
         isAlreadyFavorite: Boolean,
         onToggleDirectFavorite: () -> Unit,
-        onAddToFavoriteCategory: () -> Unit
+        onAddToFavoriteCategory: () -> Unit,
+        onCopyLink: (() -> Unit)? = null
     ) {
         val density = activity.resources.displayMetrics.density
         val dp = { v: Int -> (v * density).toInt() }
@@ -585,8 +653,8 @@ internal object FavoriteMenuDialogs {
                 setBackgroundResource(R.drawable.bg_settings_row)
                 isFocusable = true
                 isClickable = true
-                minimumHeight = dp(58)
-                setPadding(dp(14), dp(10), dp(14), dp(10))
+                minimumHeight = dp(54)
+                setPadding(dp(14), dp(9), dp(14), dp(9))
                 layoutParams = android.widget.LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -597,7 +665,7 @@ internal object FavoriteMenuDialogs {
             val iconBox = android.widget.FrameLayout(activity).apply {
                 setBackgroundResource(R.drawable.bg_settings_icon_box)
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                layoutParams = android.widget.LinearLayout.LayoutParams(dp(40), dp(40))
+                layoutParams = android.widget.LinearLayout.LayoutParams(dp(38), dp(38))
             }
             val icon = ImageView(activity).apply {
                 setImageResource(iconRes)
@@ -629,6 +697,14 @@ internal object FavoriteMenuDialogs {
             return row
         }
 
+        val listContainer = android.widget.LinearLayout(activity).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
         val favLabel = activity.getString(
             if (isAlreadyFavorite) R.string.fav_opt_remove_from_favorites else R.string.fav_opt_add_to_favorites
         )
@@ -647,12 +723,37 @@ internal object FavoriteMenuDialogs {
             dialog.dismiss()
             onAddToFavoriteCategory()
         }
-        root.addView(btnFav)
-        root.addView(btnCat)
+        listContainer.addView(btnFav)
+        listContainer.addView(btnCat)
+
+        if (onCopyLink != null) {
+            val btnCopy = buildActionRow(
+                R.drawable.ic_copy_link,
+                activity.getString(R.string.fav_opt_copy_link),
+                topMarginDp = 10
+            )
+            btnCopy.setOnClickListener {
+                dialog.dismiss()
+                onCopyLink()
+            }
+            listContainer.addView(btnCopy)
+        }
+
+        val scroll = android.widget.ScrollView(activity).apply {
+            isFocusable = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+            addView(listContainer)
+        }
+        root.addView(scroll)
 
         val btnRow = android.widget.LinearLayout(activity).apply {
             gravity = android.view.Gravity.END
-            setPadding(0, dp(14), 0, 0)
+            setPadding(0, dp(12), 0, 0)
         }
         val btnCancel = Button(activity).apply {
             text = activity.getString(R.string.gemini_btn_cancel)
@@ -670,7 +771,7 @@ internal object FavoriteMenuDialogs {
         root.addView(btnRow)
 
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 460)
+        styleDialogWindow(activity, dialog, maxWidthDp = 460, contentView = root)
         btnFav.requestFocus()
     }
 
@@ -745,13 +846,13 @@ internal object FavoriteMenuDialogs {
         root.addView(tvSub)
 
         val scroll = android.widget.ScrollView(activity).apply {
+            isFocusable = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                val maxH = (activity.resources.displayMetrics.heightPixels * 0.55f).toInt().coerceAtLeast(dp(180))
-                if (destinations.size > 5) height = maxH
-            }
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
         }
         val listContainer = android.widget.LinearLayout(activity).apply {
             orientation = android.widget.LinearLayout.VERTICAL
@@ -826,7 +927,7 @@ internal object FavoriteMenuDialogs {
         root.addView(btnRow)
 
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 460)
+        styleDialogWindow(activity, dialog, maxWidthDp = 460, contentView = root)
         firstRow?.requestFocus()
     }
 
@@ -961,7 +1062,8 @@ internal object FavoriteMenuDialogs {
         activity: Activity,
         dialog: AlertDialog,
         maxWidthDp: Int,
-        adjustResize: Boolean = false
+        adjustResize: Boolean = false,
+        contentView: View? = null
     ) {
         com.example.ui.util.ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
@@ -972,7 +1074,19 @@ internal object FavoriteMenuDialogs {
             MobileScreenHelper.applyImmersiveFullscreen(window, activity)
             val dm = activity.resources.displayMetrics
             val targetWidth = minOf((maxWidthDp * dm.density).toInt(), (dm.widthPixels * 0.90f).toInt())
-            window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            val maxHeight = (dm.heightPixels * 0.88f).toInt().coerceAtLeast(1)
+            var targetHeight = ViewGroup.LayoutParams.WRAP_CONTENT
+            val viewToMeasure = contentView ?: window.findViewById<ViewGroup>(android.R.id.content)?.getChildAt(0)
+            if (viewToMeasure != null) {
+                viewToMeasure.measure(
+                    View.MeasureSpec.makeMeasureSpec(targetWidth, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+                )
+                if (viewToMeasure.measuredHeight > maxHeight) {
+                    targetHeight = maxHeight
+                }
+            }
+            window.setLayout(targetWidth, targetHeight)
         }
     }
 }

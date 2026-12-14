@@ -39,6 +39,7 @@
     <string name="player_built_in">Built-in Player</string>
     <string name="player_system_default">System Default</string>
     <string name="setting_live_m3u8_title">Live stream mode</string>
+    <string name="setting_hls_proxy_title">HLS proxy</string>
     <string name="setting_fast_recovery_title">Fast recovery mode</string>
     <string name="setting_starter_tab_title">Start screen</string>
     <string name="setting_smooth_animations_title">Smooth animations</string>
@@ -51,7 +52,7 @@
     <string name="settings_section_video">Video</string>
     <string name="settings_section_general">General</string>
     <string name="settings_footer_playback">Play with the built-in player or an external app.</string>
-    <string name="settings_footer_video">Choose HLS or MPEG-TS for live channels, and use Fast recovery mode to resume quicker after stalls.</string>
+    <string name="settings_footer_video">Choose HLS or MPEG-TS for live channels, proxy Stalker Live TV into continuous HLS, and use Fast recovery mode to resume quicker after stalls.</string>
     <string name="settings_footer_general">Choose your start screen, live match source, and motion style.</string>
     <string name="favorited_toast">Added to favorites</string>
     <string name="unfavorited_toast">Removed from favorites</string>
@@ -98,10 +99,18 @@
     <string name="setting_matches_source_title">Match source</string>
     <string name="matches_source_dialog_title">Match source</string>
     <string name="match_source_default_name">Default</string>
+    <string name="match_source_koora_name">Koora</string>
     <string name="match_source_bein_name">beIN SPORTS</string>
     <string name="match_source_bein_badge">BEIN SPORTS</string>
     <string name="match_source_bein_subtitle">Arabic EPG (beIN 1–9)</string>
     <string name="match_source_default_subtitle">Built-in Live Sports</string>
+    <string name="match_source_koora_subtitle">Koora Live (kooralive.info)</string>
+    <string name="match_source_replace_default_koora">Replace default source with Koora</string>
+    <string name="match_source_replace_default_koora_sub">Use kooralive.info as base source (supports beIN overlay)</string>
+    <string name="match_source_kooratv_name">Koora TV</string>
+    <string name="match_source_kooratv_subtitle">Koora TV (koora-tv.xyz)</string>
+    <string name="match_source_replace_default_kooratv">Replace default source with Koora TV</string>
+    <string name="match_source_replace_default_kooratv_sub">Use koora-tv.xyz as base source (supports beIN overlay)</string>
     <string name="bein_pick_category_header">Select your beIN SPORTS 1–9 Favorites category</string>
     <string name="bein_pick_category_empty">No Favorite categories found. Star your beIN SPORTS category in Home first.</string>
     <string name="bein_setup_required_toast">Select your beIN SPORTS 1–9 Favorites category first</string>
@@ -122,4 +131,9 @@
     <string name="fav_opt_remove_4k_8k">Remove 4K &amp; 8K channels</string>
     <string name="fav_removed_4k_8k_toast">Removed %1$d 4K/8K channels</string>
     <string name="fav_no_4k_8k_toast">No 4K or 8K channels found in this category</string>
+    <string name="fav_opt_copy_link">Copy channel link</string>
+    <string name="fav_copy_link_success">Channel link copied</string>
+    <string name="fav_copy_link_unavailable">Channel link unavailable</string>
+    <string name="fav_opt_move_out">Move out to Favorites</string>
+    <string name="fav_moved_out_toast">Moved to Favorites</string>
 </resources>

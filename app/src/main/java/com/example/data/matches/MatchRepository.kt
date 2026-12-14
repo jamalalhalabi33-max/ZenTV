@@ -60,17 +60,46 @@ object MatchRepository {
 
     fun getHttpClient(): OkHttpClient = sharedClient
 
-    suspend fun fetchTodayMatches(): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
-        runCatching {
-            val html = fetchHtml(BASE_URL, BASE_URL)
-            MatchHtmlParser.parseTodayMatches(html)
+    suspend fun fetchTodayMatches(
+        baseSource: com.example.data.settings.BaseMatchSource = com.example.data.settings.BaseMatchSource.DEFAULT,
+        useKoora: Boolean = (baseSource == com.example.data.settings.BaseMatchSource.KOORA)
+    ): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
+        when {
+            baseSource == com.example.data.settings.BaseMatchSource.KOORA_TV -> {
+                KooraTvMatchRepository.fetchTodayMatches()
+            }
+            baseSource == com.example.data.settings.BaseMatchSource.KOORA || useKoora -> {
+                KooraMatchRepository.fetchTodayMatches()
+            }
+            else -> {
+                runCatching {
+                    val html = fetchHtml(BASE_URL, BASE_URL)
+                    val matches = MatchHtmlParser.parseTodayMatches(html)
+                    TeamLogoMatcher.recordLogos(matches)
+                    matches
+                }
+            }
         }
     }
 
     suspend fun resolveMatchStreams(
         watchUrl: String,
-        externalMatchId: String = ""
+        externalMatchId: String = "",
+        baseSource: com.example.data.settings.BaseMatchSource = com.example.data.settings.BaseMatchSource.DEFAULT,
+        useKoora: Boolean = (baseSource == com.example.data.settings.BaseMatchSource.KOORA)
     ): MatchStreamResult = withContext(Dispatchers.IO) {
+        if (baseSource == com.example.data.settings.BaseMatchSource.KOORA_TV || KooraTvMatchRepository.isKooraTvUrl(watchUrl)) {
+            return@withContext KooraTvMatchRepository.resolveMatchStreams(
+                watchUrl = watchUrl,
+                externalMatchId = externalMatchId
+            )
+        }
+        if (useKoora || baseSource == com.example.data.settings.BaseMatchSource.KOORA || KooraMatchRepository.isKooraUrl(watchUrl)) {
+            return@withContext KooraMatchRepository.resolveMatchStreams(
+                watchUrl = watchUrl,
+                externalMatchId = externalMatchId
+            )
+        }
         MatchStreamResolver.resolve(
             watchUrl = watchUrl,
             externalMatchId = externalMatchId,
@@ -793,5 +822,99 @@ object MatchStreamResolver {
             sb.append(chars[random.nextInt(chars.length)])
         }
         return sb.toString()
+    }
+}
+
+object TeamLogoMatcher {
+    private val logoCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    init {
+        // Pre-populate canonical football crests from default source
+        val seed = mapOf(
+            "arsenal" to "https://tvsiir.co/uploads/arsenal.png",
+            "ارسنال" to "https://tvsiir.co/uploads/arsenal.png",
+            "أرسنال" to "https://tvsiir.co/uploads/arsenal.png",
+            "real madrid" to "https://tvsiir.co/uploads/real-madrid.png",
+            "ريال مدريد" to "https://tvsiir.co/uploads/real-madrid.png",
+            "barcelona" to "https://tvsiir.co/uploads/barcelona.png",
+            "برشلونة" to "https://tvsiir.co/uploads/barcelona.png",
+            "liverpool" to "https://tvsiir.co/uploads/liverpool.png",
+            "ليفربول" to "https://tvsiir.co/uploads/liverpool.png",
+            "manchester city" to "https://tvsiir.co/uploads/manchester-city.png",
+            "مانشستر سيتي" to "https://tvsiir.co/uploads/manchester-city.png",
+            "manchester united" to "https://tvsiir.co/uploads/manchester-united.png",
+            "مانشستر يونايتد" to "https://tvsiir.co/uploads/manchester-united.png",
+            "chelsea" to "https://tvsiir.co/uploads/chelsea.png",
+            "تشيلسي" to "https://tvsiir.co/uploads/chelsea.png",
+            "al hilal" to "https://tvsiir.co/uploads/al-hilal.png",
+            "الهلال" to "https://tvsiir.co/uploads/al-hilal.png",
+            "al nassr" to "https://tvsiir.co/uploads/al-nassr.png",
+            "النصر" to "https://tvsiir.co/uploads/al-nassr.png",
+            "al ahly" to "https://tvsiir.co/uploads/al-ahly.png",
+            "الاهلي" to "https://tvsiir.co/uploads/al-ahly.png",
+            "الأهلي" to "https://tvsiir.co/uploads/al-ahly.png",
+            "zamalek" to "https://tvsiir.co/uploads/zamalek.png",
+            "الزمالك" to "https://tvsiir.co/uploads/zamalek.png",
+            "roma" to "https://tvsiir.co/uploads/roma.png",
+            "روما" to "https://tvsiir.co/uploads/roma.png",
+            "lazio" to "https://tvsiir.co/uploads/lazio.png",
+            "لاتسيو" to "https://tvsiir.co/uploads/lazio.png"
+        )
+        for ((k, v) in seed) {
+            logoCache[normalizeTeam(k)] = v
+        }
+    }
+
+    fun recordLogos(matches: List<SportMatch>) {
+        for (m in matches) {
+            if (m.homeName.isNotBlank() && m.homeLogo.isNotBlank()) {
+                val key = normalizeTeam(m.homeName)
+                if (key.isNotBlank()) logoCache[key] = m.homeLogo
+            }
+            if (m.awayName.isNotBlank() && m.awayLogo.isNotBlank()) {
+                val key = normalizeTeam(m.awayName)
+                if (key.isNotBlank()) logoCache[key] = m.awayLogo
+            }
+        }
+    }
+
+    fun findLogo(teamName: String): String? {
+        if (teamName.isBlank()) return null
+        val norm = normalizeTeam(teamName)
+        if (norm.isBlank()) return null
+
+        logoCache[norm]?.let { return it }
+
+        for ((k, v) in logoCache) {
+            if (k.length > 3 && norm.length > 3 && (k.contains(norm) || norm.contains(k))) {
+                return v
+            }
+        }
+        return null
+    }
+
+    fun applyLogos(matches: List<SportMatch>): List<SportMatch> {
+        if (logoCache.isEmpty()) return matches
+        return matches.map { m ->
+            val hLogo = findLogo(m.homeName)?.takeIf { it.isNotBlank() } ?: m.homeLogo
+            val aLogo = findLogo(m.awayName)?.takeIf { it.isNotBlank() } ?: m.awayLogo
+            if (hLogo != m.homeLogo || aLogo != m.awayLogo) {
+                m.copy(homeLogo = hLogo, awayLogo = aLogo)
+            } else {
+                m
+            }
+        }
+    }
+
+    fun normalizeTeam(raw: String): String {
+        return raw.lowercase(Locale.US)
+            .replace('أ', 'ا')
+            .replace('إ', 'ا')
+            .replace('آ', 'ا')
+            .replace('ة', 'ه')
+            .replace('ى', 'ي')
+            .replace(Regex("""[^\p{L}\p{N}\s]"""), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
     }
 }

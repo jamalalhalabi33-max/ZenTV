@@ -1,25 +1,44 @@
 package com.example.player
 
+import android.app.ActivityManager
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.media.AudioManager
+import android.media.MediaFormat
 import android.os.Build
 import android.view.Display
 import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
+import androidx.media3.common.Format
 import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
 
 /**
  * Shared low-overhead playback helpers for audio compatibility, Amlogic detection,
- * and display-aware adaptive resolution capping (auto-FHD 1080p60 on FHD displays).
+ * and display/hardware-aware adaptive resolution & bitrate capping (without changing FPS).
  */
 internal object PlayerStreamHelpers {
+
+    data class PlaybackCapProfile(
+        val maxWidth: Int,
+        val maxHeight: Int,
+        val maxVideoBitrate: Int,
+        val isTvDevice: Boolean,
+        val isConstrainedHardware: Boolean,
+        val forceSdrToneMapBypass: Boolean
+    )
+
+    const val TV_CONSTRAINED_MAX_VIDEO_BITRATE = 8_000_000
+    const val TV_STANDARD_MAX_VIDEO_BITRATE = 10_000_000
+    const val MOBILE_LOW_RAM_MAX_VIDEO_BITRATE = 14_000_000
+    const val MOBILE_STANDARD_MAX_VIDEO_BITRATE = 18_000_000
 
     /**
      * Detects genuine Amlogic SoCs rather than letting the default `amlogicFix=true` preference
@@ -38,13 +57,24 @@ internal object PlayerStreamHelpers {
             fingerprint.contains("aml")
     }
 
+    fun isLowMemoryHardware(context: Context): Boolean {
+        return runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val mi = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(mi)
+            val totalMb = if (mi.totalMem > 0L) mi.totalMem / (1024L * 1024L) else 4096L
+            val maxHeapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
+            am?.isLowRamDevice == true || totalMb <= 1536L || maxHeapMb <= 256L
+        }.getOrDefault(false)
+    }
+
     /**
      * Returns the physical display width/height cap `(maxWidth, maxHeight)` in landscape orientation.
-     * For 1080p (FHD) or smaller displays, caps adaptive HLS/DASH selection at 1920x1080 so
-     * multi-variant 4K channels automatically choose crisp 1080p60 without unnecessary 4K decode lag.
-     * Single-variant 4K-only streams still play normally because `exceedVideoConstraintsIfNecessary=true`.
+     * For 1080p (FHD) or smaller displays, Android TVs, or low-RAM devices, caps adaptive HLS/DASH
+     * selection at 1920x1080. Mobile high-res panels get a lighter 1440p cap to tame heavy raw feeds.
      */
     fun resolveDisplayCapSize(context: Context): Pair<Int, Int> {
+        val isTvDevice = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)
         var physW = 0
         var physH = 0
         runCatching {
@@ -65,17 +95,91 @@ internal object PlayerStreamHelpers {
         }
         val longEdge = maxOf(physW, physH).coerceAtLeast(1280)
         val shortEdge = minOf(physW, physH).coerceAtLeast(720)
-        val lowMemDevice = runCatching {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager
-            val mi = android.app.ActivityManager.MemoryInfo()
-            am?.getMemoryInfo(mi)
-            val totalMb = if (mi.totalMem > 0L) mi.totalMem / (1024L * 1024L) else 4096L
-            am?.isLowRamDevice == true || totalMb <= 2048L
-        }.getOrDefault(false)
-        return if (shortEdge <= 1080 || lowMemDevice) {
+        val lowMemDevice = isLowMemoryHardware(context)
+        return if (isTvDevice || shortEdge <= 1080 || lowMemDevice) {
             1920 to 1080
         } else {
-            longEdge to shortEdge
+            minOf(longEdge, 2560) to minOf(shortEdge, 1440)
+        }
+    }
+
+    /**
+     * Resolves device-side quality & bitrate caps (MiTV-AESP0 1080p 32-bit Amlogic profile on Android TV,
+     * lighter resource-protection profile on Mobile). Never alters or caps stream FPS.
+     */
+    fun resolvePlaybackCapProfile(context: Context): PlaybackCapProfile {
+        val isTvDevice = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)
+        val isLowMem = isLowMemoryHardware(context)
+        val is32Bit = Build.SUPPORTED_64_BIT_ABIS.isEmpty()
+        val isAmlogic = isAmlogicSoC()
+        val isConstrainedHardware = isLowMem || is32Bit || (isTvDevice && isAmlogic)
+        val (capW, capH) = resolveDisplayCapSize(context)
+        val maxBitrate = when {
+            isTvDevice && isConstrainedHardware -> TV_CONSTRAINED_MAX_VIDEO_BITRATE
+            isTvDevice -> TV_STANDARD_MAX_VIDEO_BITRATE
+            isLowMem -> MOBILE_LOW_RAM_MAX_VIDEO_BITRATE
+            else -> MOBILE_STANDARD_MAX_VIDEO_BITRATE
+        }
+        return PlaybackCapProfile(
+            maxWidth = capW,
+            maxHeight = capH,
+            maxVideoBitrate = maxBitrate,
+            isTvDevice = isTvDevice,
+            isConstrainedHardware = isConstrainedHardware,
+            forceSdrToneMapBypass = isTvDevice && isConstrainedHardware
+        )
+    }
+
+    @OptIn(UnstableApi::class)
+    fun applyDeviceVideoCaps(
+        builder: DefaultTrackSelector.Parameters.Builder,
+        profile: PlaybackCapProfile
+    ): DefaultTrackSelector.Parameters.Builder {
+        // Strictly cap resolution and bitrate without touching frame rate constraints
+        return builder
+            .setMaxVideoSize(profile.maxWidth, profile.maxHeight)
+            .setMaxVideoBitrate(profile.maxVideoBitrate)
+    }
+
+    @OptIn(UnstableApi::class)
+    fun applyLowOverheadMediaFormat(
+        mf: MediaFormat,
+        format: Format,
+        profile: PlaybackCapProfile,
+        preferUniversal8Bit: Boolean
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isAmlogicSoC() && !profile.isTvDevice) {
+            // Priority 0 = realtime decoding clock on mobile without disturbing TV HDMI HAL scheduling
+            runCatching { mf.setInteger(MediaFormat.KEY_PRIORITY, 0) }
+        }
+        if (profile.isTvDevice) {
+            // Prevent Codec2/OMX from pre-allocating 4K CMA/ION decode scratch buffers when stream is <= 1080p
+            val safeMaxW = if (format.width > 0) maxOf(format.width, profile.maxWidth) else profile.maxWidth
+            val safeMaxH = if (format.height > 0) maxOf(format.height, profile.maxHeight) else profile.maxHeight
+            runCatching {
+                mf.setInteger(MediaFormat.KEY_MAX_WIDTH, safeMaxW)
+                mf.setInteger(MediaFormat.KEY_MAX_HEIGHT, safeMaxH)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && profile.isConstrainedHardware) {
+                // Disable aggressive low-latency decoder clock boosting to reduce thermal throttling on Stick 1080
+                runCatching { mf.setInteger(MediaFormat.KEY_LOW_LATENCY, 0) }
+            }
+        }
+        val stripHdr = preferUniversal8Bit ||
+            (profile.forceSdrToneMapBypass && ColorInfo.isTransferHdr(format.colorInfo))
+        if (stripHdr && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    if (mf.containsKey(MediaFormat.KEY_HDR_STATIC_INFO)) {
+                        mf.removeKey(MediaFormat.KEY_HDR_STATIC_INFO)
+                    }
+                    if (mf.containsKey("hdr10-plus-info")) {
+                        mf.removeKey("hdr10-plus-info")
+                    }
+                }
+                mf.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
+                mf.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
+            }
         }
     }
 

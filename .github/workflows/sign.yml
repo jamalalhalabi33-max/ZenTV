@@ -27,6 +27,53 @@ jobs:
     - name: Setup Gradle
       uses: gradle/actions/setup-gradle@v4
 
+    - name: Set up Rust toolchain for Android ABIs
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: armv7-linux-androideabi,aarch64-linux-android,x86_64-linux-android,i686-linux-android
+
+    - name: Cache Rust build artifacts
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: "rust-core"
+
+    - name: Install cargo-ndk
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-ndk
+
+    - name: Build Rust HLS Proxy Engine (armeabi-v7a, arm64-v8a, x86_64, x86)
+      run: |
+        set -e
+        SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+        NDK_DIR=$(find "$SDK_DIR/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+        if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+          echo "Installing Android NDK via sdkmanager..."
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
+          NDK_DIR="$SDK_DIR/ndk/27.2.12479018"
+        fi
+        export ANDROID_NDK_HOME="$NDK_DIR"
+        echo "Using Android NDK: $ANDROID_NDK_HOME"
+
+        cd rust-core
+        cargo ndk \
+          -t armeabi-v7a \
+          -t arm64-v8a \
+          -t x86_64 \
+          -t x86 \
+          -p 24 \
+          -o ../app/src/main/jniLibs \
+          build --release --features android
+
+        for ABI in armeabi-v7a arm64-v8a x86_64 x86; do
+          SO="../app/src/main/jniLibs/$ABI/libstalkerhek_engine.so"
+          if [ ! -s "$SO" ]; then
+            echo "Error: Missing compiled native library at $SO"
+            exit 1
+          fi
+          ls -lh "$SO"
+        done
+
     # Prepare permanent signing keystore:
     # 1. Accepts KEYSTORE_BASE64 (or SIGNING_KEY, KEYSTORE, RELEASE_KEYSTORE).
     # 2. If no custom secret is provided, falls back to permanent debug.keystore.base64.

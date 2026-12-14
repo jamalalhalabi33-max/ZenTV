@@ -14,6 +14,13 @@ class ZenTvApplication : Application() {
         com.example.ui.util.ZenMotion.syncFromSettings(this)
         FootballTeamLogoResolver.init(this)
         BeinArabicEpgRepository.init(this)
+        Thread {
+            runCatching { com.example.player.StalkerHlsProxyManager.ensureInitialized(applicationContext) }
+        }.apply {
+            name = "ZenHlsProxyInit"
+            isDaemon = true
+            start()
+        }
     }
 
     override fun onTrimMemory(level: Int) {

@@ -5,10 +5,22 @@
     android:layout_height="wrap_content"
     android:background="@drawable/bg_dialog"
     android:orientation="vertical"
-    android:paddingStart="20dp"
-    android:paddingTop="18dp"
-    android:paddingEnd="20dp"
-    android:paddingBottom="16dp">
+    android:paddingStart="18dp"
+    android:paddingTop="14dp"
+    android:paddingEnd="18dp"
+    android:paddingBottom="12dp">
+
+    <androidx.core.widget.NestedScrollView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:focusable="false"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
 
     <TextView
         android:id="@+id/tv_matches_source_dialog_title"
@@ -25,7 +37,7 @@
         android:id="@+id/ll_matches_source_grid"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="10dp"
         android:baselineAligned="false"
         android:orientation="horizontal">
 
@@ -40,12 +52,12 @@
             android:contentDescription="@string/match_source_default_name"
             android:focusable="true"
             android:gravity="center"
-            android:minHeight="94dp"
+            android:minHeight="80dp"
             android:orientation="vertical"
             android:paddingStart="10dp"
-            android:paddingTop="12dp"
+            android:paddingTop="10dp"
             android:paddingEnd="10dp"
-            android:paddingBottom="12dp">
+            android:paddingBottom="10dp">
 
             <ImageView
                 android:id="@+id/iv_source_default_icon"
@@ -72,6 +84,7 @@
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/tv_source_default_subtitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
@@ -95,12 +108,12 @@
             android:contentDescription="@string/match_source_bein_name"
             android:focusable="true"
             android:gravity="center"
-            android:minHeight="94dp"
+            android:minHeight="80dp"
             android:orientation="vertical"
             android:paddingStart="10dp"
-            android:paddingTop="12dp"
+            android:paddingTop="10dp"
             android:paddingEnd="10dp"
-            android:paddingBottom="12dp">
+            android:paddingBottom="10dp">
 
             <ImageView
                 android:id="@+id/iv_source_bein_icon"
@@ -140,12 +153,138 @@
         </LinearLayout>
     </LinearLayout>
 
+    <!-- THIRD SOURCE: REPLACE DEFAULT SOURCE WITH KOORA (STAND-ALONE OR UNDER BEIN OVERLAY) -->
+    <LinearLayout
+        android:id="@+id/btn_replace_default_koora"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_starter_tab_card"
+        android:clickable="true"
+        android:contentDescription="@string/match_source_replace_default_koora"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="8dp">
+
+        <ImageView
+            android:id="@+id/iv_replace_default_koora_icon"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:contentDescription="@null"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_nav_matches"
+            android:tint="@color/zen_text_secondary"
+            tools:ignore="UseAppTint" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="10dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tv_replace_default_koora_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="@font/space_grotesk"
+                android:text="@string/match_source_replace_default_koora"
+                android:textColor="@color/zen_text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_replace_default_koora_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:fontFamily="@font/space_grotesk"
+                android:text="@string/match_source_replace_default_koora_sub"
+                android:textColor="@color/zen_text_muted"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <com.example.ui.view.ZenSpringSwitch
+            android:id="@+id/sw_replace_default_koora"
+            android:layout_width="48dp"
+            android:layout_height="28dp" />
+    </LinearLayout>
+
+    <!-- FOURTH SOURCE: REPLACE DEFAULT SOURCE WITH KOORA TV (STAND-ALONE OR UNDER BEIN OVERLAY) -->
+    <LinearLayout
+        android:id="@+id/btn_replace_default_kooratv"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:background="@drawable/bg_starter_tab_card"
+        android:clickable="true"
+        android:contentDescription="@string/match_source_replace_default_kooratv"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:minHeight="48dp"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="14dp"
+        android:paddingBottom="8dp">
+
+        <ImageView
+            android:id="@+id/iv_replace_default_kooratv_icon"
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:contentDescription="@null"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_nav_matches"
+            android:tint="@color/zen_text_secondary"
+            tools:ignore="UseAppTint" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="10dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tv_replace_default_kooratv_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="@font/space_grotesk"
+                android:text="@string/match_source_replace_default_kooratv"
+                android:textColor="@color/zen_text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_replace_default_kooratv_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:fontFamily="@font/space_grotesk"
+                android:text="@string/match_source_replace_default_kooratv_sub"
+                android:textColor="@color/zen_text_muted"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <com.example.ui.view.ZenSpringSwitch
+            android:id="@+id/sw_replace_default_kooratv"
+            android:layout_width="48dp"
+            android:layout_height="28dp" />
+    </LinearLayout>
+
     <!-- FAVORITES 1-9 CATEGORY PICKER FOR BEIN SPORTS -->
     <LinearLayout
         android:id="@+id/ll_bein_category_section"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="10dp"
         android:orientation="vertical"
         android:visibility="gone">
 
@@ -163,7 +302,7 @@
             android:id="@+id/rv_bein_categories"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:nestedScrollingEnabled="false"
             android:overScrollMode="never" />
 
@@ -171,10 +310,10 @@
             android:id="@+id/tv_bein_categories_empty"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:background="@drawable/bg_badge_neutral"
             android:fontFamily="@font/space_grotesk"
-            android:padding="14dp"
+            android:padding="12dp"
             android:text="@string/bein_pick_category_empty"
             android:textColor="@color/zen_text_muted"
             android:textSize="12.5sp"
@@ -184,13 +323,13 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="14dp"
+        android:layout_marginTop="10dp"
         android:gravity="end">
 
         <Button
             android:id="@+id/btn_matches_source_cancel"
             android:layout_width="wrap_content"
-            android:layout_height="44dp"
+            android:layout_height="42dp"
             android:background="@drawable/bg_button_secondary"
             android:focusable="true"
             android:fontFamily="@font/space_grotesk"
@@ -203,5 +342,8 @@
             android:textSize="12.5sp"
             android:textStyle="bold" />
     </LinearLayout>
+
+        </LinearLayout>
+    </androidx.core.widget.NestedScrollView>
 
 </LinearLayout>

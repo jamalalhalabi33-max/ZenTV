@@ -38,6 +38,7 @@ import com.example.ai.LiveCueCaptureBuffer
 import com.example.data.db.ZenDatabaseHelper
 import com.example.data.matches.MatchRepository
 import com.example.data.matches.MatchServer
+import com.example.data.settings.BaseMatchSource
 import com.example.data.settings.SettingsManager as PlayerUiSettingsManager
 import com.example.data.stalker.StalkerPlaybackContext
 import com.example.data.stalker.StalkerPortal
@@ -97,11 +98,15 @@ class PlayerActivity : AppCompatActivity() {
     private var activeMatchServerIdx: Int = 0
     private var matchResolveJob: Job? = null
     private var activeStalkerContext: StalkerPlaybackContext? = null
+    private var activeProxySessionId: String? = null
+    private var activeUpstreamUrl: String? = null
     private val stalkerPortalClient by lazy { StalkerPortalClient() }
     private val sharedLiveCueBuffer = LiveCueCaptureBuffer()
 
     private var isVodPlayback = false
     private var isMatchPlayback = false
+    private var activeMatchUseKoora = false
+    private var activeMatchBaseSource = BaseMatchSource.DEFAULT
     private var forceLiveM3u8Playback = false
     private var currentVideoWidth = 0
     private var currentVideoHeight = 0
@@ -203,11 +208,26 @@ class PlayerActivity : AppCompatActivity() {
         activeStalkerContext = StalkerPlaybackContext.fromJsonString(
             targetIntent?.getStringExtra(EXTRA_STALKER_CONTEXT)
         )
+        val nextProxySessionId = activeStalkerContext?.proxySessionId
+        if (activeProxySessionId != null && activeProxySessionId != nextProxySessionId) {
+            StalkerHlsProxyManager.stopSession(activeProxySessionId)
+        }
+        activeProxySessionId = nextProxySessionId
+        activeUpstreamUrl = activeStalkerContext?.upstreamUrl
 
         if (isMatchPlayback) {
             val watchUrl = targetIntent?.getStringExtra(EXTRA_MATCH_WATCH_URL)?.trim().orEmpty()
                 .ifBlank { targetIntent?.dataString.orEmpty() }
             val extId = targetIntent?.getStringExtra(EXTRA_MATCH_EXTERNAL_ID)?.trim().orEmpty()
+            val useKoora = targetIntent?.getBooleanExtra(EXTRA_MATCH_USE_KOORA, false) == true
+            val rawBaseSource = targetIntent?.getStringExtra(EXTRA_MATCH_BASE_SOURCE)
+            val baseSource = if (!rawBaseSource.isNullOrBlank()) {
+                BaseMatchSource.fromStored(rawBaseSource)
+            } else if (useKoora) {
+                BaseMatchSource.KOORA
+            } else {
+                BaseMatchSource.DEFAULT
+            }
             if (watchUrl.isBlank()) {
                 Log.e(tag, "Invalid match URL")
                 finish()
@@ -215,6 +235,8 @@ class PlayerActivity : AppCompatActivity() {
             }
             activeMatchWatchUrl = watchUrl
             activeMatchExternalId = extId
+            activeMatchUseKoora = useKoora || baseSource == BaseMatchSource.KOORA
+            activeMatchBaseSource = baseSource
             resolvedMatchServers = emptyList()
             activeMatchServerIdx = 0
             activeRecoveryTier = 0
@@ -365,7 +387,12 @@ class PlayerActivity : AppCompatActivity() {
             matchResolveJob?.cancel()
             matchResolveJob = lifecycleScope.launch {
                 try {
-                    val result = MatchRepository.resolveMatchStreams(watchUrl, externalMatchId)
+                    val result = MatchRepository.resolveMatchStreams(
+                        watchUrl = watchUrl,
+                        externalMatchId = externalMatchId,
+                        baseSource = activeMatchBaseSource,
+                        useKoora = activeMatchUseKoora
+                    )
                     if (isFinishing || isDestroyed) return@launch
                     if (result.servers.isEmpty()) {
                         controller.setConnecting(false)
@@ -603,7 +630,9 @@ class PlayerActivity : AppCompatActivity() {
         forceStereoPcm: Boolean = false,
         recoveryTier: Int = 0
     ) {
-        streamUri.host?.let { FastDns.prewarm(it) }
+        streamUri.host?.takeUnless {
+            it == "127.0.0.1" || it.equals("localhost", ignoreCase = true)
+        }?.let { FastDns.prewarm(it) }
         val container = rootContainer ?: return
         try {
             releaseActiveEngines(container)
@@ -650,7 +679,8 @@ class PlayerActivity : AppCompatActivity() {
                 onRefreshLiveSource = if (stalkerCtx != null) {
                     {
                         val currentCtx = activeStalkerContext ?: stalkerCtx
-                        val staleUrl = activeStreamUri?.toString()
+                        val staleUrl = activeUpstreamUrl
+                            ?: activeStreamUri?.takeUnless { StalkerHlsProxyManager.isLocalProxyUri(it) }?.toString()
                         withContext(Dispatchers.IO) {
                             val db = ZenDatabaseHelper.getInstance(applicationContext)
                             val latestPortal = db.getStalkerPortalById(currentCtx.portalId) ?: currentCtx.toPortal()
@@ -689,16 +719,41 @@ class PlayerActivity : AppCompatActivity() {
                                     streamUrl = finalUrl,
                                     includeLiveSessionAuth = true
                                 )
-                                activeStalkerContext = currentCtx.copy(
+                                activeUpstreamUrl = finalUrl
+                                val useProxy = activeProxySessionId != null || settingsMgr.isHlsProxyEnabled()
+                                val refreshedProxyUrl = if (useProxy) {
+                                    StalkerHlsProxyManager.updateLiveStream(
+                                        context = applicationContext,
+                                        sessionId = activeProxySessionId,
+                                        freshUrl = finalUrl,
+                                        token = updatedPortal.lastToken,
+                                        headers = freshHeaders
+                                    ) ?: StalkerHlsProxyManager.prepareLiveStream(
+                                        context = applicationContext,
+                                        portal = updatedPortal,
+                                        item = item,
+                                        resolvedUrl = finalUrl,
+                                        headers = freshHeaders
+                                    )?.also { created ->
+                                        activeProxySessionId = created.sessionId
+                                    }?.proxyUrl
+                                } else {
+                                    null
+                                }
+                                val updatedCtx = currentCtx.copy(
                                     endpointUrl = updatedPortal.endpointUrl,
                                     lastToken = updatedPortal.lastToken,
                                     watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id),
-                                    stbModel = updatedPortal.stbModel
+                                    stbModel = updatedPortal.stbModel,
+                                    proxySessionId = activeProxySessionId,
+                                    upstreamUrl = finalUrl
                                 )
-                                val parsedUri = Uri.parse(finalUrl)
+                                activeStalkerContext = updatedCtx
+                                val parsedUri = Uri.parse(refreshedProxyUrl ?: finalUrl)
+                                val effectiveHeaders = if (refreshedProxyUrl != null) emptyMap() else freshHeaders
                                 activeStreamUri = parsedUri
-                                activeHeaders = freshHeaders
-                                parsedUri to freshHeaders
+                                activeHeaders = effectiveHeaders
+                                parsedUri to effectiveHeaders
                             } else {
                                 null
                             }
@@ -1039,6 +1094,11 @@ class PlayerActivity : AppCompatActivity() {
             engine.release()
         }
         streamEngine = null
+        activeProxySessionId?.let { sid ->
+            StalkerHlsProxyManager.stopSession(sid)
+        }
+        activeProxySessionId = null
+        activeUpstreamUrl = null
     }
 
     override fun onDestroy() {
@@ -1057,6 +1117,8 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_IS_MATCH = "extra_is_match"
         const val EXTRA_MATCH_WATCH_URL = "extra_match_watch_url"
         const val EXTRA_MATCH_EXTERNAL_ID = "extra_match_external_id"
+        const val EXTRA_MATCH_USE_KOORA = "extra_match_use_koora"
+        const val EXTRA_MATCH_BASE_SOURCE = "extra_match_base_source"
 
         private val URL_EXTRACT_REGEX =
             Regex("""(https?|rtmps?|rtsp|mms|mmsh|udp|rtp|content|file)://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
@@ -1090,13 +1152,17 @@ class PlayerActivity : AppCompatActivity() {
             context: Context,
             watchUrl: String,
             externalMatchId: String,
-            title: String
+            title: String,
+            useKoora: Boolean = false,
+            baseSource: BaseMatchSource = if (useKoora) BaseMatchSource.KOORA else BaseMatchSource.DEFAULT
         ) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 putExtra(EXTRA_IS_MATCH, true)
                 putExtra(EXTRA_MATCH_WATCH_URL, watchUrl)
                 putExtra(EXTRA_MATCH_EXTERNAL_ID, externalMatchId)
+                putExtra(EXTRA_MATCH_USE_KOORA, useKoora || baseSource == BaseMatchSource.KOORA)
+                putExtra(EXTRA_MATCH_BASE_SOURCE, baseSource.name)
                 if (title.isNotBlank()) {
                     putExtra(EXTRA_TITLE, title)
                 }

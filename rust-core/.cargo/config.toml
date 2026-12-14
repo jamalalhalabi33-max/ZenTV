@@ -1,0 +1,6 @@
+# Android cross-compilation linkers and target settings are configured dynamically
+# by `cargo ndk` in CI (.github/workflows/sign.yml) for:
+# - armeabi-v7a (armv7-linux-androideabi, 32-bit Android TV)
+# - arm64-v8a   (aarch64-linux-android)
+# - x86_64      (x86_64-linux-android)
+# - x86         (i686-linux-android)

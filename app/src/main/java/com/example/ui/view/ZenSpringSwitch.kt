@@ -94,12 +94,14 @@ class ZenSpringSwitch @JvmOverloads constructor(
         val start = progress
         val delta = target - start
         val animator = if (isTvDevice) {
+            val dur = com.example.ui.util.ZenMotion.switchDurationMs()
             ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 220L
+                duration = dur
                 interpolator = com.example.ui.util.ZenMotion.SPRING_SNAPPY_INTERPOLATOR
                 addUpdateListener { anim ->
-                    progress = start + delta * anim.animatedFraction
-                    stretchFactor = 0f
+                    val f = anim.animatedFraction
+                    progress = start + delta * f
+                    stretchFactor = (4f * f * (1f - f)).coerceAtLeast(0f) * 0.12f
                     invalidate()
                 }
                 doOnEndOrCancel {

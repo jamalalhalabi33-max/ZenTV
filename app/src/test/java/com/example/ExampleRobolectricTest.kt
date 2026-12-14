@@ -1753,9 +1753,10 @@ class ExampleRobolectricTest {
 
     @Test
     fun `VodExoPlayerEngine defines high-speed VOD buffers and parses 206 Content-Range totals`() {
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_MIN_BUFFER_MS >= 30_000)
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_MAX_BUFFER_MS >= 90_000)
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_TARGET_BUFFER_BYTES >= 32 * 1024 * 1024)
+        assertTrue(com.example.player.VodExoPlayerEngine.VOD_MIN_BUFFER_MS >= 20_000)
+        assertTrue(com.example.player.VodExoPlayerEngine.VOD_MAX_BUFFER_MS >= 60_000)
+        assertTrue(com.example.player.VodExoPlayerEngine.VOD_TARGET_BUFFER_BYTES >= 20 * 1024 * 1024)
+        assertTrue(com.example.player.VodExoPlayerEngine.LOW_RAM_MIN_BUFFER_MS >= 8_000)
         assertTrue(com.example.player.VodExoPlayerEngine.INITIAL_BITRATE_ESTIMATE_BPS >= 10_000_000L)
 
         assertEquals(
@@ -5961,17 +5962,21 @@ class ExampleRobolectricTest {
     @Test
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     fun `Android TV live buffer config avoids 2s rebuffer stall loop and initializes cleanly on Leanback TV`() {
-        val tvConfig = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(constrainedHeap = true)
-        val highMemConfig = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(constrainedHeap = false)
+        val constrainedTvConfig = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(constrainedHeap = true, isTvDevice = true)
+        val tvConfig = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(constrainedHeap = true, isTvDevice = false)
+        val highMemConfig = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(constrainedHeap = false, isTvDevice = false)
 
-        assertTrue("TV constrained heap must keep at least 12s minBuffer", tvConfig.minBufferMs >= 12_000)
-        assertTrue("TV constrained heap must keep at least 20MB target buffer", tvConfig.targetBufferBytes >= 20 * 1024 * 1024)
-        assertTrue("TV constrained heap must keep positive back-buffer", tvConfig.backBufferMs >= 2_000)
+        assertTrue("Constrained MiTV-AESP0 TV keeps >= 8s minBuffer", constrainedTvConfig.minBufferMs >= 8_000)
+        assertTrue("Constrained TV keeps >= 10MB target buffer", constrainedTvConfig.targetBufferBytes >= 10 * 1024 * 1024)
+        assertEquals("Constrained TV disables back-buffer to free RAM", 0, constrainedTvConfig.backBufferMs)
+        assertTrue("Mobile constrained heap keeps >= 10s minBuffer", tvConfig.minBufferMs >= 10_000)
+        assertTrue("Mobile constrained heap keeps >= 12MB target buffer", tvConfig.targetBufferBytes >= 12 * 1024 * 1024)
+        assertTrue("Mobile constrained heap keeps positive back-buffer", tvConfig.backBufferMs >= 1_000)
         assertTrue(
             "Rebuffer resume threshold must stay under 1s so TV streams don't freeze 2-3s per underrun",
-            tvConfig.bufferForPlaybackAfterRebufferMs <= 1_000
+            constrainedTvConfig.bufferForPlaybackAfterRebufferMs <= 1_000
         )
-        assertTrue("High-memory config should keep >= TV buffer", highMemConfig.minBufferMs >= tvConfig.minBufferMs)
+        assertTrue("High-memory config should keep >= constrained buffer", highMemConfig.minBufferMs >= tvConfig.minBufferMs)
 
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
@@ -6979,6 +6984,7 @@ class ExampleRobolectricTest {
             val mobileRv = androidx.recyclerview.widget.RecyclerView(activity)
             com.example.ui.util.ZenMotion.attachSmoothScrollPhysics(mobileRv)
             assertNotNull("Mobile must attach ZenFlingListener", mobileRv.onFlingListener)
+            assertFalse("Mobile ZenFlingListener must defer to native OverScroller so fast flings never stop short", mobileRv.onFlingListener!!.onFling(0, 6000))
             assertEquals("Mobile must disable EdgeEffect stretch conflict", android.view.View.OVER_SCROLL_NEVER, mobileRv.overScrollMode)
 
             val tvCfg = android.content.res.Configuration(activity.resources.configuration).apply {
@@ -7193,13 +7199,14 @@ class ExampleRobolectricTest {
             val navSettings = activity.findViewById<android.view.View>(R.id.nav_tab_settings)
             val navMatches = activity.findViewById<android.view.View>(R.id.nav_tab_matches)
 
-            // TV skeleton containers skip infinite alpha pulse
-            assertNull(
-                "Android TV must skip infinite skeleton pulse animation",
-                com.example.ui.util.ZenMotion.startSkeletonPulse(android.view.View(activity))
-            )
+            // TV skeleton containers use lightweight alpha-only pulse (zero shimmer shaders)
+            val tvSkeleton = android.view.View(activity)
+            val tvPulse = com.example.ui.util.ZenMotion.startSkeletonPulse(tvSkeleton)
+            assertNotNull("Android TV should run lightweight alpha skeleton pulse", tvPulse)
+            tvPulse?.cancel()
 
-            // TV ZenSpringSwitch toggles cleanly without per-frame trig lag
+            // TV ZenSpringSwitch toggles smoothly via precomputed LUT with switchDurationMs
+            assertEquals(380L, com.example.ui.util.ZenMotion.switchDurationMs())
             val tvSwitch = com.example.ui.view.ZenSpringSwitch(activity)
             tvSwitch.setChecked(true, animate = true)
             assertTrue(tvSwitch.isChecked)
@@ -7239,6 +7246,918 @@ class ExampleRobolectricTest {
             com.example.ui.util.ZenMotion.setEnabled(true)
             controller.pause().stop().destroy()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television")
+    fun `device playback capping applies MiTV-AESP0 1080p constrained profile on TV and lighter cap on mobile without touching FPS`() {
+        val baseContext = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val tvCfg = android.content.res.Configuration(baseContext.resources.configuration).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK.inv()) or
+                android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        }
+        val tvContext = baseContext.createConfigurationContext(tvCfg)
+        val mobileCfg = android.content.res.Configuration(baseContext.resources.configuration).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK.inv()) or
+                android.content.res.Configuration.UI_MODE_TYPE_NORMAL
+        }
+        val mobileContext = baseContext.createConfigurationContext(mobileCfg)
+
+        try {
+            org.robolectric.shadows.ShadowBuild.setModel("MiTV-AESP0")
+            org.robolectric.shadows.ShadowBuild.setManufacturer("Xiaomi")
+            org.robolectric.shadows.ShadowBuild.setHardware("amlogic")
+            org.robolectric.shadows.ShadowBuild.setBoard("meson")
+
+            assertTrue(com.example.player.PlayerStreamHelpers.isAmlogicSoC())
+            val tvProfile = com.example.player.PlayerStreamHelpers.resolvePlaybackCapProfile(tvContext)
+            assertTrue(tvProfile.isTvDevice)
+            assertTrue(tvProfile.isConstrainedHardware)
+            assertTrue(tvProfile.forceSdrToneMapBypass)
+            assertEquals(1920, tvProfile.maxWidth)
+            assertEquals(1080, tvProfile.maxHeight)
+            assertEquals(
+                com.example.player.PlayerStreamHelpers.TV_CONSTRAINED_MAX_VIDEO_BITRATE,
+                tvProfile.maxVideoBitrate
+            )
+
+            val trackBuilder = androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters.Builder(tvContext)
+            val params = com.example.player.PlayerStreamHelpers.applyDeviceVideoCaps(trackBuilder, tvProfile).build()
+            assertEquals(1920, params.maxVideoWidth)
+            assertEquals(1080, params.maxVideoHeight)
+            assertEquals(
+                com.example.player.PlayerStreamHelpers.TV_CONSTRAINED_MAX_VIDEO_BITRATE,
+                params.maxVideoBitrate
+            )
+            // Strictly verify FPS is NEVER capped or lowered
+            assertEquals(Int.MAX_VALUE, params.maxVideoFrameRate)
+            assertEquals(0, params.minVideoFrameRate)
+
+            // Mobile profile uses lighter bitrate cap and keeps HDR intact when not constrained TV
+            org.robolectric.shadows.ShadowBuild.reset()
+            org.robolectric.shadows.ShadowBuild.setModel("Pixel 8")
+            org.robolectric.shadows.ShadowBuild.setManufacturer("Google")
+            org.robolectric.shadows.ShadowBuild.setHardware("zuma")
+            val mobileProfile = com.example.player.PlayerStreamHelpers.resolvePlaybackCapProfile(mobileContext)
+            assertFalse(mobileProfile.isTvDevice)
+            assertFalse(mobileProfile.forceSdrToneMapBypass)
+            assertTrue(mobileProfile.maxVideoBitrate > tvProfile.maxVideoBitrate)
+        } finally {
+            org.robolectric.shadows.ShadowBuild.reset()
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w640dp-h360dp-land")
+    fun `long click menus copy channel link, move item out to favorites, and stay bounded in mobile landscape`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        val db = com.example.data.db.ZenDatabaseHelper(activity)
+        try {
+            // 1. Copy channel link strips Stalker ffmpeg/ffrt command prefixes cleanly
+            com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(activity, "ffrt http://stream.example.com/live/101.ts")
+            val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            assertEquals(
+                "http://stream.example.com/live/101.ts",
+                clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+            )
+
+            // 2. Move out to Favorites moves M3U & Stalker items out of a cached favorite category into top-level Favorites
+            assertTrue(
+                db.toggleFavoriteCategory(
+                    playlistId = "pl_1",
+                    playlistName = "Main M3U",
+                    categoryName = "Sports",
+                    isAllChannels = false,
+                    channelCount = 2
+                )
+            )
+            val favCatId = db.buildFavoriteCategoryId("pl_1", "Sports", false)
+
+            val m3uCh = Channel(
+                id = "ch_out_1",
+                playlistId = "pl_1",
+                playlistName = "Main M3U",
+                name = "Sports HD",
+                logoUrl = null,
+                groupTitle = "Sports",
+                streamUrl = "http://stream.example.com/sports.ts",
+                isFavorite = true
+            )
+            db.saveCachedFavoriteCategoryM3uItems(favCatId, listOf(m3uCh), overwriteExisting = true)
+            assertEquals(1, db.getCachedFavoriteCategoryM3uChannels(favCatId).size)
+            assertTrue(db.moveCachedFavoriteCategoryItemOutToFavorites(favCatId, m3uCh.id))
+            assertTrue(
+                "M3U channel must be removed from cached category after move out",
+                db.getCachedFavoriteCategoryM3uChannels(favCatId).isEmpty()
+            )
+            assertTrue(
+                "M3U channel must be present in top-level Favorites after move out",
+                db.getFavorites().any { it.id == m3uCh.id }
+            )
+
+            val portal = com.example.data.stalker.StalkerPortal(
+                id = "portal_out_1",
+                name = "Test Portal",
+                portalUrl = "http://portal.example.com/c/",
+                endpointUrl = "http://portal.example.com/c/portal.php",
+                macAddress = "00:1A:79:11:22:33",
+                serialNumber = "SN1",
+                deviceId = "DEV1",
+                lastToken = "tok"
+            )
+            val stkItem = com.example.data.stalker.StalkerMediaItem(
+                id = "stk_99",
+                portalId = portal.id,
+                mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
+                name = "Cinema One",
+                cmd = "ffrt http://portal.example.com/99.ts",
+                categoryId = "cat_1"
+            )
+            db.saveCachedFavoriteCategoryStalkerItems(favCatId, portal, listOf(stkItem), overwriteExisting = true)
+            val stkItemKey = "${favCatId}::stk::${stkItem.kind.name}::${stkItem.id}::${stkItem.seriesNumber}"
+            assertTrue(db.moveCachedFavoriteCategoryItemOutToFavorites(favCatId, stkItemKey))
+            assertTrue(db.getCachedFavoriteCategoryStalkerItems(favCatId).isEmpty())
+            assertTrue(
+                "Stalker item must be added to top-level Stalker Favorites",
+                db.getStalkerFavorites().any { it.itemId == stkItem.id && it.portalId == portal.id }
+            )
+
+            // 3. Long-click options menu fits bounded height inside short mobile landscape screen with ScrollView
+            com.example.ui.FavoriteMenuDialogs.showOptionsMenu(
+                activity = activity,
+                title = "Sports HD",
+                subtitle = "Main M3U",
+                isCategory = false,
+                onChangeImage = {},
+                onRename = {},
+                onCopyLink = {},
+                onMove = {},
+                onMoveOut = {},
+                onRemove = {}
+            )
+            val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestDialog()
+            assertNotNull(dialog)
+            assertTrue(dialog!!.isShowing)
+            val sv = dialog.findViewById<android.widget.ScrollView>(R.id.sv_fav_options_list)
+            assertNotNull("Options rows must live inside ScrollView so landscape phones never clip actions", sv)
+            assertEquals(android.view.View.VISIBLE, dialog.findViewById<android.view.View>(R.id.btn_fav_opt_copy_link).visibility)
+            assertEquals(android.view.View.VISIBLE, dialog.findViewById<android.view.View>(R.id.btn_fav_opt_move_out).visibility)
+            val dm = activity.resources.displayMetrics
+            val winH = dialog.window?.attributes?.height ?: 0
+            assertTrue(
+                "Landscape long-click dialog height ($winH) must never exceed 90% of screen height (${dm.heightPixels})",
+                winH == android.view.ViewGroup.LayoutParams.WRAP_CONTENT || winH <= (dm.heightPixels * 0.90f).toInt()
+            )
+            dialog.dismiss()
+        } finally {
+            controller.pause().stop().destroy()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television")
+    fun `StarterTabPickerDialog and MatchesSourceDialog wire intuitive DPAD navigation across LTR and RTL`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+        // 1. StarterTabPickerDialog LTR: Home (left) <-> Favorites (center) <-> Matches (right)
+        val ltrPicker = com.example.ui.dialog.StarterTabPickerDialog(
+            context = context,
+            currentTab = com.example.data.settings.StarterTab.FAVORITES,
+            onTabSelected = {}
+        )
+        ltrPicker.show()
+        val ltrDialog = ltrPicker.getDialogForTest()
+        val lHome = ltrDialog.findViewById<android.view.View>(R.id.card_starter_home)
+        val lFav = ltrDialog.findViewById<android.view.View>(R.id.card_starter_favorites)
+        val lMatch = ltrDialog.findViewById<android.view.View>(R.id.card_starter_matches)
+        assertEquals(R.id.card_starter_favorites, lHome.nextFocusRightId)
+        assertEquals(R.id.card_starter_matches, lFav.nextFocusRightId)
+        assertEquals(R.id.card_starter_home, lFav.nextFocusLeftId)
+        ltrDialog.dismiss()
+
+        // 2. StarterTabPickerDialog RTL (Arabic): pressing RIGHT must advance visually right
+        val prevLocale = java.util.Locale.getDefault()
+        try {
+            val arLocale = java.util.Locale("ar")
+            java.util.Locale.setDefault(arLocale)
+            val rtlCfg = android.content.res.Configuration(context.resources.configuration).apply {
+                setLocale(arLocale)
+                setLayoutDirection(arLocale)
+            }
+            val rtlContext = context.createConfigurationContext(rtlCfg)
+            val rtlPicker = com.example.ui.dialog.StarterTabPickerDialog(
+                context = rtlContext,
+                currentTab = com.example.data.settings.StarterTab.FAVORITES,
+                onTabSelected = {}
+            )
+            rtlPicker.show()
+            val rtlDialog = rtlPicker.getDialogForTest()
+            val rHome = rtlDialog.findViewById<android.view.View>(R.id.card_starter_home)
+            val rFav = rtlDialog.findViewById<android.view.View>(R.id.card_starter_favorites)
+            val rMatch = rtlDialog.findViewById<android.view.View>(R.id.card_starter_matches)
+            val rRoot = rtlDialog.window!!.decorView
+            rRoot.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1200, android.view.View.MeasureSpec.AT_MOST),
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.AT_MOST)
+            )
+            rRoot.layout(0, 0, rRoot.measuredWidth, rRoot.measuredHeight)
+            // Visually rightmost is Home in RTL, visually leftmost is Matches -> Right from Matches reaches Favorites, Right from Favorites reaches Home
+            assertEquals(R.id.card_starter_favorites, rMatch.nextFocusRightId)
+            assertEquals(R.id.card_starter_home, rFav.nextFocusRightId)
+            assertEquals(R.id.card_starter_matches, rFav.nextFocusLeftId)
+            rtlDialog.dismiss()
+        } finally {
+            java.util.Locale.setDefault(prevLocale)
+        }
+
+        // 3. MatchesSourceDialog DPAD navigation: RV container unfocusable, card DOWN -> Koora toggle -> category 0, cancel UP -> last category
+        val categories = listOf(
+            com.example.data.matches.BeinFavoriteCategoryOption("cat_1", "Sports", "Main", 10),
+            com.example.data.matches.BeinFavoriteCategoryOption("cat_2", "Arabic Sports", "Main", 9)
+        )
+        var kooraToggleState: Boolean? = null
+        val sourceDialogHelper = com.example.ui.dialog.MatchesSourceDialog(
+            context = context,
+            currentMode = com.example.data.settings.MatchSourceMode.BEIN_SPORTS_AR,
+            currentBeinCategoryId = "cat_1",
+            favoriteCategories = categories,
+            currentUseKoora = false,
+            onKooraToggled = { kooraToggleState = it },
+            onSourceSaved = { _, _ -> }
+        )
+        sourceDialogHelper.show()
+        val srcDialog = sourceDialogHelper.getDialogForTest()
+        val srcDecor = srcDialog.window!!.decorView
+        srcDecor.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(1200, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(900, android.view.View.MeasureSpec.AT_MOST)
+        )
+        srcDecor.layout(0, 0, srcDecor.measuredWidth, srcDecor.measuredHeight)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+        val rvCats = srcDialog.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_bein_categories)
+        val cardBein = srcDialog.findViewById<android.view.View>(R.id.card_source_bein)
+        val btnKoora = srcDialog.findViewById<android.view.View>(R.id.btn_replace_default_koora)
+        val swKoora = srcDialog.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_replace_default_koora)
+        val btnKooraTv = srcDialog.findViewById<android.view.View>(R.id.btn_replace_default_kooratv)
+        val swKooraTv = srcDialog.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_replace_default_kooratv)
+        val tvDefaultLabel = srcDialog.findViewById<android.widget.TextView>(R.id.tv_source_default_label)
+        val btnCancel = srcDialog.findViewById<android.view.View>(R.id.btn_matches_source_cancel)
+        assertFalse("RecyclerView container must not capture DPAD focus", rvCats.isFocusable)
+
+        cardBein.requestFocus()
+        assertTrue(cardBein.hasFocus())
+        cardBein.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        assertTrue(
+            "DPAD_DOWN from top card must land on Replace default source with Koora row",
+            btnKoora.hasFocus()
+        )
+        btnKoora.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        assertTrue(
+            "DPAD_DOWN from Koora toggle must land on Koora TV toggle row",
+            btnKooraTv.hasFocus()
+        )
+        btnKooraTv.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        assertTrue(
+            "DPAD_DOWN from Koora TV toggle must land on category row 0",
+            rvCats.findViewHolderForAdapterPosition(0)!!.itemView.hasFocus()
+        )
+
+        btnKoora.performClick()
+        assertTrue(swKoora.isChecked)
+        assertFalse(swKooraTv.isChecked)
+        assertEquals(true, kooraToggleState)
+        assertEquals(context.getString(R.string.match_source_koora_name), tvDefaultLabel.text.toString())
+
+        btnKooraTv.performClick()
+        assertFalse(swKoora.isChecked)
+        assertTrue(swKooraTv.isChecked)
+        assertEquals(context.getString(R.string.match_source_kooratv_name), tvDefaultLabel.text.toString())
+
+        btnCancel.requestFocus()
+        assertTrue(btnCancel.hasFocus())
+        btnCancel.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_UP))
+        val vhLast = rvCats.findViewHolderForAdapterPosition(1)
+        assertNotNull(
+            "Expected ViewHolder 1 to be laid out (childCount=${rvCats.childCount}, rvH=${rvCats.height}, decorH=${srcDecor.measuredHeight})",
+            vhLast
+        )
+        assertTrue(
+            "DPAD_UP from Cancel must return to last category row",
+            vhLast!!.itemView.hasFocus()
+        )
+        srcDialog.dismiss()
+    }
+
+    @Test
+    fun `beIN SPORTS AR mode strictly hides matches not scheduled on any beIN channel`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        com.example.data.matches.BeinArabicEpgRepository.init(context)
+
+        val nowMs = System.currentTimeMillis()
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val mockHtml = """
+            <div class="ul">
+                <div class="item liItem">
+                    <a href="/match/3">
+                        <div class="channel icon-channel">beIN SPORTS 3</div>
+                        <div class="matchStatus"><span>الشوط الأول</span></div>
+                        <div class="teams teamA"><img src="https://cdn.example.com/hilal.png" /><p>الهلال</p></div>
+                        <div class="MResult"><span class="score">1</span><span class="time">21:00</span><span class="score">0</span></div>
+                        <div class="teams teamB"><img src="https://cdn.example.com/ain.png" /><p>العين</p></div>
+                    </a>
+                </div>
+            </div>
+        """.trimIndent()
+        val thread = Thread {
+            try {
+                while (!server.isClosed) {
+                    val s = server.accept()
+                    s.use { sock ->
+                        val reader = sock.getInputStream().bufferedReader()
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                        }
+                        val bytes = mockHtml.toByteArray(Charsets.UTF_8)
+                        val resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                        sock.getOutputStream().write(resp.toByteArray(Charsets.US_ASCII))
+                        sock.getOutputStream().write(bytes)
+                        sock.getOutputStream().flush()
+                    }
+                }
+            } catch (_: Exception) {}
+        }.apply {
+            isDaemon = true
+            start()
+        }
+
+        try {
+            com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = "http://127.0.0.1:$port/"
+            val loaded = com.example.data.matches.BeinArabicEpgRepository.ensureSchedule(nowMs, forceUpdate = true)
+            assertEquals(1, loaded.size)
+
+            val beinMatch = com.example.data.matches.SportMatch(
+                id = "m_bein",
+                externalMatchId = "1",
+                homeName = "الهلال",
+                awayName = "العين",
+                homeLogo = "",
+                awayLogo = "",
+                rawTimeText = "21:00",
+                startEpochMs = nowMs,
+                localTimeText = "21:00",
+                status = com.example.data.matches.MatchStatus.LIVE,
+                watchUrl = "http://default/1"
+            )
+            val nonBeinMatch = com.example.data.matches.SportMatch(
+                id = "m_non_bein",
+                externalMatchId = "2",
+                homeName = "Unknown Club FC",
+                awayName = "Random United",
+                homeLogo = "",
+                awayLogo = "",
+                rawTimeText = "21:00",
+                startEpochMs = nowMs,
+                localTimeText = "21:00",
+                status = com.example.data.matches.MatchStatus.LIVE,
+                watchUrl = "http://default/2"
+            )
+
+            val nonBeinEndedMatch = com.example.data.matches.SportMatch(
+                id = "m_ended_default",
+                externalMatchId = "3",
+                homeName = "Team One",
+                awayName = "Team Two",
+                homeLogo = "",
+                awayLogo = "",
+                homeScore = "2",
+                awayScore = "1",
+                rawTimeText = "18:00",
+                startEpochMs = nowMs - 140L * 60_000L,
+                localTimeText = "18:00",
+                status = com.example.data.matches.MatchStatus.FINISHED,
+                watchUrl = "http://default/3"
+            )
+
+            val filtered = com.example.data.matches.BeinArabicEpgRepository.filterMatchesForBeinMode(
+                listOf(beinMatch, nonBeinMatch, nonBeinEndedMatch),
+                nowMs = nowMs
+            )
+            assertEquals("Active non-beIN match stays hidden while ended default match remains visible", 2, filtered.size)
+            assertEquals("m_bein", filtered[0].id)
+            assertEquals(3, filtered[0].beinChannelNumber)
+            assertEquals("beIN SPORTS 3", filtered[0].channelLabel)
+            assertEquals("m_ended_default", filtered[1].id)
+            assertEquals("2 - 1", filtered[1].getFinalScoreText())
+        } finally {
+            com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = null
+            runCatching { server.close() }
+            runCatching { thread.interrupt() }
+            context.getSharedPreferences("zentv_bein_epg_cache_v2", android.content.Context.MODE_PRIVATE)
+                .edit().clear().apply()
+        }
+    }
+
+    @Test
+    fun `Koora parseTodayMatchesHtml converts Cairo kickoff times to device timezone and handles lookup cards`() {
+        val prevTz = java.util.TimeZone.getDefault()
+        try {
+            // Fix device timezone to UTC+0 (different from Africa/Cairo GMT+2) to verify local conversion
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+            val fixedNowMs = 1797163200000L // 2026-12-13T12:00:00Z
+            val sampleHtml = """
+                <div class="tmz-name"><span>بتوقيت القاهرة</span></div>
+                <div class="AY_Match started" id="m1">
+                    <div class='MT_Team TM1'>
+                        <img data-src="/wp-content/uploads/hilal.png" />
+                        <div class='TM_Name'>الهلال</div>
+                    </div>
+                    <div class="MT_Data">
+                        <span class='MT_Time'>13:30</span>
+                        <span class="RS-goals">2</span>
+                        <span class="RS-goals">1</span>
+                        <div class='MT_Stat'>جارية الآن</div>
+                    </div>
+                    <div class='MT_Team TM2'>
+                        <img src="https://cdn.lkoora.net/nassr.png" />
+                        <div class='TM_Name'>النصر</div>
+                    </div>
+                    <div class="MT_Info"><ul><li><span>beIN SPORTS 1</span></li><li><span>فهد العتيبي</span></li><li><span>دوري روشن</span></li></ul></div>
+                    <a href="/matches/hilal-vs-nassr/" title="بث مباشر بتاريخ 2026-12-13"><div class='MT_Mask'></div></a>
+                </div>
+                <div class="AY_Match not-started" id="m2">
+                    <div class='MT_Team TM1'>
+                        <img src="/uploads/madrid.png" />
+                        <div class='TM_Name'>ريال مدريد</div>
+                    </div>
+                    <div class="MT_Data">
+                        <span class='MT_Time'>21:00</span>
+                        <span class="RS-goals">-</span>
+                        <span class="RS-goals">-</span>
+                        <div class='MT_Stat'>لم تبدأ</div>
+                    </div>
+                    <div class='MT_Team TM2'>
+                        <img src="/uploads/barca.png" />
+                        <div class='TM_Name'>برشلونة</div>
+                    </div>
+                    <a href="/" title="مباراة بتاريخ 2026-12-13"><div class='MT_Mask'></div></a>
+                </div>
+            """.trimIndent()
+
+            val parsed = com.example.data.matches.KooraMatchRepository.parseTodayMatchesHtml(
+                html = sampleHtml,
+                originBaseUrl = "https://lkoora.net/",
+                nowMs = fixedNowMs
+            )
+
+            assertEquals(2, parsed.size)
+            val m1 = parsed[0]
+            assertEquals("الهلال", m1.homeName)
+            assertEquals("النصر", m1.awayName)
+            assertEquals(com.example.data.matches.MatchStatus.LIVE, m1.status)
+            assertEquals("2", m1.homeScore)
+            assertEquals("1", m1.awayScore)
+            // 13:30 Cairo (UTC+2 in December) == 11:30 UTC
+            assertEquals("11:30", m1.localTimeText)
+            assertEquals("https://lkoora.net/matches/hilal-vs-nassr/", m1.watchUrl)
+            assertEquals("https://tvsiir.co/uploads/al-hilal.png", m1.homeLogo)
+
+            val m2 = parsed[1]
+            assertEquals("19:00", m2.localTimeText)
+            assertTrue(m2.watchUrl.startsWith("koora-lookup://match"))
+        } finally {
+            java.util.TimeZone.setDefault(prevTz)
+        }
+    }
+
+    @Test
+    fun `Koora resolveMatchStreamsInternal unpacks native multi-server m3u8 streams and layers cleanly under beIN mode`() = kotlinx.coroutines.runBlocking {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val sm = com.example.data.settings.SettingsManager(context)
+        sm.setUseKooraDefaultSource(true)
+        assertTrue(sm.isUseKooraDefaultSource())
+        assertTrue(com.example.data.matches.KooraMatchRepository.isKooraUrl("https://lkoora.net/matches/demo/"))
+
+        val packedJs = "eval(function(p,a,c,k,e,d){return p}('0 1={2:\"3://4.5.6/7/8.9\"};',10,10,'var|cfg|hlsUrl|https|edge|streamhost|com|live|ch1|m3u8'.split('|'),0,{}))"
+        val result = com.example.data.matches.KooraMatchRepository.resolveMatchStreamsInternal(
+            watchUrl = "https://lkoora.net/matches/hilal-nassr/",
+            fetcher = { url, _ ->
+                when (url) {
+                    "https://lkoora.net/matches/hilal-nassr/" -> com.example.data.matches.KooraMatchRepository.HttpFetchResult(
+                        finalUrl = url,
+                        body = """
+                            <div class="video-serv">
+                                <a href="https://embed.lkoora.net/s1.php">FHD 1</a>
+                                <a href="https://embed.lkoora.net/s2.php">HD 2</a>
+                            </div>
+                        """.trimIndent()
+                    )
+                    "https://embed.lkoora.net/s1.php" -> com.example.data.matches.KooraMatchRepository.HttpFetchResult(
+                        finalUrl = url,
+                        body = "<script>$packedJs</script>"
+                    )
+                    "https://embed.lkoora.net/s2.php" -> com.example.data.matches.KooraMatchRepository.HttpFetchResult(
+                        finalUrl = url,
+                        body = """<iframe src="https://cdn-player.example.com/e/ch2"></iframe>"""
+                    )
+                    "https://cdn-player.example.com/e/ch2" -> com.example.data.matches.KooraMatchRepository.HttpFetchResult(
+                        finalUrl = url,
+                        body = """<video><source src="https://cdn2.streamhost.com/live/ch2.m3u8" /></video>"""
+                    )
+                    else -> com.example.data.matches.KooraMatchRepository.HttpFetchResult(url, "")
+                }
+            }
+        )
+
+        assertNull(result.errorMessage)
+        assertEquals(2, result.servers.size)
+        assertEquals("FHD 1", result.servers[0].name)
+        assertEquals("https://edge.streamhost.com/live/ch1.m3u8", result.servers[0].streamUrl)
+        assertEquals("https://embed.lkoora.net/s1.php", result.servers[0].referer)
+        assertEquals("https://embed.lkoora.net", result.servers[0].origin)
+        assertTrue(result.servers[0].isHls)
+
+        assertEquals("HD 2", result.servers[1].name)
+        assertEquals("https://cdn2.streamhost.com/live/ch2.m3u8", result.servers[1].streamUrl)
+        assertEquals("https://cdn-player.example.com/e/ch2", result.servers[1].referer)
+        sm.setUseKooraDefaultSource(false)
+    }
+
+    @Test
+    fun `KooraTvMatchRepository parses Cairo local times, matches scores and adopts default source logos`() = kotlinx.coroutines.runBlocking {
+        val mockHtml = """
+            <section class="matchListArea">
+                <span class="league-name">الدوري الإسباني</span>
+                <article class="match" data-is-live="1">
+                    <div class="team team-home">
+                        <div class="team-name">برشلونة</div>
+                        <img src="https://koora-tv.xyz/sports/Teams/barca.webp" />
+                    </div>
+                    <a class="center-block" href="/matchdetails/barcelona-vs-real-madrid/101">
+                        <div class="time">10:30 م</div>
+                        <span class="status-badge">جارية الآن</span>
+                        <span class="score">3</span>
+                        <span class="score">1</span>
+                    </a>
+                    <div class="team team-away">
+                        <div class="team-name">ريال مدريد</div>
+                        <img src="https://koora-tv.xyz/sports/Teams/real.webp" />
+                    </div>
+                </article>
+            </section>
+        """.trimIndent()
+
+        // Seed TeamLogoMatcher with high-res default source logo for برشلونة via recordLogos
+        com.example.data.matches.TeamLogoMatcher.recordLogos(
+            listOf(
+                com.example.data.matches.SportMatch(
+                    id = "seed_1",
+                    externalMatchId = "",
+                    homeName = "برشلونة",
+                    awayName = "Real Madrid",
+                    homeLogo = "https://tvsiir.co/uploads/barcelona.png",
+                    awayLogo = "",
+                    rawTimeText = "10:30 م",
+                    startEpochMs = 0L,
+                    localTimeText = "10:30",
+                    status = com.example.data.matches.MatchStatus.NOT_STARTED,
+                    watchUrl = ""
+                )
+            )
+        )
+
+        val matches = com.example.data.matches.KooraTvMatchRepository.parseTodayMatchesHtml(
+            html = mockHtml,
+            originBaseUrl = "https://koora-tv.xyz"
+        )
+        assertEquals(1, matches.size)
+        val m = matches[0]
+        assertEquals("برشلونة", m.homeName)
+        assertEquals("ريال مدريد", m.awayName)
+        assertEquals("3", m.homeScore)
+        assertEquals("1", m.awayScore)
+        assertEquals(com.example.data.matches.MatchStatus.LIVE, m.status)
+        assertEquals("https://koora-tv.xyz/matchdetails/barcelona-vs-real-madrid/101", m.watchUrl)
+        assertEquals("101", m.externalMatchId)
+        // High-res logo from default source should be adopted
+        assertEquals("https://tvsiir.co/uploads/barcelona.png", m.homeLogo)
+        // Away logo adopts pre-seeded high-res default source logo for Real Madrid
+        assertEquals("https://tvsiir.co/uploads/real-madrid.png", m.awayLogo)
+    }
+
+    @Test
+    fun `HLS proxy setting persists and toggles cleanly in PlayerAdapter Video section`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val sm = com.example.data.settings.SettingsManager(context)
+        assertTrue("HLS proxy must be enabled by default for Stalker Live TV resilience", sm.isHlsProxyEnabled())
+        sm.setHlsProxyEnabled(false)
+        assertFalse(sm.isHlsProxyEnabled())
+        sm.setHlsProxyEnabled(true)
+        assertTrue(sm.isHlsProxyEnabled())
+
+        var callbackValue = false
+        val adapter = com.example.ui.adapter.PlayerAdapter(
+            onPlayerSelected = {},
+            onLiveM3u8Toggled = {},
+            onHlsProxyToggled = { callbackValue = it }
+        )
+        adapter.submitData(
+            newList = sm.getInstalledVideoPlayers(),
+            currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
+            liveM3u8Enabled = true,
+            hlsProxyEnabled = false,
+            fastRecoveryEnabled = false
+        )
+
+        val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
+            itemAnimator = null
+            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
+            this.adapter = adapter
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(2400, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 800, 2400)
+        }
+
+        var hlsProxyRow: android.view.View? = null
+        for (i in 0 until rv.childCount) {
+            val child = rv.getChildAt(i)
+            if (child.tag == com.example.ui.adapter.PlayerAdapter.TAG_HLS_PROXY) {
+                hlsProxyRow = child
+                break
+            }
+        }
+        assertNotNull("HLS proxy row must appear inside Video settings section", hlsProxyRow)
+        val titleView = hlsProxyRow!!.findViewById<android.widget.TextView>(R.id.tv_player_name)
+        assertEquals(context.getString(R.string.setting_hls_proxy_title), titleView.text.toString())
+
+        val sw = hlsProxyRow.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
+        assertFalse(sw.isChecked)
+
+        hlsProxyRow.performClick()
+        assertTrue(callbackValue)
+        assertTrue(sw.isChecked)
+    }
+
+    private fun startMiniHttpServer(
+        handler: (path: String) -> Triple<Int, String, ByteArray>
+    ): Pair<java.net.ServerSocket, Int> {
+        val ss = java.net.ServerSocket(0, 16, java.net.InetAddress.getByName("127.0.0.1"))
+        val t = Thread {
+            while (!ss.isClosed) {
+                try {
+                    val sock = ss.accept()
+                    Thread {
+                        sock.use { s ->
+                            val reader = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
+                            val reqLine = reader.readLine().orEmpty()
+                            while (true) {
+                                val h = reader.readLine() ?: break
+                                if (h.isEmpty()) break
+                            }
+                            val path = reqLine.split(' ').getOrNull(1).orEmpty()
+                            val (code, ct, body) = handler(path)
+                            val out = s.getOutputStream()
+                            val hdr = "HTTP/1.1 $code OK\r\nContent-Type: $ct\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+                            out.write(hdr.toByteArray(Charsets.US_ASCII))
+                            out.write(body)
+                            out.flush()
+                        }
+                    }.apply { isDaemon = true }.start()
+                } catch (_: Throwable) {
+                    if (ss.isClosed) break
+                }
+            }
+        }
+        t.isDaemon = true
+        t.start()
+        return ss to ss.localPort
+    }
+
+    @Test
+    fun `StalkerHlsProxyManager proxies upstream M3U8 continuously and keeps monotonic sequence across refresh`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val upstreamCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val (mockServer, port) = startMiniHttpServer { path ->
+            when {
+                path.startsWith("/live1/index.m3u8") -> {
+                    val n = upstreamCalls.incrementAndGet()
+                    val body = if (n == 1) {
+                        """
+                        #EXTM3U
+                        #EXT-X-VERSION:3
+                        #EXT-X-PLAYLIST-TYPE:EVENT
+                        #EXT-X-TARGETDURATION:4
+                        #EXT-X-MEDIA-SEQUENCE:100
+                        #EXT-X-KEY:METHOD=AES-128,URI="keys/enc.key"
+                        #EXTINF:2.0,
+                        seg/100.ts
+                        #EXTINF:2.0,
+                        seg/101.ts
+                        #EXT-X-ENDLIST
+                        """.trimIndent()
+                    } else {
+                        """
+                        #EXTM3U
+                        #EXT-X-VERSION:3
+                        #EXT-X-TARGETDURATION:4
+                        #EXT-X-MEDIA-SEQUENCE:1
+                        #EXTINF:2.0,
+                        seg/1.ts
+                        #EXTINF:2.0,
+                        seg/2.ts
+                        """.trimIndent()
+                    }
+                    Triple(200, "application/vnd.apple.mpegurl", body.toByteArray(Charsets.UTF_8))
+                }
+                path == "/live1/seg/100.ts" ->
+                    Triple(200, "video/mp2t", "FAKE_TS_SEGMENT_100".toByteArray(Charsets.UTF_8))
+                path == "/live1/keys/enc.key" ->
+                    Triple(200, "application/octet-stream", "0123456789ABCDEF".toByteArray(Charsets.UTF_8))
+                else ->
+                    Triple(404, "text/plain", ByteArray(0))
+            }
+        }
+
+        var sessionId: String? = null
+        try {
+            val portal = com.example.data.stalker.StalkerPortal(
+                id = "portal_hls_proxy_1",
+                name = "Test Portal",
+                portalUrl = "http://127.0.0.1:$port/portal.php",
+                endpointUrl = "http://127.0.0.1:$port/server/load.php",
+                macAddress = "00:1A:79:11:22:33",
+                serialNumber = "SERIAL123",
+                deviceId = "DEV123",
+                lastToken = "TOK123"
+            )
+            val item = com.example.data.stalker.StalkerMediaItem(
+                id = "ch_1",
+                portalId = portal.id,
+                mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
+                name = "Test Sports HD",
+                cmd = "ffrt http://localhost/ch/1"
+            )
+            val upstreamUrl = "http://127.0.0.1:$port/live1/index.m3u8"
+            val proxied = com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                context = context,
+                portal = portal,
+                item = item,
+                resolvedUrl = upstreamUrl,
+                headers = mapOf("User-Agent" to "Mozilla/5.0")
+            )
+            assertNotNull(proxied)
+            sessionId = proxied!!.sessionId
+            assertTrue(proxied.proxyUrl.startsWith("http://127.0.0.1:"))
+            assertTrue(proxied.proxyUrl.endsWith("/index.m3u8"))
+
+            val client = okhttp3.OkHttpClient()
+            val m3u8First = client.newCall(okhttp3.Request.Builder().url(proxied.proxyUrl).build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                resp.body?.string().orEmpty()
+            }
+            assertTrue("Expected MEDIA-SEQUENCE:100 but got:\n$m3u8First", m3u8First.contains("#EXT-X-MEDIA-SEQUENCE:100"))
+            assertFalse("Live proxy must strip ENDLIST for continuous playback", m3u8First.contains("#EXT-X-ENDLIST"))
+            assertFalse("Live proxy must strip PLAYLIST-TYPE", m3u8First.contains("#EXT-X-PLAYLIST-TYPE"))
+            assertTrue("Relative key URI must be proxied through /res", m3u8First.contains("/live/$sessionId/res?u="))
+
+            val segLine = m3u8First.lineSequence().first { it.contains("/live/$sessionId/res?u=") && !it.startsWith("#") }
+            val segPayload = client.newCall(okhttp3.Request.Builder().url(segLine).build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                resp.body?.string().orEmpty()
+            }
+            assertEquals("FAKE_TS_SEGMENT_100", segPayload)
+
+            // Simulate upstream token/CDN rotation back to media-sequence 1 -> proxy must keep sequence monotonic + discontinuity
+            val updatedProxyUrl = com.example.player.StalkerHlsProxyManager.updateLiveStream(
+                context = context,
+                sessionId = sessionId,
+                freshUrl = upstreamUrl,
+                token = "NEW_TOKEN",
+                headers = emptyMap()
+            )
+            assertEquals(proxied.proxyUrl, updatedProxyUrl)
+
+            val m3u8Second = client.newCall(okhttp3.Request.Builder().url(proxied.proxyUrl).build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                resp.body?.string().orEmpty()
+            }
+            assertTrue("Sequence must stay >= 101 across CDN reset", m3u8Second.contains("#EXT-X-MEDIA-SEQUENCE:101"))
+            assertTrue("Discontinuity must be injected across token/CDN switch", m3u8Second.contains("#EXT-X-DISCONTINUITY"))
+        } finally {
+            com.example.player.StalkerHlsProxyManager.stopSession(sessionId)
+            runCatching { mockServer.close() }
+        }
+    }
+
+    @Test
+    fun `StalkerHlsProxyManager segments raw MPEG-TS stream into live HLS and recovers across EOF`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+
+        fun buildValidPatPacket(): ByteArray {
+            val pkt = ByteArray(188)
+            pkt[0] = 0x47
+            pkt[1] = 0x40 // PUSI + PID 0x0000
+            pkt[2] = 0x00
+            pkt[3] = 0x10
+            pkt[4] = 0x00 // pointer field
+            pkt[5] = 0x00 // PAT table_id
+            pkt[6] = 0xB0.toByte()
+            pkt[7] = 13 // section length
+            pkt[8] = 0x00; pkt[9] = 0x01 // transport_stream_id
+            pkt[10] = 0xC1.toByte()
+            pkt[11] = 0x00; pkt[12] = 0x00
+            pkt[13] = 0x00; pkt[14] = 0x01 // program 1
+            pkt[15] = 0xE1.toByte(); pkt[16] = 0x00 // PMT PID = 0x0100
+            return pkt
+        }
+
+        fun buildTsPayloadPacket(pid: Int, rai: Boolean = false): ByteArray {
+            val pkt = ByteArray(188)
+            pkt[0] = 0x47
+            pkt[1] = (0x40 or ((pid ushr 8) and 0x1F)).toByte()
+            pkt[2] = (pid and 0xFF).toByte()
+            if (rai) {
+                pkt[3] = 0x30 // adaptation + payload
+                pkt[4] = 0x01 // af_len = 1
+                pkt[5] = 0x40 // random access indicator
+            } else {
+                pkt[3] = 0x10
+            }
+            return pkt
+        }
+
+        val tsStreamBytes = java.io.ByteArrayOutputStream().apply {
+            write(buildValidPatPacket())
+            write(buildTsPayloadPacket(0x0100)) // PMT packet
+            repeat(24) { idx ->
+                write(buildTsPayloadPacket(0x0101, rai = idx == 0))
+            }
+        }.toByteArray()
+
+        val upstreamHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val (mockServer, port) = startMiniHttpServer { _ ->
+            upstreamHits.incrementAndGet()
+            Triple(200, "video/mp2t", tsStreamBytes)
+        }
+
+        var sessionId: String? = null
+        try {
+            val portal = com.example.data.stalker.StalkerPortal(
+                id = "portal_ts_proxy_2",
+                name = "TS Portal",
+                portalUrl = "http://127.0.0.1:$port/portal.php",
+                endpointUrl = "http://127.0.0.1:$port/server/load.php",
+                macAddress = "00:1A:79:AA:BB:CC",
+                serialNumber = "SERIAL456",
+                deviceId = "DEV456",
+                lastToken = "TOK456"
+            )
+            val item = com.example.data.stalker.StalkerMediaItem(
+                id = "ch_ts",
+                portalId = portal.id,
+                mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
+                name = "Raw TS Channel",
+                cmd = "ffmpeg http://localhost/ch/99.ts"
+            )
+            val proxied = com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                context = context,
+                portal = portal,
+                item = item,
+                resolvedUrl = "http://127.0.0.1:$port/live/99.ts",
+                headers = emptyMap()
+            )
+            assertNotNull(proxied)
+            sessionId = proxied!!.sessionId
+
+            val client = okhttp3.OkHttpClient()
+            val m3u8 = client.newCall(okhttp3.Request.Builder().url(proxied.proxyUrl).build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                resp.body?.string().orEmpty()
+            }
+            assertTrue("Segmented raw TS must serve valid #EXTM3U, got:\n$m3u8", m3u8.contains("#EXTM3U"))
+            assertTrue("Segmented raw TS must serve /seg/<seq>.ts URIs", m3u8.contains("/live/$sessionId/seg/"))
+
+            val segUrl = m3u8.lineSequence().first { it.contains("/live/$sessionId/seg/") && !it.startsWith("#") }
+            val segBytes = client.newCall(okhttp3.Request.Builder().url(segUrl).build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                resp.body?.bytes() ?: ByteArray(0)
+            }
+            assertTrue("TS segment must be non-empty", segBytes.size >= 188)
+            assertEquals("TS segment must start cleanly on 0x47 sync byte", 0x47.toByte(), segBytes[0])
+            assertEquals("TS segment size must be aligned to 188-byte MPEG-TS packets", 0, segBytes.size % 188)
+        } finally {
+            com.example.player.StalkerHlsProxyManager.stopSession(sessionId)
+            runCatching { mockServer.close() }
         }
     }
 }

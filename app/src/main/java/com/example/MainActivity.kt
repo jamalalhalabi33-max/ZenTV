@@ -76,6 +76,7 @@ import com.example.data.model.FavoriteCategory
 import com.example.data.model.FavoriteCategorySort
 import com.example.data.model.Playlist
 import com.example.data.search.SearchMatcher
+import com.example.data.settings.BaseMatchSource
 import com.example.data.settings.MatchSourceMode
 import com.example.data.settings.SettingsManager
 import com.example.data.settings.StarterTab
@@ -1400,78 +1401,14 @@ class MainActivity : FragmentActivity() {
 
         val isTv = MobileScreenHelper.isTelevisionDevice(this)
         val tabPitch = if (isPortrait) targetW.toFloat().coerceAtLeast(1f) else targetH.toFloat().coerceAtLeast(1f)
-        if (isTv && !isPortrait) {
-            pillSpringAnimator?.let { anim ->
-                pillSpringAnimator = null
-                anim.cancel()
-            }
-            vNavSlidingPill.animate().cancel()
-            val tabsCrossed = (distPx / tabPitch).coerceIn(0.4f, 3.2f)
-            val durMs = (165f + (tabsCrossed - 1f).coerceAtLeast(0f) * 35f).toLong().coerceIn(160L, 240L)
-            pillSpringTargetX = targetX
-            pillSpringTargetY = targetY
-            pillSpringDurationMs = durMs
-            pillSpringLastFraction = 0f
-            pillSpringV0X = 0f
-            pillSpringV0Y = 0f
-            isNavPillAnimating = true
-            if (vNavSlidingPill.isAttachedToWindow) {
-                vNavSlidingPill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            }
-            vNavSlidingPill.animate()
-                .translationX(targetX)
-                .translationY(targetY)
-                .setDuration(durMs)
-                .setInterpolator(ZenMotion.DECELERATE_INTERPOLATOR)
-                .withEndAction {
-                    if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
-                        vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
-                    }
-                    if (isNavPillAnimating &&
-                        kotlin.math.abs(pillSpringTargetX - targetX) < 0.5f &&
-                        kotlin.math.abs(pillSpringTargetY - targetY) < 0.5f
-                    ) {
-                        isNavPillAnimating = false
-                        pillSpringLastFraction = 0f
-                        pillSpringV0X = 0f
-                        pillSpringV0Y = 0f
-                        val liveTarget = navTabUiList.firstOrNull { it.index == currentTab }?.tab
-                        val endX = if (liveTarget != null && liveTarget.width > 0) {
-                            llNavTabsContainer.x + liveTarget.left
-                        } else {
-                            pillSpringTargetX
-                        }
-                        val endY = if (liveTarget != null && liveTarget.height > 0) {
-                            llNavTabsContainer.y + liveTarget.top
-                        } else {
-                            pillSpringTargetY
-                        }
-                        val endW = liveTarget?.width?.takeIf { it > 0 } ?: pillPendingTargetW
-                        val endH = liveTarget?.height?.takeIf { it > 0 } ?: pillPendingTargetH
-                        vNavSlidingPill.translationX = endX
-                        vNavSlidingPill.translationY = endY
-                        vNavSlidingPill.scaleX = 1f
-                        vNavSlidingPill.scaleY = 1f
-                        val endLp = vNavSlidingPill.layoutParams
-                        if (endW > 0 && endH > 0 && (endLp.width != endW || endLp.height != endH)) {
-                            endLp.width = endW
-                            endLp.height = endH
-                            vNavSlidingPill.layoutParams = endLp
-                        }
-                    }
-                }
-                .start()
-            return
-        }
-
         val maxVel = tabPitch * 18f
         val safeVelX = curVelX.coerceIn(-maxVel, maxVel)
         val safeVelY = curVelY.coerceIn(-maxVel, maxVel)
         val tabsCrossed = (distPx / tabPitch).coerceIn(0.4f, 3.2f)
-        val durMs = if (isPortrait) {
-            (230f + (tabsCrossed - 1f).coerceAtLeast(0f) * 55f).toLong().coerceIn(210L, 340L)
-        } else {
-            (240f + (tabsCrossed - 1f).coerceAtLeast(0f) * 45f).toLong().coerceIn(220L, 330L)
+        val durMs = when {
+            isPortrait -> (230f + (tabsCrossed - 1f).coerceAtLeast(0f) * 55f).toLong().coerceIn(210L, 340L)
+            isTv -> (230f + (tabsCrossed - 1f).coerceAtLeast(0f) * 45f).toLong().coerceIn(210L, 320L)
+            else -> (240f + (tabsCrossed - 1f).coerceAtLeast(0f) * 45f).toLong().coerceIn(220L, 330L)
         }
         val durSec = durMs / 1000f
 
@@ -2196,6 +2133,10 @@ class MainActivity : FragmentActivity() {
             },
             onLiveM3u8Toggled = { enabled ->
                 settingsManager.setLiveM3u8Enabled(enabled)
+                lastRenderedSettingsKey = buildCurrentSettingsKey()
+            },
+            onHlsProxyToggled = { enabled ->
+                settingsManager.setHlsProxyEnabled(enabled)
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
             onFastRecoveryToggled = { enabled ->
@@ -2946,21 +2887,20 @@ class MainActivity : FragmentActivity() {
         if (smooth) {
             val slideDp = when {
                 isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_DP
-                isTv -> 14f
+                isTv -> 28f
                 else -> ZenMotion.LANDSCAPE_SLIDE_DP
             }
             val fadeOutMs = when {
                 isPortraitMobile -> ZenMotion.PORTRAIT_FADE_OUT_MS
-                isTv -> 75L
+                isTv -> 85L
                 else -> ZenMotion.LANDSCAPE_FADE_OUT_MS
             }
             val slideMs = when {
                 isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_MS
-                isTv -> 175L
+                isTv -> 260L
                 else -> ZenMotion.LANDSCAPE_SLIDE_MS
             }
             val shiftPx = dpToPx(slideDp).toFloat() * (if (forward) 1f else -1f)
-            val useTvHardwareLayer = isTv && contentFlipper.isAttachedToWindow
             if (isTv) {
                 TvImageLoader.get(this).setPreloadsPaused(true)
             }
@@ -2977,9 +2917,6 @@ class MainActivity : FragmentActivity() {
                 outgoing.scaleX = 1f
                 outgoing.scaleY = 1f
                 (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                if (useTvHardwareLayer) {
-                    outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                }
                 val outDurMs = (fadeOutMs * startOutAlpha).toLong().coerceAtLeast(36L)
                 outgoing.animate()
                     .alpha(0f)
@@ -2988,9 +2925,6 @@ class MainActivity : FragmentActivity() {
                     .setInterpolator(ZenMotion.DECELERATE_INTERPOLATOR)
                     .withEndAction {
                         if (tabTransitionEpoch == epoch || activeOutgoingTabChild === outgoing) {
-                            if (outgoing.layerType != View.LAYER_TYPE_NONE) {
-                                outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
-                            }
                             (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
                             outgoing.visibility = View.GONE
                             outgoing.alpha = 1f
@@ -3020,9 +2954,6 @@ class MainActivity : FragmentActivity() {
             incoming.scaleY = 1f
             incoming.translationX = shiftPx
             incoming.translationY = 0f
-            if (useTvHardwareLayer) {
-                incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            }
 
             var fadeNotified = false
             incoming.animate()
@@ -3033,9 +2964,6 @@ class MainActivity : FragmentActivity() {
                 .setInterpolator(ZenMotion.DECELERATE_INTERPOLATOR)
                 .withEndAction {
                     if (tabTransitionEpoch == epoch) {
-                        if (incoming.layerType != View.LAYER_TYPE_NONE) {
-                            incoming.setLayerType(View.LAYER_TYPE_NONE, null)
-                        }
                         if (isTv) {
                             TvImageLoader.get(this).setPreloadsPaused(false)
                         }
@@ -4634,6 +4562,11 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             },
+            onCopyLink = if (channel.streamUrl.isBlank()) null else {
+                {
+                    com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(this, channel.streamUrl)
+                }
+            },
             onRemove = {
                 toggleFavoriteInFavoritesTab(channel, position)
             }
@@ -4711,6 +4644,13 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 },
+                onCopyLink = if (channel.streamUrl.isBlank() && !channel.id.startsWith(ZenDatabaseHelper.ENC_STK_ROW_PREFIX)) {
+                    null
+                } else {
+                    {
+                        copyCachedFavoriteChannelLink(channel)
+                    }
+                },
                 onMove = if (destinations.isEmpty()) null else {
                     {
                         com.example.ui.FavoriteMenuDialogs.showMoveToCategoryDialog(
@@ -4729,6 +4669,22 @@ class MainActivity : FragmentActivity() {
                                     restorePosition = position
                                 )
                             }
+                        }
+                    }
+                },
+                onMoveOut = {
+                    lifecycleScope.launch {
+                        val moved = withContext(Dispatchers.IO) {
+                            db.moveCachedFavoriteCategoryItemOutToFavorites(favCat.id, channel.id)
+                        }
+                        if (moved) {
+                            favoritesDirty = true
+                            Toast.makeText(this@MainActivity, R.string.fav_moved_out_toast, Toast.LENGTH_SHORT).show()
+                            displayCachedM3uFavoriteCategory(
+                                favCat = favCat,
+                                focusGrid = true,
+                                restorePosition = position
+                            )
                         }
                     }
                 },
@@ -4751,6 +4707,37 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             )
+        }
+    }
+
+    private fun copyCachedFavoriteChannelLink(channel: Channel) {
+        if (!channel.id.startsWith(ZenDatabaseHelper.ENC_STK_ROW_PREFIX)) {
+            com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(this, channel.streamUrl)
+            return
+        }
+        lifecycleScope.launch {
+            val resolvedUrl = withContext(Dispatchers.IO) {
+                val resolved = db.getCachedFavoriteCategoryStalkerItemByRowId(channel.id)
+                val portal = resolved?.first?.let { db.getStalkerPortalById(it) }
+                val item = resolved?.second
+                if (portal != null && item != null) {
+                    val preferLiveM3u8 = item.mediaType == com.example.data.stalker.StalkerMediaType.ITV &&
+                        settingsManager.isLiveM3u8Enabled()
+                    val (updatedPortal, url) = StalkerPortalClient().resolvePlaybackUrl(
+                        portal = portal,
+                        item = item,
+                        preferLiveM3u8 = preferLiveM3u8
+                    ) { hs ->
+                        db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                    }
+                    if (!url.isNullOrBlank()) url else StalkerPortalClient.cleanCommandPrefix(item.cmd)
+                } else {
+                    channel.streamUrl
+                }
+            }
+            if (!isFinishing && !isDestroyed) {
+                com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(this@MainActivity, resolvedUrl)
+            }
         }
     }
 
@@ -4866,6 +4853,11 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             },
+            onCopyLink = if (isCategoryOrFolder) null else {
+                {
+                    copyStalkerFavoriteLink(fav)
+                }
+            },
             onColor = if (!isCategoryOrFolder) null else {
                 {
                     com.example.ui.FavoriteMenuDialogs.showCategoryColorDialog(
@@ -4896,6 +4888,45 @@ class MainActivity : FragmentActivity() {
                 removeStalkerFavoriteFromTab(fav)
             }
         )
+    }
+
+    private fun copyStalkerFavoriteLink(fav: StalkerFavorite) {
+        lifecycleScope.launch {
+            val resolvedUrl = withContext(Dispatchers.IO) {
+                val portal = db.getStalkerPortalById(fav.portalId)
+                val item = com.example.data.stalker.StalkerMediaItem(
+                    id = fav.itemId,
+                    portalId = fav.portalId,
+                    mediaType = fav.mediaType,
+                    kind = fav.itemKind,
+                    name = fav.name,
+                    cmd = fav.cmd,
+                    parentCmd = fav.parentCmd,
+                    logoUrl = fav.logoUrl,
+                    categoryId = fav.categoryId,
+                    movieId = fav.parentId,
+                    seriesNumber = fav.seriesNumber,
+                    isFavorite = true
+                )
+                if (portal != null) {
+                    val preferLiveM3u8 = fav.mediaType == com.example.data.stalker.StalkerMediaType.ITV &&
+                        settingsManager.isLiveM3u8Enabled()
+                    val (_, url) = StalkerPortalClient().resolvePlaybackUrl(
+                        portal = portal,
+                        item = item,
+                        preferLiveM3u8 = preferLiveM3u8
+                    ) { hs ->
+                        db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                    }
+                    if (!url.isNullOrBlank()) url else StalkerPortalClient.cleanCommandPrefix(fav.cmd)
+                } else {
+                    StalkerPortalClient.cleanCommandPrefix(fav.cmd)
+                }
+            }
+            if (!isFinishing && !isDestroyed) {
+                com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(this@MainActivity, resolvedUrl)
+            }
+        }
     }
 
     private fun remove4k8kChannelsFromM3uCategory(favCat: FavoriteCategory) {
@@ -4984,6 +5015,14 @@ class MainActivity : FragmentActivity() {
                 },
                 onAddToFavoriteCategory = {
                     showChooseFavoriteCategoryForM3uChannel(channel)
+                },
+                onCopyLink = if (channel.streamUrl.isBlank()) null else {
+                    {
+                        com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(
+                            this@MainActivity,
+                            channel.streamUrl
+                        )
+                    }
                 }
             )
         }
@@ -5141,14 +5180,30 @@ class MainActivity : FragmentActivity() {
         matchesLoadJob = lifecycleScope.launch {
             try {
                 val mode = settingsManager.getMatchSourceMode()
-                if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
+                val baseSource = settingsManager.getBaseMatchSource()
+                val useKoora = settingsManager.isUseKooraDefaultSource()
+                val beinScheduleDeferred = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
                     com.example.player.FastDns.prewarm("www.yallakora.com")
+                    async(Dispatchers.IO) { BeinArabicEpgRepository.ensureSchedule() }
+                } else {
+                    null
                 }
-                // Frontend matches and logos ALWAYS come from default source
-                val result = MatchRepository.fetchTodayMatches()
+                // Frontend matches and logos come from active base source (Default, Koora, or Koora Plus), and
+                // in beIN mode only matches actively mapped onto beIN SPORTS channels 1..9 are retained for default source,
+                // while Koora and Koora Plus retain all fixtures and decorate beIN ones.
+                val result = MatchRepository.fetchTodayMatches(baseSource = baseSource, useKoora = useKoora)
                 if (currentTab != TAB_MATCHES || isFinishing || isDestroyed) return@launch
 
-                result.onSuccess { list ->
+                if (result.isSuccess) {
+                    var list = result.getOrDefault(emptyList())
+                    if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
+                        beinScheduleDeferred?.await()
+                        if (currentTab != TAB_MATCHES || isFinishing || isDestroyed) return@launch
+                        list = BeinArabicEpgRepository.filterMatchesForBeinMode(
+                            defaultMatches = list,
+                            keepAllMatches = (baseSource != BaseMatchSource.DEFAULT)
+                        )
+                    }
                     setSkeletonVisible(TAB_MATCHES, false)
                     val wasEmpty = matchesAdapter.itemCount == 0
                     matchesVersion++
@@ -5159,21 +5214,15 @@ class MainActivity : FragmentActivity() {
                         focusGrid = focusGrid && wasEmpty,
                         restorePosition = if (wasEmpty) restorePosition else RecyclerView.NO_POSITION
                     )
-                }.onFailure { err ->
+                } else {
+                    val err = result.exceptionOrNull()
                     setSkeletonVisible(TAB_MATCHES, false)
-                    Log.w("ZenTV", "Failed loading today matches: ${err.message}")
+                    Log.w("ZenTV", "Failed loading today matches: ${err?.message}")
                     if (matchesAdapter.itemCount == 0) {
                         tvMatchesEmpty.text = getString(R.string.match_error_load)
                         layoutMatchesEmpty.visibility = View.VISIBLE
                         rvMatches.visibility = View.GONE
                         updateContentTopBar()
-                    }
-                }
-
-                // If beIN mode is active, prewarm backend schedule in background
-                if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
-                    launch(Dispatchers.IO) {
-                        BeinArabicEpgRepository.ensureSchedule()
                     }
                 }
             } catch (ce: CancellationException) {
@@ -5202,27 +5251,38 @@ class MainActivity : FragmentActivity() {
                 lastRenderedMatchesKey = null
                 applyMatchesFilter(focusGrid = false)
 
-                // 2. Silently refresh default matches schedule
+                // 2. beIN EPG backend update: ONLY updates every o'clock (18:00, 19:00, etc.) in user local time
+                val mode = settingsManager.getMatchSourceMode()
+                val baseSource = settingsManager.getBaseMatchSource()
+                val useKoora = settingsManager.isUseKooraDefaultSource()
+                if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
+                    BeinArabicEpgRepository.checkAndTriggerHourlyUpdate(System.currentTimeMillis())
+                }
+
+                // 3. Silently refresh matches schedule (strictly filtered to beIN channels in beIN mode)
                 try {
-                    val result = MatchRepository.fetchTodayMatches()
+                    val result = MatchRepository.fetchTodayMatches(baseSource = baseSource, useKoora = useKoora)
                     if (isActive && currentTab == TAB_MATCHES) {
-                        result.onSuccess { list ->
-                            if (list.isNotEmpty()) {
+                        result.onSuccess { rawList ->
+                            val filteredList = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
+                                BeinArabicEpgRepository.filterMatchesForBeinMode(
+                                    defaultMatches = rawList,
+                                    keepAllMatches = (baseSource != BaseMatchSource.DEFAULT)
+                                )
+                            } else {
+                                rawList
+                            }
+                            if (mode == MatchSourceMode.BEIN_SPORTS_AR || filteredList.isNotEmpty()) {
                                 matchesVersion++
                                 lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
                                 lastRenderedMatchesKey = null
-                                unfilteredMatches = list
+                                unfilteredMatches = filteredList
                                 applyMatchesFilter(focusGrid = false)
                             }
                         }
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                }
-
-                // 3. beIN EPG backend update: ONLY updates every o'clock (18:00, 19:00, etc.) in user local time
-                if (settingsManager.getMatchSourceMode() == MatchSourceMode.BEIN_SPORTS_AR) {
-                    BeinArabicEpgRepository.checkAndTriggerHourlyUpdate(System.currentTimeMillis())
                 }
             }
         }
@@ -5234,9 +5294,12 @@ class MainActivity : FragmentActivity() {
     ) {
         if (currentTab != TAB_MATCHES) return
         setSkeletonVisible(TAB_MATCHES, false)
+        val mode = settingsManager.getMatchSourceMode()
+        val baseSource = settingsManager.getBaseMatchSource()
+        val useKoora = settingsManager.isUseKooraDefaultSource()
         val query = currentSearchQuery.trim()
         val minuteBucket = System.currentTimeMillis() / 60_000L
-        val matchesKey = "$matchesVersion|$query|$minuteBucket"
+        val matchesKey = "$matchesVersion|${mode.name}|${baseSource.name}|$useKoora|$query|$minuteBucket"
         val alreadyRendered = lastRenderedMatchesKey == matchesKey &&
             (rvMatches.visibility == View.VISIBLE || layoutMatchesEmpty.visibility == View.VISIBLE)
         if (alreadyRendered && restorePosition == RecyclerView.NO_POSITION) {
@@ -5313,7 +5376,9 @@ class MainActivity : FragmentActivity() {
                 context = this,
                 watchUrl = match.watchUrl,
                 externalMatchId = match.externalMatchId,
-                title = title
+                title = title,
+                useKoora = settingsManager.isUseKooraDefaultSource(),
+                baseSource = settingsManager.getBaseMatchSource()
             )
         } catch (e: Exception) {
             Log.w("ZenTV", "Match launch failed: ${e.message}")
@@ -5403,15 +5468,32 @@ class MainActivity : FragmentActivity() {
                             m3u8Url,
                             includeLiveSessionAuth = true
                         )
+                        val proxied = if (settingsManager.isHlsProxyEnabled()) {
+                            withContext(Dispatchers.IO) {
+                                com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                                    context = applicationContext,
+                                    portal = updatedPortal,
+                                    item = target.item,
+                                    resolvedUrl = m3u8Url,
+                                    headers = headers
+                                )
+                            }
+                        } else {
+                            null
+                        }
+                        val launchUrl = proxied?.proxyUrl ?: m3u8Url
+                        val launchHeaders = if (proxied != null) emptyMap() else headers
                         val playbackCtx = StalkerPlaybackContext.from(
                             portal = updatedPortal,
                             item = target.item,
-                            watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id)
+                            watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id),
+                            proxySessionId = proxied?.sessionId,
+                            upstreamUrl = m3u8Url
                         )
                         val intent = settingsManager.buildStreamIntent(
-                            streamUrl = m3u8Url,
+                            streamUrl = launchUrl,
                             forceNewTask = true,
-                            headers = headers,
+                            headers = launchHeaders,
                             isVod = false,
                             streamTitle = target.item.name,
                             stalkerContextJson = playbackCtx.toJsonString(),
@@ -5473,13 +5555,16 @@ class MainActivity : FragmentActivity() {
     ): String {
         val currentPref = settingsManager.getPreferredPlayerPackage()
         val liveM3u8 = settingsManager.isLiveM3u8Enabled()
+        val hlsProxy = settingsManager.isHlsProxyEnabled()
         val fastRecovery = settingsManager.isFastRecoveryModeEnabled()
         val smoothAnimations = settingsManager.isSmoothAnimationsEnabled()
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
+        val baseSource = settingsManager.getBaseMatchSource()
+        val useKoora = settingsManager.isUseKooraDefaultSource()
         val query = currentSearchQuery.trim()
-        return "$currentPref|$liveM3u8|$fastRecovery|$smoothAnimations|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
+        return "$currentPref|$liveM3u8|$hlsProxy|$fastRecovery|$smoothAnimations|${starterTab.name}|${matchSourceMode.name}|$beinCatName|${baseSource.name}|$useKoora|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -5521,11 +5606,14 @@ class MainActivity : FragmentActivity() {
         }
         val currentPref = settingsManager.getPreferredPlayerPackage()
         val liveM3u8 = settingsManager.isLiveM3u8Enabled()
+        val hlsProxy = settingsManager.isHlsProxyEnabled()
         val fastRecovery = settingsManager.isFastRecoveryModeEnabled()
         val smoothAnimations = settingsManager.isSmoothAnimationsEnabled()
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
+        val baseSource = settingsManager.getBaseMatchSource()
+        val useKoora = settingsManager.isUseKooraDefaultSource()
         val query = currentSearchQuery.trim()
         val settingsKey = buildCurrentSettingsKey(players)
         if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
@@ -5534,11 +5622,14 @@ class MainActivity : FragmentActivity() {
                 newList = players,
                 currentPrefPackage = currentPref,
                 liveM3u8Enabled = liveM3u8,
+                hlsProxyEnabled = hlsProxy,
                 fastRecoveryEnabled = fastRecovery,
                 smoothAnimationsEnabled = smoothAnimations,
                 starterTab = starterTab,
                 matchSourceMode = matchSourceMode,
                 beinCategoryName = beinCatName,
+                useKooraDefault = useKoora,
+                baseSource = baseSource,
                 query = query
             )
         }
@@ -5565,11 +5656,48 @@ class MainActivity : FragmentActivity() {
                 }
                 if (isFinishing || isDestroyed) return@launch
                 if (activeSettingsDialog?.isShowing == true) return@launch
+                var sourceChangedInDialog = false
                 val sheet = MatchesSourceDialog(
                     context = this@MainActivity,
                     currentMode = settingsManager.getMatchSourceMode(),
                     currentBeinCategoryId = settingsManager.getBeinFavoriteCategoryId(),
                     favoriteCategories = categories,
+                    currentUseKoora = settingsManager.isUseKooraDefaultSource(),
+                    currentBaseSource = settingsManager.getBaseMatchSource(),
+                    onKooraToggled = { enabled ->
+                        sourceChangedInDialog = true
+                        settingsManager.setUseKooraDefaultSource(enabled)
+                        val newBase = if (enabled) BaseMatchSource.KOORA else BaseMatchSource.DEFAULT
+                        settingsManager.setBaseMatchSource(newBase)
+                        unfilteredMatches = emptyList()
+                        matchesVersion++
+                        lastMatchesFetchElapsedMs = 0L
+                        lastRenderedMatchesKey = null
+                        matchesAdapter.submitMatches(emptyList())
+                        playerAdapter.updateMatchSource(
+                            mode = settingsManager.getMatchSourceMode(),
+                            categoryName = settingsManager.getBeinFavoriteCategoryName(),
+                            useKooraDefault = enabled,
+                            baseSource = newBase
+                        )
+                        lastRenderedSettingsKey = buildCurrentSettingsKey()
+                    },
+                    onBaseSourceChanged = { base ->
+                        sourceChangedInDialog = true
+                        settingsManager.setBaseMatchSource(base)
+                        unfilteredMatches = emptyList()
+                        matchesVersion++
+                        lastMatchesFetchElapsedMs = 0L
+                        lastRenderedMatchesKey = null
+                        matchesAdapter.submitMatches(emptyList())
+                        playerAdapter.updateMatchSource(
+                            mode = settingsManager.getMatchSourceMode(),
+                            categoryName = settingsManager.getBeinFavoriteCategoryName(),
+                            useKooraDefault = settingsManager.isUseKooraDefaultSource(),
+                            baseSource = base
+                        )
+                        lastRenderedSettingsKey = buildCurrentSettingsKey()
+                    },
                     onSourceSaved = { chosenMode, chosenCat ->
                         activeSettingsDialog = null
                         settingsManager.setMatchSourceMode(chosenMode)
@@ -5582,7 +5710,12 @@ class MainActivity : FragmentActivity() {
                         lastRenderedMatchesKey = null
                         matchesAdapter.submitMatches(emptyList())
                         val effectiveCatName = chosenCat?.displayTitle ?: settingsManager.getBeinFavoriteCategoryName()
-                        playerAdapter.updateMatchSource(chosenMode, effectiveCatName)
+                        playerAdapter.updateMatchSource(
+                            mode = chosenMode,
+                            categoryName = effectiveCatName,
+                            useKooraDefault = settingsManager.isUseKooraDefaultSource(),
+                            baseSource = settingsManager.getBaseMatchSource()
+                        )
                         lastRenderedSettingsKey = buildCurrentSettingsKey()
                         if (currentTab == TAB_SETTINGS) {
                             restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_MATCH_SOURCE)
@@ -5595,6 +5728,9 @@ class MainActivity : FragmentActivity() {
                         activeSettingsDialog = null
                         if (currentTab == TAB_SETTINGS) {
                             restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_MATCH_SOURCE)
+                        } else if (currentTab == TAB_MATCHES && sourceChangedInDialog) {
+                            pendingSettingsFocusRowTag = null
+                            loadTodayMatches(focusGrid = true)
                         } else {
                             pendingSettingsFocusRowTag = null
                         }

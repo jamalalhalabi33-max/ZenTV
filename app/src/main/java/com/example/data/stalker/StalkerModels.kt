@@ -183,7 +183,9 @@ data class StalkerPlaybackContext(
     val containerExtension: String = "",
     val mediaType: StalkerMediaType = StalkerMediaType.ITV,
     val watchdogTimeoutSec: Int = 25,
-    val stbModel: String = StbDeviceProfile.DEFAULT_MODEL
+    val stbModel: String = StbDeviceProfile.DEFAULT_MODEL,
+    val proxySessionId: String? = null,
+    val upstreamUrl: String? = null
 ) {
     fun toPortal(): StalkerPortal = StalkerPortal(
         id = portalId,
@@ -228,6 +230,12 @@ data class StalkerPlaybackContext(
             put("mediaType", mediaType.apiType)
             put("watchdogTimeoutSec", watchdogTimeoutSec)
             put("stbModel", StbDeviceProfile.resolve(stbModel).model)
+            if (!proxySessionId.isNullOrBlank()) {
+                put("proxySessionId", proxySessionId)
+            }
+            if (!upstreamUrl.isNullOrBlank()) {
+                put("upstreamUrl", upstreamUrl)
+            }
         }.toString()
     }
 
@@ -235,7 +243,9 @@ data class StalkerPlaybackContext(
         fun from(
             portal: StalkerPortal,
             item: StalkerMediaItem,
-            watchdogTimeoutSec: Int = 25
+            watchdogTimeoutSec: Int = 25,
+            proxySessionId: String? = null,
+            upstreamUrl: String? = null
         ): StalkerPlaybackContext {
             return StalkerPlaybackContext(
                 portalId = portal.id,
@@ -254,7 +264,9 @@ data class StalkerPlaybackContext(
                 containerExtension = item.containerExtension,
                 mediaType = item.mediaType,
                 watchdogTimeoutSec = watchdogTimeoutSec,
-                stbModel = StbDeviceProfile.resolve(portal.stbModel).model
+                stbModel = StbDeviceProfile.resolve(portal.stbModel).model,
+                proxySessionId = proxySessionId,
+                upstreamUrl = upstreamUrl
             )
         }
 
@@ -285,7 +297,9 @@ data class StalkerPlaybackContext(
                     containerExtension = obj.optString("containerExtension", ""),
                     mediaType = type,
                     watchdogTimeoutSec = obj.optInt("watchdogTimeoutSec", 25).coerceIn(10, 120),
-                    stbModel = StbDeviceProfile.resolve(obj.optString("stbModel")).model
+                    stbModel = StbDeviceProfile.resolve(obj.optString("stbModel")).model,
+                    proxySessionId = obj.optString("proxySessionId").takeIf { it.isNotBlank() },
+                    upstreamUrl = obj.optString("upstreamUrl").takeIf { it.isNotBlank() }
                 )
             } catch (_: Exception) {
                 null

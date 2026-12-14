@@ -354,20 +354,22 @@ class VodExoPlayerEngine(
     }
 
     private fun buildOptimizedVodLoadControl(constrained: Boolean): DefaultLoadControl {
+        val isTv = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)
+        val useCompact = constrained || isTv
         return DefaultLoadControl.Builder()
-            .setAllocator(DefaultAllocator(true, 64 * 1024))
+            .setAllocator(DefaultAllocator(true, if (useCompact) 32 * 1024 else 64 * 1024))
             .setBufferDurationsMs(
-                if (constrained) LOW_RAM_MIN_BUFFER_MS else VOD_MIN_BUFFER_MS,
-                if (constrained) LOW_RAM_MAX_BUFFER_MS else VOD_MAX_BUFFER_MS,
+                if (useCompact) LOW_RAM_MIN_BUFFER_MS else VOD_MIN_BUFFER_MS,
+                if (useCompact) LOW_RAM_MAX_BUFFER_MS else VOD_MAX_BUFFER_MS,
                 VOD_PLAYBACK_START_BUFFER_MS,
                 VOD_PLAYBACK_REBUFFER_MS
             )
             .setTargetBufferBytes(
-                if (constrained) LOW_RAM_TARGET_BUFFER_BYTES else VOD_TARGET_BUFFER_BYTES
+                if (useCompact) LOW_RAM_TARGET_BUFFER_BYTES else VOD_TARGET_BUFFER_BYTES
             )
             .setPrioritizeTimeOverSizeThresholds(false)
             .setBackBuffer(
-                if (constrained) LOW_RAM_BACK_BUFFER_MS else VOD_BACK_BUFFER_MS,
+                if (useCompact) LOW_RAM_BACK_BUFFER_MS else VOD_BACK_BUFFER_MS,
                 true
             )
             .build()
@@ -872,17 +874,17 @@ class VodExoPlayerEngine(
     }
 
     companion object {
-        const val VOD_MIN_BUFFER_MS = 30_000
-        const val VOD_MAX_BUFFER_MS = 90_000
+        const val VOD_MIN_BUFFER_MS = 22_000
+        const val VOD_MAX_BUFFER_MS = 60_000
         const val VOD_PLAYBACK_START_BUFFER_MS = 350
         const val VOD_PLAYBACK_REBUFFER_MS = 750
-        const val VOD_TARGET_BUFFER_BYTES = 32 * 1024 * 1024
-        const val VOD_BACK_BUFFER_MS = 8_000
+        const val VOD_TARGET_BUFFER_BYTES = 22 * 1024 * 1024
+        const val VOD_BACK_BUFFER_MS = 6_000
 
-        const val LOW_RAM_MIN_BUFFER_MS = 12_000
-        const val LOW_RAM_MAX_BUFFER_MS = 30_000
-        const val LOW_RAM_TARGET_BUFFER_BYTES = 16 * 1024 * 1024
-        const val LOW_RAM_BACK_BUFFER_MS = 4_000
+        const val LOW_RAM_MIN_BUFFER_MS = 10_000
+        const val LOW_RAM_MAX_BUFFER_MS = 24_000
+        const val LOW_RAM_TARGET_BUFFER_BYTES = 10 * 1024 * 1024
+        const val LOW_RAM_BACK_BUFFER_MS = 2_000
 
         private const val VOD_READ_AHEAD_BYTES = 256 * 1024
         private const val LOW_RAM_READ_AHEAD_BYTES = 128 * 1024

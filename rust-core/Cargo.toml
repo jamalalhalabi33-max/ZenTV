@@ -1,0 +1,39 @@
+[package]
+name = "stalkerhek-engine"
+version = "1.1.0"
+edition = "2021"
+description = "Stalker IPTV portal and continuous HLS live proxy engine"
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[features]
+default = []
+android = ["jni", "android_logger", "log"]
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
+axum = { version = "0.7" }
+tower-http = { version = "0.5", features = ["cors"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+futures-util = "0.3"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", features = ["serde"] }
+url = "2"
+regex = "1"
+rand = "0.8"
+thiserror = "1"
+jni = { version = "0.21", optional = true }
+android_logger = { version = "0.14", optional = true }
+log = { version = "0.4", optional = true }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

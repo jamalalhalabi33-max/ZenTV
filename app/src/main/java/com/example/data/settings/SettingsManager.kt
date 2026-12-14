@@ -48,6 +48,25 @@ enum class MatchSourceMode {
     }
 }
 
+enum class BaseMatchSource {
+    DEFAULT,
+    KOORA,
+    KOORA_TV;
+
+    fun getDisplayName(context: Context): String = when (this) {
+        DEFAULT -> context.getString(R.string.match_source_default_name)
+        KOORA -> context.getString(R.string.match_source_koora_name)
+        KOORA_TV -> context.getString(R.string.match_source_kooratv_name)
+    }
+
+    companion object {
+        fun fromStored(value: String?): BaseMatchSource {
+            if (value.equals("KOORA_PLUS", ignoreCase = true)) return KOORA_TV
+            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: DEFAULT
+        }
+    }
+}
+
 class SettingsManager(private val context: Context) {
 
     private val prefs: SharedPreferences =
@@ -58,9 +77,12 @@ class SettingsManager(private val context: Context) {
         private const val KEY_PLAYER_ACTIVITY = "preferred_player_activity"
         private const val KEY_PLAYER_LABEL = "preferred_player_label"
         private const val KEY_LIVE_M3U8_ENABLED = "live_tv_use_m3u8"
+        private const val KEY_HLS_PROXY_ENABLED = "live_tv_hls_proxy_enabled"
         private const val KEY_FAST_RECOVERY_MODE = "live_tv_fast_recovery_mode"
         private const val KEY_STARTER_TAB = "starter_app_tab"
         private const val KEY_MATCH_SOURCE_MODE = "matches_source_mode"
+        private const val KEY_BASE_MATCH_SOURCE = "base_match_source"
+        private const val KEY_USE_KOORA_DEFAULT_SOURCE = "matches_use_koora_default_source"
         private const val KEY_SMOOTH_ANIMATIONS_ENABLED = "ui_smooth_animations_enabled"
         private const val KEY_BEIN_FAV_CAT_ID = "bein_fav_category_id"
         private const val KEY_BEIN_FAV_CAT_NAME = "bein_fav_category_name"
@@ -98,6 +120,12 @@ class SettingsManager(private val context: Context) {
     fun isBuiltInPlayerSelected(): Boolean = getPreferredPlayerPackage() == PACKAGE_BUILT_IN
     fun isLiveM3u8Enabled(): Boolean = prefs.getBoolean(KEY_LIVE_M3U8_ENABLED, true)
 
+    fun isHlsProxyEnabled(): Boolean = prefs.getBoolean(KEY_HLS_PROXY_ENABLED, true)
+
+    fun setHlsProxyEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_HLS_PROXY_ENABLED, enabled).apply()
+    }
+
     fun isFastRecoveryModeEnabled(): Boolean = prefs.getBoolean(KEY_FAST_RECOVERY_MODE, false)
 
     fun setFastRecoveryModeEnabled(enabled: Boolean) {
@@ -116,6 +144,37 @@ class SettingsManager(private val context: Context) {
 
     fun setMatchSourceMode(mode: MatchSourceMode) {
         prefs.edit().putString(KEY_MATCH_SOURCE_MODE, mode.name).apply()
+    }
+
+    fun getBaseMatchSource(): BaseMatchSource {
+        val stored = prefs.getString(KEY_BASE_MATCH_SOURCE, null)
+        if (!stored.isNullOrBlank()) {
+            return BaseMatchSource.fromStored(stored)
+        }
+        return if (prefs.getBoolean(KEY_USE_KOORA_DEFAULT_SOURCE, false)) {
+            BaseMatchSource.KOORA
+        } else {
+            BaseMatchSource.DEFAULT
+        }
+    }
+
+    fun setBaseMatchSource(source: BaseMatchSource) {
+        prefs.edit()
+            .putString(KEY_BASE_MATCH_SOURCE, source.name)
+            .putBoolean(KEY_USE_KOORA_DEFAULT_SOURCE, source == BaseMatchSource.KOORA)
+            .apply()
+    }
+
+    fun isUseKooraDefaultSource(): Boolean = getBaseMatchSource() == BaseMatchSource.KOORA
+
+    fun setUseKooraDefaultSource(enabled: Boolean) {
+        setBaseMatchSource(if (enabled) BaseMatchSource.KOORA else BaseMatchSource.DEFAULT)
+    }
+
+    fun isUseKooraTvDefaultSource(): Boolean = getBaseMatchSource() == BaseMatchSource.KOORA_TV
+
+    fun setUseKooraTvDefaultSource(enabled: Boolean) {
+        setBaseMatchSource(if (enabled) BaseMatchSource.KOORA_TV else BaseMatchSource.DEFAULT)
     }
 
     fun isSmoothAnimationsEnabled(): Boolean = prefs.getBoolean(KEY_SMOOTH_ANIMATIONS_ENABLED, true)
@@ -151,6 +210,8 @@ class SettingsManager(private val context: Context) {
 
     fun applyLiveM3u8Preference(url: String, isVod: Boolean, forceM3u8: Boolean = false): String {
         if (isVod || (!forceM3u8 && !isLiveM3u8Enabled())) return url
+        val parsed = runCatching { Uri.parse(url) }.getOrNull()
+        if (com.example.player.StalkerHlsProxyManager.isLocalProxyUri(parsed)) return url
         var updated = EXT_TS_REGEX.replace(url) { match ->
             "${match.groupValues[1]}${match.groupValues[2]}=m3u8"
         }

@@ -293,6 +293,49 @@ object BeinArabicEpgRepository {
     }
 
     /**
+     * Filters default-source matches down to fixtures confirmed on a beIN SPORTS Arabic
+     * channel (1..9), while preserving ended matches from the default source so users still see
+     * their final scores. Any live or upcoming match not on a beIN channel is hidden.
+     */
+    suspend fun filterMatchesForBeinMode(
+        defaultMatches: List<SportMatch>,
+        nowMs: Long = System.currentTimeMillis(),
+        keepAllMatches: Boolean = false
+    ): List<SportMatch> = withContext(Dispatchers.IO) {
+        if (defaultMatches.isEmpty()) return@withContext emptyList()
+        val schedule = ensureSchedule(nowMs)
+
+        val filtered = ArrayList<SportMatch>(defaultMatches.size)
+        for (match in defaultMatches) {
+            val isFinished = match.status == MatchStatus.FINISHED ||
+                (match.stopEpochMs > match.startEpochMs && nowMs >= match.stopEpochMs)
+            var bestChannel: Int? = null
+            if (schedule.isNotEmpty()) {
+                var bestScore = -1
+                for (entry in schedule) {
+                    if (entry.channelNumber !in 1..9) continue
+                    val score = computeMatchSimilarityScore(match, entry)
+                    if (score > bestScore && score >= MIN_MATCH_SCORE) {
+                        bestScore = score
+                        bestChannel = entry.channelNumber
+                    }
+                }
+            }
+            if (bestChannel != null) {
+                filtered.add(
+                    match.copy(
+                        beinChannelNumber = bestChannel,
+                        channelLabel = "beIN SPORTS $bestChannel"
+                    )
+                )
+            } else if (keepAllMatches || isFinished) {
+                filtered.add(match)
+            }
+        }
+        filtered
+    }
+
+    /**
      * Computes similarity between a clicked fixture and a candidate beIN broadcast.
      * Resilient to Arabic vs English team names, typos, and slight kickoff offsets.
      */

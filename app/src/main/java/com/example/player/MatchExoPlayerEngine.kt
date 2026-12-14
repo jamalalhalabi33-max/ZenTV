@@ -156,27 +156,29 @@ class MatchExoPlayerEngine(
             .setLoadErrorHandlingPolicy(liveLoadErrorPolicy)
 
         val constrained = isLowMemoryDevice()
+        val capProfile = PlayerStreamHelpers.resolvePlaybackCapProfile(context)
+        val isTvDevice = capProfile.isTvDevice
         val loadControl = DefaultLoadControl.Builder()
-            .setAllocator(DefaultAllocator(true, 64 * 1024))
+            .setAllocator(DefaultAllocator(true, if (constrained || isTvDevice) 32 * 1024 else 64 * 1024))
             .setBufferDurationsMs(
-                if (constrained) 5_000 else 8_000,
-                if (constrained) 12_000 else 20_000,
+                if (constrained || isTvDevice) 5_000 else 8_000,
+                if (constrained || isTvDevice) 12_000 else 18_000,
                 200,
                 600
             )
-            .setTargetBufferBytes(if (constrained) 14 * 1024 * 1024 else 32 * 1024 * 1024)
+            .setTargetBufferBytes(if (constrained || isTvDevice) 10 * 1024 * 1024 else 20 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(0, false)
             .build()
 
-        val (capW, capH) = PlayerStreamHelpers.resolveDisplayCapSize(context)
         val downmixStereo = PlayerStreamHelpers.shouldDownmixSurroundToStereo(context, forceStereoPcm)
 
-        val isTvDevice = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)
         val trackSelector = DefaultTrackSelector(context).apply {
-            val builder = buildUponParameters()
+            val builder = PlayerStreamHelpers.applyDeviceVideoCaps(
+                buildUponParameters(),
+                capProfile
+            )
                 .setTunnelingEnabled(false)
-                .setMaxVideoSize(capW, capH)
                 .setAllowVideoMixedMimeTypeAdaptiveness(true)
                 .setAllowVideoNonSeamlessAdaptiveness(true)
                 .setAllowAudioMixedMimeTypeAdaptiveness(true)
@@ -191,7 +193,12 @@ class MatchExoPlayerEngine(
             parameters = builder.build()
         }
 
-        val renderersFactory = MatchRenderersFactory(context, downmixStereo, silentAudioProcessor).apply {
+        val renderersFactory = MatchRenderersFactory(
+            context = context,
+            downmixStereo = downmixStereo,
+            capProfile = capProfile,
+            silentAudioProcessor = silentAudioProcessor
+        ).apply {
             setExtensionRendererMode(
                 if (forceSoftwareAudio) {
                     DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
@@ -199,7 +206,7 @@ class MatchExoPlayerEngine(
                     DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                 }
             )
-            setAllowedVideoJoiningTimeMs(15_000L)
+            setAllowedVideoJoiningTimeMs(10_000L)
             setEnableDecoderFallback(true)
             setMediaCodecSelector(buildCodecSelector())
             if (!forceSoftwareVideo && !isTvDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -488,6 +495,7 @@ class MatchExoPlayerEngine(
     private class MatchRenderersFactory(
         context: Context,
         private val downmixStereo: Boolean,
+        private val capProfile: PlayerStreamHelpers.PlaybackCapProfile,
         private val silentAudioProcessor: SilentAudioDetectorProcessor
     ) : DefaultRenderersFactory(context) {
         override fun buildAudioSink(
@@ -497,8 +505,8 @@ class MatchExoPlayerEngine(
         ): AudioSink {
             val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
                 .setMinPcmBufferDurationUs(250_000)
-                .setMaxPcmBufferDurationUs(900_000)
-                .setPcmBufferMultiplicationFactor(4)
+                .setMaxPcmBufferDurationUs(if (capProfile.isTvDevice) 500_000 else 750_000)
+                .setPcmBufferMultiplicationFactor(if (capProfile.isTvDevice) 3 else 4)
                 .build()
             val downmixProcessor = StereoDownmixAudioProcessor(enabled = downmixStereo)
             val normalizerProcessor = BroadcastVolumeNormalizerAudioProcessor()
@@ -546,25 +554,12 @@ class MatchExoPlayerEngine(
                         deviceNeedsNoPostProcessWorkaround,
                         tunnelingAudioSessionId
                     )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !PlayerStreamHelpers.isAmlogicSoC()) {
-                        runCatching { mf.setInteger(MediaFormat.KEY_PRIORITY, 0) }
-                    }
-                    if (ColorInfo.isTransferHdr(format.colorInfo)) {
-                        runCatching {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                                mf.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-                                mf.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-                            }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                if (mf.containsKey(MediaFormat.KEY_HDR_STATIC_INFO)) {
-                                    mf.removeKey(MediaFormat.KEY_HDR_STATIC_INFO)
-                                }
-                                if (mf.containsKey("hdr10-plus-info")) {
-                                    mf.removeKey("hdr10-plus-info")
-                                }
-                            }
-                        }
-                    }
+                    PlayerStreamHelpers.applyLowOverheadMediaFormat(
+                        mf = mf,
+                        format = format,
+                        profile = capProfile,
+                        preferUniversal8Bit = ColorInfo.isTransferHdr(format.colorInfo)
+                    )
                     return mf
                 }
             }

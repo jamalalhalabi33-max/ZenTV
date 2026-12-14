@@ -39,6 +39,11 @@ sealed class PlayerListRow {
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.TOP
     ) : PlayerListRow()
 
+    data class HlsProxySetting(
+        val enabled: Boolean,
+        val groupPos: SettingsGroupPosition = SettingsGroupPosition.MIDDLE
+    ) : PlayerListRow()
+
     data class FastRecoverySetting(
         val enabled: Boolean,
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.BOTTOM
@@ -52,6 +57,9 @@ sealed class PlayerListRow {
     data class MatchSourceSetting(
         val mode: MatchSourceMode,
         val beinCategoryName: String,
+        val useKooraDefault: Boolean = false,
+        val baseSource: com.example.data.settings.BaseMatchSource =
+            if (useKooraDefault) com.example.data.settings.BaseMatchSource.KOORA else com.example.data.settings.BaseMatchSource.DEFAULT,
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.MIDDLE
     ) : PlayerListRow()
 
@@ -67,17 +75,21 @@ class PlayerAdapter(
     private val onFastRecoveryToggled: (Boolean) -> Unit = {},
     private val onStarterTabClick: () -> Unit = {},
     private val onMatchSourceClick: () -> Unit = {},
-    private val onSmoothAnimationsToggled: (Boolean) -> Unit = {}
+    private val onSmoothAnimationsToggled: (Boolean) -> Unit = {},
+    private val onHlsProxyToggled: (Boolean) -> Unit = {}
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private val items = mutableListOf<PlayerListRow>()
     private var rawPlayers: List<VideoPlayerApp> = emptyList()
     private var selectedPackage: String? = null
     private var liveM3u8Enabled: Boolean = false
+    private var hlsProxyEnabled: Boolean = true
     private var fastRecoveryEnabled: Boolean = true
     private var starterTab: StarterTab = StarterTab.FAVORITES
     private var matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT
     private var beinCategoryName: String = ""
+    private var useKooraDefault: Boolean = false
+    private var baseSource: com.example.data.settings.BaseMatchSource = com.example.data.settings.BaseMatchSource.DEFAULT
     private var smoothAnimationsEnabled: Boolean = true
     private var searchQuery: String = ""
     private var boundContext: Context? = null
@@ -96,11 +108,13 @@ class PlayerAdapter(
         private const val VIEW_TYPE_HEADER = 6
         private const val VIEW_TYPE_FOOTER = 7
         private const val VIEW_TYPE_SETTING_SMOOTH_ANIMATIONS = 8
+        private const val VIEW_TYPE_SETTING_HLS_PROXY = 9
         private const val ROW_CLICK_DEBOUNCE_MS = 220L
 
         const val TAG_PLAYER_BUILTIN = "setting_player_builtin"
         const val TAG_PLAYER_DEFAULT = "setting_player_default"
         const val TAG_LIVE_M3U8 = "setting_live_m3u8"
+        const val TAG_HLS_PROXY = "setting_hls_proxy"
         const val TAG_FAST_RECOVERY = "setting_fast_recovery"
         const val TAG_STARTER_TAB = "setting_starter_tab"
         const val TAG_MATCH_SOURCE = "setting_matches_source"
@@ -132,6 +146,7 @@ class PlayerAdapter(
                 else -> "setting_player_${row.app.packageName}"
             }
             is PlayerListRow.LiveM3u8Setting -> TAG_LIVE_M3U8
+            is PlayerListRow.HlsProxySetting -> TAG_HLS_PROXY
             is PlayerListRow.FastRecoverySetting -> TAG_FAST_RECOVERY
             is PlayerListRow.StarterTabSetting -> TAG_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> TAG_MATCH_SOURCE
@@ -161,6 +176,7 @@ class PlayerAdapter(
                 (3L shl 32) or (key.hashCode().toLong() and 0xFFFFFFFFL)
             }
             is PlayerListRow.LiveM3u8Setting -> 4L shl 32
+            is PlayerListRow.HlsProxySetting -> 10L shl 32
             is PlayerListRow.FastRecoverySetting -> 5L shl 32
             is PlayerListRow.StarterTabSetting -> 7L shl 32
             is PlayerListRow.MatchSourceSetting -> 8L shl 32
@@ -176,16 +192,23 @@ class PlayerAdapter(
         starterTab: StarterTab = StarterTab.FAVORITES,
         matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT,
         beinCategoryName: String = "",
+        useKooraDefault: Boolean = false,
+        baseSource: com.example.data.settings.BaseMatchSource =
+            if (useKooraDefault) com.example.data.settings.BaseMatchSource.KOORA else com.example.data.settings.BaseMatchSource.DEFAULT,
         smoothAnimationsEnabled: Boolean = true,
+        hlsProxyEnabled: Boolean = this.hlsProxyEnabled,
         query: String = searchQuery
     ) {
         this.rawPlayers = newList
         this.selectedPackage = currentPrefPackage
         this.liveM3u8Enabled = liveM3u8Enabled
+        this.hlsProxyEnabled = hlsProxyEnabled
         this.fastRecoveryEnabled = fastRecoveryEnabled
         this.starterTab = starterTab
         this.matchSourceMode = matchSourceMode
         this.beinCategoryName = beinCategoryName
+        this.useKooraDefault = useKooraDefault
+        this.baseSource = baseSource
         this.smoothAnimationsEnabled = smoothAnimationsEnabled
         this.searchQuery = query.trim()
         rebuildVisibleItems(boundContext)
@@ -233,9 +256,12 @@ class PlayerAdapter(
 
         val showLiveM3u8 = prepared == null || context == null ||
             prepared.matches(context.getString(R.string.setting_live_m3u8_title))
+        val showHlsProxy = prepared == null || context == null ||
+            prepared.matches(context.getString(R.string.setting_hls_proxy_title))
         val showFastRecovery = prepared == null || context == null ||
             prepared.matches(context.getString(R.string.setting_fast_recovery_title))
         val videoCount = (if (showLiveM3u8) 1 else 0) +
+            (if (showHlsProxy) 1 else 0) +
             (if (showFastRecovery) 1 else 0)
         if (videoCount > 0) {
             items.add(PlayerListRow.SectionHeader(R.string.settings_section_video))
@@ -244,6 +270,14 @@ class PlayerAdapter(
                 items.add(
                     PlayerListRow.LiveM3u8Setting(
                         enabled = liveM3u8Enabled,
+                        groupPos = groupPositionFor(vIdx++, videoCount)
+                    )
+                )
+            }
+            if (showHlsProxy) {
+                items.add(
+                    PlayerListRow.HlsProxySetting(
+                        enabled = hlsProxyEnabled,
                         groupPos = groupPositionFor(vIdx++, videoCount)
                     )
                 )
@@ -288,6 +322,8 @@ class PlayerAdapter(
                     PlayerListRow.MatchSourceSetting(
                         mode = matchSourceMode,
                         beinCategoryName = beinCategoryName,
+                        useKooraDefault = useKooraDefault,
+                        baseSource = baseSource,
                         groupPos = groupPositionFor(idx++, generalCount)
                     )
                 )
@@ -316,13 +352,26 @@ class PlayerAdapter(
         }
     }
 
-    fun updateMatchSource(mode: MatchSourceMode, categoryName: String) {
+    fun updateMatchSource(
+        mode: MatchSourceMode,
+        categoryName: String,
+        useKooraDefault: Boolean = this.useKooraDefault,
+        baseSource: com.example.data.settings.BaseMatchSource =
+            if (useKooraDefault) com.example.data.settings.BaseMatchSource.KOORA else this.baseSource
+    ) {
         this.matchSourceMode = mode
         this.beinCategoryName = categoryName
+        this.useKooraDefault = useKooraDefault
+        this.baseSource = baseSource
         val idx = items.indexOfFirst { it is PlayerListRow.MatchSourceSetting }
         if (idx >= 0) {
             val prev = items[idx] as PlayerListRow.MatchSourceSetting
-            items[idx] = prev.copy(mode = mode, beinCategoryName = categoryName)
+            items[idx] = prev.copy(
+                mode = mode,
+                beinCategoryName = categoryName,
+                useKooraDefault = useKooraDefault,
+                baseSource = baseSource
+            )
             notifyItemChanged(idx)
         } else {
             notifyDataSetChanged()
@@ -335,6 +384,7 @@ class PlayerAdapter(
             is PlayerListRow.SectionFooter -> VIEW_TYPE_FOOTER
             is PlayerListRow.PlayerOption -> VIEW_TYPE_PLAYER
             is PlayerListRow.LiveM3u8Setting -> VIEW_TYPE_SETTING_M3U8
+            is PlayerListRow.HlsProxySetting -> VIEW_TYPE_SETTING_HLS_PROXY
             is PlayerListRow.FastRecoverySetting -> VIEW_TYPE_SETTING_FAST_RECOVERY
             is PlayerListRow.StarterTabSetting -> VIEW_TYPE_SETTING_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> VIEW_TYPE_SETTING_MATCH_SOURCE
@@ -353,6 +403,7 @@ class PlayerAdapter(
                 inflater.inflate(R.layout.item_settings_footer, parent, false)
             )
             VIEW_TYPE_SETTING_M3U8,
+            VIEW_TYPE_SETTING_HLS_PROXY,
             VIEW_TYPE_SETTING_FAST_RECOVERY,
             VIEW_TYPE_SETTING_SMOOTH_ANIMATIONS -> SettingToggleViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
@@ -375,6 +426,7 @@ class PlayerAdapter(
             is PlayerListRow.SectionFooter -> (holder as FooterViewHolder).bind(row.textRes)
             is PlayerListRow.PlayerOption -> (holder as PlayerViewHolder).bind(row)
             is PlayerListRow.LiveM3u8Setting -> (holder as SettingToggleViewHolder).bindLiveM3u8(row)
+            is PlayerListRow.HlsProxySetting -> (holder as SettingToggleViewHolder).bindHlsProxy(row)
             is PlayerListRow.FastRecoverySetting -> (holder as SettingToggleViewHolder).bindFastRecovery(row)
             is PlayerListRow.StarterTabSetting -> (holder as StarterTabViewHolder).bind(row)
             is PlayerListRow.MatchSourceSetting -> (holder as MatchSourceViewHolder).bind(row)
@@ -567,6 +619,24 @@ class PlayerAdapter(
             }
         }
 
+        fun bindHlsProxy(row: PlayerListRow.HlsProxySetting) {
+            bindToggle(
+                iconRes = R.drawable.ic_hls_proxy,
+                titleRes = R.string.setting_hls_proxy_title,
+                tag = TAG_HLS_PROXY,
+                enabled = row.enabled,
+                groupPos = row.groupPos
+            ) { hasPos, pos ->
+                val newState = !hlsProxyEnabled
+                hlsProxyEnabled = newState
+                if (hasPos) {
+                    items[pos] = PlayerListRow.HlsProxySetting(newState, row.groupPos)
+                }
+                swToggle.setChecked(newState, animate = true)
+                onHlsProxyToggled(newState)
+            }
+        }
+
         fun bindFastRecovery(row: PlayerListRow.FastRecoverySetting) {
             bindToggle(
                 iconRes = R.drawable.ic_fast_recovery,
@@ -673,13 +743,26 @@ class PlayerAdapter(
             ivCheck.visibility = View.GONE
             ivChevron.visibility = View.VISIBLE
             tvValue.visibility = View.VISIBLE
+            val baseName = when (row.baseSource) {
+                com.example.data.settings.BaseMatchSource.KOORA -> ctx.getString(R.string.match_source_koora_name)
+                com.example.data.settings.BaseMatchSource.KOORA_TV -> ctx.getString(R.string.match_source_kooratv_name)
+                com.example.data.settings.BaseMatchSource.DEFAULT -> ctx.getString(R.string.match_source_default_name)
+            }
             if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
-                val label = if (categoryName.isNotBlank()) {
-                    "${ctx.getString(R.string.match_source_bein_name)} • $categoryName"
+                val beinBase = if (row.baseSource != com.example.data.settings.BaseMatchSource.DEFAULT) {
+                    "${ctx.getString(R.string.match_source_bein_name)} ($baseName)"
                 } else {
                     ctx.getString(R.string.match_source_bein_name)
                 }
+                val label = if (categoryName.isNotBlank()) {
+                    "$beinBase • $categoryName"
+                } else {
+                    beinBase
+                }
                 tvValue.text = label
+                tvValue.setTextColor(ContextCompat.getColor(ctx, R.color.zen_gold))
+            } else if (row.baseSource != com.example.data.settings.BaseMatchSource.DEFAULT) {
+                tvValue.text = baseName
                 tvValue.setTextColor(ContextCompat.getColor(ctx, R.color.zen_gold))
             } else {
                 tvValue.text = ctx.getString(R.string.match_source_default_name)

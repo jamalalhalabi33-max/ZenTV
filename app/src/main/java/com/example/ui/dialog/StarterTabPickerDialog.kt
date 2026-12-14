@@ -2,6 +2,7 @@ package com.example.ui.dialog
 
 import android.app.Dialog
 import android.content.Context
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -15,6 +16,7 @@ import com.example.data.settings.StarterTab
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
 import com.example.ui.util.ZenMotion
+import java.util.Locale
 
 class StarterTabPickerDialog(
     private val context: Context,
@@ -24,6 +26,8 @@ class StarterTabPickerDialog(
 ) {
     private val dialog: Dialog = Dialog(context, R.style.Theme_ZenTV_SheetDialog)
 
+    private val rootView: View
+    private val grid: View
     private val cardHome: View
     private val cardFavorites: View
     private val cardMatches: View
@@ -31,8 +35,10 @@ class StarterTabPickerDialog(
 
     init {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_starter_tab_picker, null)
+        rootView = view
         dialog.setContentView(view)
 
+        grid = view.findViewById(R.id.ll_starter_tab_grid)
         cardHome = view.findViewById(R.id.card_starter_home)
         cardFavorites = view.findViewById(R.id.card_starter_favorites)
         cardMatches = view.findViewById(R.id.card_starter_matches)
@@ -77,21 +83,46 @@ class StarterTabPickerDialog(
                 dialog.dismiss()
                 onTabSelected(tab)
             }
+            card.setOnFocusChangeListener { _, hasFocus ->
+                if (hasFocus) {
+                    btnCancel.nextFocusUpId = card.id
+                }
+            }
         }
 
         FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnCancel)
         btnCancel.setOnClickListener { dialog.dismiss() }
 
-        cardHome.nextFocusLeftId = R.id.card_starter_home
-        cardHome.nextFocusRightId = R.id.card_starter_favorites
+        val isRtl = view.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
+            grid.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
+            TextUtils.getLayoutDirectionFromLocale(Locale.getDefault()) == View.LAYOUT_DIRECTION_RTL
+        if (isRtl) {
+            wireHorizontalFocusOrder(left = cardMatches, center = cardFavorites, right = cardHome)
+        } else {
+            wireHorizontalFocusOrder(left = cardHome, center = cardFavorites, right = cardMatches)
+        }
+
+        // Re-sync focus links to actual measured visual X coordinates so pressing Right always moves visually Right
+        grid.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (cardHome.width > 0 && cardFavorites.width > 0 && cardMatches.width > 0 &&
+                cardHome.left != cardMatches.left
+            ) {
+                val sorted = listOf(cardHome, cardFavorites, cardMatches).sortedBy { it.left }
+                wireHorizontalFocusOrder(left = sorted[0], center = sorted[1], right = sorted[2])
+            }
+        }
+
+        cardHome.nextFocusUpId = R.id.card_starter_home
         cardHome.nextFocusDownId = R.id.btn_starter_cancel
-        cardFavorites.nextFocusLeftId = R.id.card_starter_home
-        cardFavorites.nextFocusRightId = R.id.card_starter_matches
+        cardFavorites.nextFocusUpId = R.id.card_starter_favorites
         cardFavorites.nextFocusDownId = R.id.btn_starter_cancel
-        cardMatches.nextFocusLeftId = R.id.card_starter_favorites
-        cardMatches.nextFocusRightId = R.id.card_starter_matches
+        cardMatches.nextFocusUpId = R.id.card_starter_matches
         cardMatches.nextFocusDownId = R.id.btn_starter_cancel
+
+        btnCancel.nextFocusLeftId = R.id.btn_starter_cancel
+        btnCancel.nextFocusRightId = R.id.btn_starter_cancel
+        btnCancel.nextFocusDownId = R.id.btn_starter_cancel
         btnCancel.nextFocusUpId = when (currentTab) {
             StarterTab.HOME -> R.id.card_starter_home
             StarterTab.MATCHES -> R.id.card_starter_matches
@@ -101,6 +132,15 @@ class StarterTabPickerDialog(
         dialog.setOnDismissListener {
             if (!chosen) onCancelled()
         }
+    }
+
+    private fun wireHorizontalFocusOrder(left: View, center: View, right: View) {
+        left.nextFocusLeftId = left.id
+        left.nextFocusRightId = center.id
+        center.nextFocusLeftId = left.id
+        center.nextFocusRightId = right.id
+        right.nextFocusLeftId = center.id
+        right.nextFocusRightId = right.id
     }
 
     fun isShowing(): Boolean = dialog.isShowing
@@ -114,11 +154,21 @@ class StarterTabPickerDialog(
             MobileScreenHelper.applyImmersiveFullscreen(window, context)
             val dm = context.resources.displayMetrics
             val targetWidth = minOf((480 * dm.density).toInt(), (dm.widthPixels * 0.94f).toInt())
+            val maxHeight = (dm.heightPixels * 0.90f).toInt().coerceAtLeast(1)
+            rootView.measure(
+                View.MeasureSpec.makeMeasureSpec(targetWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+            val targetHeight = if (rootView.measuredHeight > maxHeight) {
+                maxHeight
+            } else {
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            }
             window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
             window.attributes = window.attributes.apply {
                 y = (16 * dm.density).toInt()
             }
-            window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            window.setLayout(targetWidth, targetHeight)
         }
         val initialFocus = when (currentTab) {
             StarterTab.HOME -> cardHome

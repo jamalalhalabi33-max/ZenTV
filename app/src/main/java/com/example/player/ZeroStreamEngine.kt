@@ -302,11 +302,14 @@ class ZeroStreamEngine(
                 .addNetworkInterceptor { chain ->
                     val orig = chain.request()
                     val hostLower = orig.url.host.lowercase()
+                    val isLocalHost = hostLower == "127.0.0.1" || hostLower == "localhost"
                     latestResolvedHost = orig.url.host
-                    FastDns.prewarm(orig.url.host)
+                    if (!isLocalHost) {
+                        FastDns.prewarm(orig.url.host)
+                    }
 
                     val streamHostLower = currentStreamUri?.host?.lowercase()
-                    val isPortalOrEdge = (streamHostLower != null && (hostLower == streamHostLower ||
+                    val isPortalOrEdge = isLocalHost || (streamHostLower != null && (hostLower == streamHostLower ||
                         com.example.data.stalker.StalkerPortalClient.sameRootDomain(hostLower, streamHostLower))) ||
                         (normalizedPortalHost != null && (hostLower == normalizedPortalHost ||
                             com.example.data.stalker.StalkerPortalClient.sameRootDomain(hostLower, normalizedPortalHost)))
@@ -385,22 +388,30 @@ class ZeroStreamEngine(
         val isLowRam = isLowRamDevice()
         val maxHeapMb = Runtime.getRuntime().maxMemory() / (1024L * 1024L)
         val constrainedHeap = isLowRam || maxHeapMb <= 384L
+        val capProfile = PlayerStreamHelpers.resolvePlaybackCapProfile(context)
+        val isRealAmlogic = PlayerStreamHelpers.isAmlogicSoC()
+        val isTvDevice = capProfile.isTvDevice
+        val downmixSurroundToStereo = PlayerStreamHelpers.shouldDownmixSurroundToStereo(context, forceStereoPcm)
+
         val loadControl = if (isVodContent) {
             DefaultLoadControl.Builder()
+                .setAllocator(DefaultAllocator(true, if (constrainedHeap || isTvDevice) 32 * 1024 else 64 * 1024))
                 .setBufferDurationsMs(
-                    if (constrainedHeap) 6_000 else 10_000,
-                    if (constrainedHeap) 14_000 else 24_000,
+                    if (constrainedHeap || isTvDevice) 6_000 else 10_000,
+                    if (constrainedHeap || isTvDevice) 14_000 else 22_000,
                     250,
                     500
                 )
-                .setTargetBufferBytes(if (constrainedHeap) 16 * 1024 * 1024 else 32 * 1024 * 1024)
+                .setTargetBufferBytes(
+                    if (constrainedHeap || isTvDevice) 12 * 1024 * 1024 else 22 * 1024 * 1024
+                )
                 .setPrioritizeTimeOverSizeThresholds(true)
-                .setBackBuffer(if (constrainedHeap) 5_000 else 10_000, true)
+                .setBackBuffer(if (constrainedHeap || isTvDevice) 3_000 else 8_000, true)
                 .build()
         } else {
-            val liveBuf = buildLiveBufferConfig(constrainedHeap)
+            val liveBuf = buildLiveBufferConfig(constrainedHeap, isTvDevice)
             DefaultLoadControl.Builder()
-                .setAllocator(DefaultAllocator(true, 64 * 1024))
+                .setAllocator(DefaultAllocator(true, if (constrainedHeap || isTvDevice) 32 * 1024 else 64 * 1024))
                 .setBufferDurationsMs(
                     liveBuf.minBufferMs,
                     liveBuf.maxBufferMs,
@@ -413,15 +424,12 @@ class ZeroStreamEngine(
                 .build()
         }
 
-        val (capVideoW, capVideoH) = PlayerStreamHelpers.resolveDisplayCapSize(context)
-        val downmixSurroundToStereo = PlayerStreamHelpers.shouldDownmixSurroundToStereo(context, forceStereoPcm)
-        val isRealAmlogic = PlayerStreamHelpers.isAmlogicSoC()
-        val isTvDevice = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)
-
         val trackSelector = DefaultTrackSelector(context).apply {
-            val builder = buildUponParameters()
+            val builder = PlayerStreamHelpers.applyDeviceVideoCaps(
+                buildUponParameters(),
+                capProfile
+            )
                 .setTunnelingEnabled(false)
-                .setMaxVideoSize(capVideoW, capVideoH)
                 .setAllowVideoMixedMimeTypeAdaptiveness(true)
                 .setAllowVideoNonSeamlessAdaptiveness(true)
                 .setAllowAudioMixedMimeTypeAdaptiveness(true)
@@ -440,8 +448,7 @@ class ZeroStreamEngine(
             context = context,
             preferUniversal8Bit = preferUniversal8Bit || forceSoftwareVideo,
             downmixSurroundToStereo = downmixSurroundToStereo,
-            isRealAmlogic = isRealAmlogic,
-            isTvDevice = isTvDevice,
+            capProfile = capProfile,
             silentAudioProcessor = silentAudioProcessor
         ).apply {
             setExtensionRendererMode(
@@ -451,7 +458,7 @@ class ZeroStreamEngine(
                     DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON
                 }
             )
-            setAllowedVideoJoiningTimeMs(if (isTvDevice) 15_000L else 5_000L)
+            setAllowedVideoJoiningTimeMs(if (isTvDevice) 10_000L else 5_000L)
             setEnableDecoderFallback(true)
             setMediaCodecSelector(buildCodecSelector())
             if (!isVodContent && !forceSoftwareVideo && !isTvDevice &&
@@ -651,7 +658,9 @@ class ZeroStreamEngine(
         currentStreamUri = uri
         latestResolvedHost = uri.host
         uri.host?.let { host ->
-            FastDns.prewarm(host)
+            if (host != "127.0.0.1" && !host.equals("localhost", ignoreCase = true)) {
+                FastDns.prewarm(host)
+            }
             val headerCookie = sanitizedHeaders["Cookie"] ?: sanitizedHeaders["cookie"]
             val hostCookies = if (portalHost.isNullOrBlank() ||
                 portalHost.equals(host, ignoreCase = true) ||
@@ -995,11 +1004,15 @@ class ZeroStreamEngine(
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||
                     error.cause is IOException
                 ) {
-                    currentStreamUri?.host?.let {
+                    currentStreamUri?.host?.takeUnless {
+                        it == "127.0.0.1" || it.equals("localhost", ignoreCase = true)
+                    }?.let {
                         FastDns.invalidate(it)
                         FastDns.prewarm(it)
                     }
-                    latestResolvedHost?.let { host ->
+                    latestResolvedHost?.takeUnless {
+                        it == "127.0.0.1" || it.equals("localhost", ignoreCase = true)
+                    }?.let { host ->
                         if (host != currentStreamUri?.host) {
                             FastDns.invalidate(host)
                             FastDns.prewarm(host)
@@ -1393,8 +1406,7 @@ class ZeroStreamEngine(
         context: Context,
         private val preferUniversal8Bit: Boolean,
         private val downmixSurroundToStereo: Boolean,
-        private val isRealAmlogic: Boolean,
-        private val isTvDevice: Boolean,
+        private val capProfile: PlayerStreamHelpers.PlaybackCapProfile,
         private val silentAudioProcessor: SilentAudioDetectorProcessor
     ) : DefaultRenderersFactory(context) {
         override fun buildAudioSink(
@@ -1404,8 +1416,8 @@ class ZeroStreamEngine(
         ): AudioSink {
             val bufferSizeProvider = DefaultAudioTrackBufferSizeProvider.Builder()
                 .setMinPcmBufferDurationUs(250_000)
-                .setMaxPcmBufferDurationUs(900_000)
-                .setPcmBufferMultiplicationFactor(4)
+                .setMaxPcmBufferDurationUs(if (capProfile.isTvDevice) 500_000 else 750_000)
+                .setPcmBufferMultiplicationFactor(if (capProfile.isTvDevice) 3 else 4)
                 .build()
             val downmixProcessor = StereoDownmixAudioProcessor(enabled = downmixSurroundToStereo)
             val normalizerProcessor = BroadcastVolumeNormalizerAudioProcessor()
@@ -1452,21 +1464,12 @@ class ZeroStreamEngine(
                         deviceNeedsNoPostProcessWorkaround,
                         tunnelingAudioSessionId
                     )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isRealAmlogic && !isTvDevice) {
-                        // Priority 0 = realtime decoding clock on mobile without disturbing TV HDMI HAL scheduling
-                        runCatching { mf.setInteger(MediaFormat.KEY_PRIORITY, 0) }
-                    }
-                    if (preferUniversal8Bit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        // Force universal 8-bit SDR hints when recovering from 10-bit/HDR decoder failures
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mf.containsKey(MediaFormat.KEY_HDR_STATIC_INFO)) {
-                            runCatching { mf.removeFeature(MediaFormat.KEY_HDR_STATIC_INFO) }
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && mf.containsKey("hdr10-plus-info")) {
-                            runCatching { mf.removeKey("hdr10-plus-info") }
-                        }
-                        mf.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-                        mf.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-                    }
+                    PlayerStreamHelpers.applyLowOverheadMediaFormat(
+                        mf = mf,
+                        format = format,
+                        profile = capProfile,
+                        preferUniversal8Bit = preferUniversal8Bit
+                    )
                     return mf
                 }
             }
@@ -1504,16 +1507,43 @@ class ZeroStreamEngine(
         )
 
         internal fun buildLiveBufferConfig(
-            constrainedHeap: Boolean
+            constrainedHeap: Boolean,
+            isTvDevice: Boolean = false
         ): LiveBufferConfig {
-            return LiveBufferConfig(
-                minBufferMs = if (constrainedHeap) 15_000 else 20_000,
-                maxBufferMs = if (constrainedHeap) 32_000 else 45_000,
-                bufferForPlaybackMs = 1_000,
-                bufferForPlaybackAfterRebufferMs = 350,
-                targetBufferBytes = if (constrainedHeap) 24 * 1024 * 1024 else 40 * 1024 * 1024,
-                backBufferMs = if (constrainedHeap) 2_000 else 4_000
-            )
+            return when {
+                isTvDevice && constrainedHeap -> LiveBufferConfig(
+                    minBufferMs = 8_000,
+                    maxBufferMs = 16_000,
+                    bufferForPlaybackMs = 800,
+                    bufferForPlaybackAfterRebufferMs = 350,
+                    targetBufferBytes = 10 * 1024 * 1024,
+                    backBufferMs = 0
+                )
+                isTvDevice -> LiveBufferConfig(
+                    minBufferMs = 12_000,
+                    maxBufferMs = 24_000,
+                    bufferForPlaybackMs = 900,
+                    bufferForPlaybackAfterRebufferMs = 350,
+                    targetBufferBytes = 16 * 1024 * 1024,
+                    backBufferMs = 0
+                )
+                constrainedHeap -> LiveBufferConfig(
+                    minBufferMs = 10_000,
+                    maxBufferMs = 20_000,
+                    bufferForPlaybackMs = 900,
+                    bufferForPlaybackAfterRebufferMs = 350,
+                    targetBufferBytes = 14 * 1024 * 1024,
+                    backBufferMs = 1_000
+                )
+                else -> LiveBufferConfig(
+                    minBufferMs = 15_000,
+                    maxBufferMs = 30_000,
+                    bufferForPlaybackMs = 1_000,
+                    bufferForPlaybackAfterRebufferMs = 350,
+                    targetBufferBytes = 24 * 1024 * 1024,
+                    backBufferMs = 2_000
+                )
+            }
         }
 
         private val liveSharedBaseClient: OkHttpClient by lazy {

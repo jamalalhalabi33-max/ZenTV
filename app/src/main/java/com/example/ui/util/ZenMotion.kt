@@ -456,8 +456,8 @@ object ZenMotion {
                         if (recyclerView.translationY != 0f) {
                             recyclerView.animate().cancel()
                             recyclerView.translationY = 0f
+                            recyclerView.stopScroll()
                         }
-                        recyclerView.stopScroll()
                     }
                     MotionEvent.ACTION_MOVE -> {
                         val dy = e.y - downY
@@ -683,35 +683,9 @@ object ZenMotion {
 
     private class ZenFlingListener(private val rv: RecyclerView) : RecyclerView.OnFlingListener() {
         override fun onFling(velocityX: Int, velocityY: Int): Boolean {
-            if (!isSmoothEnabled || !rv.isAttachedToWindow || MobileScreenHelper.isTelevisionDevice(rv.context)) {
-                return false
-            }
-            val lm = rv.layoutManager ?: return false
-            val minFling = rv.minFlingVelocity
-            val maxFling = rv.maxFlingVelocity
-            val canV = lm.canScrollVertically() && abs(velocityY) > minFling
-            val canH = lm.canScrollHorizontally() && abs(velocityX) > minFling
-            if (!canV && !canH) return false
-
-            val vy = if (canV) velocityY.coerceIn(-maxFling, maxFling) else 0
-            val vx = if (canH) velocityX.coerceIn(-maxFling, maxFling) else 0
-
-            // Values reduced by 75% so scrolling feels natural and much closer to original platform kinetic scrolling
-            val rawDy = projectFlingDistance(vy.toFloat(), FLING_RATE_NORMAL) * 0.085f
-            val rawDx = projectFlingDistance(vx.toFloat(), FLING_RATE_NORMAL) * 0.085f
-            val maxDistV = (rv.height * 1.125f).coerceAtLeast(300f)
-            val maxDistH = (rv.width * 1.125f).coerceAtLeast(300f)
-            val dy = rawDy.coerceIn(-maxDistV, maxDistV).roundToInt()
-            val dx = rawDx.coerceIn(-maxDistH, maxDistH).roundToInt()
-            if (dx == 0 && dy == 0) return false
-
-            val speed = maxOf(abs(vx), abs(vy)).toFloat()
-            // Duration reduced by 75% for snappy, immediate kinetic stop without floaty glide
-            val durationMs = (70f + (speed / maxFling.coerceAtLeast(1)) * 130f)
-                .roundToInt()
-                .coerceIn(70, 205)
-            rv.smoothScrollBy(dx, dy, EASE_OUT_INTERPOLATOR, durationMs)
-            return true
+            // Defer to RecyclerView's native OverScroller so rapid/long finger flings travel naturally
+            // without artificial distance/duration clipping while edge rubber-band bounce stays intact.
+            return false
         }
     }
 
@@ -783,7 +757,7 @@ object ZenMotion {
      * Lightweight alpha pulse for skeleton placeholder containers (no spinners, zero shaders).
      */
     fun startSkeletonPulse(container: View?): ObjectAnimator? {
-        if (container == null || MobileScreenHelper.isTelevisionDevice(container.context)) return null
+        if (container == null) return null
         val anim = ObjectAnimator.ofFloat(container, View.ALPHA, 0.45f, 0.85f).apply {
             duration = 650L
             repeatMode = ValueAnimator.REVERSE
@@ -810,8 +784,8 @@ object ZenMotion {
             decor
         }
         target.animate().cancel()
-        val shiftPx = (if (isTv) 6f else 12f) * decor.resources.displayMetrics.density
-        val durationMs = if (isTv) 140L else DURATION_TRANSITION_DEFAULT_MS
+        val shiftPx = (if (isTv) 10f else 12f) * decor.resources.displayMetrics.density
+        val durationMs = if (isTv) 200L else DURATION_TRANSITION_DEFAULT_MS
         target.alpha = 0f
         target.translationY = shiftPx
         target.animate()
