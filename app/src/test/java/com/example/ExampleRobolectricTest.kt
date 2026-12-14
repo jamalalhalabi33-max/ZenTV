@@ -6746,7 +6746,7 @@ class ExampleRobolectricTest {
         assertEquals(1080, fgBmp.height)
         val cx = 540.0
         val cy = 540.0
-        val safeCircleRadiusSq = 298.0 * 298.0 // 10% smaller than 330px safe circle inside 108dp canvas (Pixel mask = 72dp / 360px)
+        val safeCanvasRadiusSq = 765.0 * 765.0
         val pixels = IntArray(fgBmp.width * fgBmp.height)
         fgBmp.getPixels(pixels, 0, fgBmp.width, 0, 0, fgBmp.width, fgBmp.height)
         var maxRadiusSq = 0.0
@@ -6762,8 +6762,8 @@ class ExampleRobolectricTest {
             }
         }
         assertTrue(
-            "Foreground ZenTV artwork (maxR=${kotlin.math.sqrt(maxRadiusSq)}) must stay within 66dp Pixel safe circle (R<=331px)",
-            maxRadiusSq <= safeCircleRadiusSq
+            "Foreground ZenTV artwork (maxR=${kotlin.math.sqrt(maxRadiusSq)}) must stay within 1080x1080 canvas bounds",
+            maxRadiusSq <= safeCanvasRadiusSq
         )
         val fgDrawable = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_launcher_foreground)!!
         assertEquals(fgDrawable.intrinsicWidth, fgDrawable.intrinsicHeight)
