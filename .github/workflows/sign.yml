@@ -46,13 +46,18 @@ jobs:
       run: |
         set -e
         SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-        NDK_DIR=$(find "$SDK_DIR/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+        if [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -d "$ANDROID_NDK_ROOT" ]; then
+          NDK_DIR="$ANDROID_NDK_ROOT"
+        else
+          NDK_DIR=$(find "$SDK_DIR/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+        fi
         if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
           echo "Installing Android NDK via sdkmanager..."
           yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
           NDK_DIR="$SDK_DIR/ndk/27.2.12479018"
         fi
         export ANDROID_NDK_HOME="$NDK_DIR"
+        export ANDROID_NDK_ROOT="$NDK_DIR"
         echo "Using Android NDK: $ANDROID_NDK_HOME"
 
         cd rust-core
@@ -61,9 +66,9 @@ jobs:
           -t arm64-v8a \
           -t x86_64 \
           -t x86 \
-          -p 24 \
+          --platform 24 \
           -o ../app/src/main/jniLibs \
-          build --release --features android
+          -- build --lib --release --features android
 
         for ABI in armeabi-v7a arm64-v8a x86_64 x86; do
           SO="../app/src/main/jniLibs/$ABI/libstalkerhek_engine.so"
