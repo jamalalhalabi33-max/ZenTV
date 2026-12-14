@@ -38,7 +38,7 @@ class MatchesAdapter(
     @Volatile
     private var isFastScrolling: Boolean = false
 
-    private enum class LayoutTier { MOBILE_PORTRAIT, MOBILE_SHORT_LANDSCAPE, STANDARD }
+    enum class LayoutTier { MOBILE_PORTRAIT, MOBILE_SHORT_LANDSCAPE, STANDARD }
 
     init {
         setHasStableIds(true)

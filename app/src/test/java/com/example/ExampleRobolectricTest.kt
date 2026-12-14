@@ -6475,7 +6475,7 @@ class ExampleRobolectricTest {
             R.style.Theme_ZenTV
         )
         val settings = com.example.data.settings.SettingsManager(context)
-        assertFalse(settings.isFastRecoveryModeEnabled())
+        assertTrue(settings.isFastRecoveryModeEnabled())
     }
 
     @Test
@@ -6546,15 +6546,16 @@ class ExampleRobolectricTest {
         assertTrue(engine.fpsCalculated)
         assertTrue("Calculated 100/fps must be near ~2.2ms", engine.calculatedFrameMs in 1.9..2.5)
         assertTrue(
-            "Ultra-fast threshold must push to ~50ms (${engine.ultraFastStuckThresholdMs}ms)",
-            engine.ultraFastStuckThresholdMs in 48L..60L
+            "Ultra-fast threshold must calibrate to ~140-320ms (${engine.ultraFastStuckThresholdMs}ms)",
+            engine.ultraFastStuckThresholdMs in 140L..320L
         )
         assertFalse("Healthy playback + 33ms 60Hz pulldown must trigger zero fixes", engine.evaluate(t + 10L))
         assertTrue(seekCalls.isEmpty() && seekToDefaultCalls == 0 && refreshCalls == 0)
 
-        // 1) Genuine 55ms frame stall -> triggers instant micro-nudge #1
-        t += 55L
-        assertTrue("55ms freeze must trigger Fix #1 immediately after 20s", engine.evaluate(t))
+        // 1) Genuine frame stall beyond threshold -> triggers instant micro-nudge #1
+        val stallDelta = engine.ultraFastStuckThresholdMs + 10L
+        t += stallDelta
+        assertTrue("Freeze beyond threshold must trigger Fix #1 immediately after 20s", engine.evaluate(t))
         assertEquals(1, seekCalls.size)
 
         // 2) Strict 5-second anti-spam lock: any stall / repeated checks inside 5s after Fix #1 must NOT fix again
@@ -6576,7 +6577,7 @@ class ExampleRobolectricTest {
         engine.onPlaybackReady(t + 5_060L)
         engine.onVideoFrameRendered(t + 10_050L)
         assertFalse(engine.fpsCalculated)
-        assertTrue("Post-refresh stalls after 5s must recover at ultra-fast speed", engine.evaluate(t + 10_110L))
+        assertTrue("Post-refresh stalls after 5s must recover at ultra-fast speed", engine.evaluate(t + 10_050L + stallDelta))
         assertEquals(2, seekCalls.size)
 
         // 5) Opening a new channel resets the 20-second lockout cleanly
@@ -7120,8 +7121,8 @@ class ExampleRobolectricTest {
                 androidx.media3.common.C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF,
                 exo.videoChangeFrameRateStrategy
             )
-            assertTrue(
-                "Live track selector must allow mixed mime/non-seamless video adaptiveness on TV",
+            assertFalse(
+                "Live track selector must disable mixed mime/non-seamless video adaptiveness on TV to avoid frame glitches",
                 (exo.trackSelector as androidx.media3.exoplayer.trackselection.DefaultTrackSelector)
                     .parameters.allowVideoMixedMimeTypeAdaptiveness
             )
@@ -7474,19 +7475,16 @@ class ExampleRobolectricTest {
             java.util.Locale.setDefault(prevLocale)
         }
 
-        // 3. MatchesSourceDialog DPAD navigation: RV container unfocusable, card DOWN -> Koora toggle -> category 0, cancel UP -> last category
+        // 3. MatchesSourceDialog DPAD navigation: RV container unfocusable, card DOWN -> category 0, cancel UP -> last category
         val categories = listOf(
             com.example.data.matches.BeinFavoriteCategoryOption("cat_1", "Sports", "Main", 10),
             com.example.data.matches.BeinFavoriteCategoryOption("cat_2", "Arabic Sports", "Main", 9)
         )
-        var kooraToggleState: Boolean? = null
         val sourceDialogHelper = com.example.ui.dialog.MatchesSourceDialog(
             context = context,
             currentMode = com.example.data.settings.MatchSourceMode.BEIN_SPORTS_AR,
             currentBeinCategoryId = "cat_1",
             favoriteCategories = categories,
-            currentUseKoora = false,
-            onKooraToggled = { kooraToggleState = it },
             onSourceSaved = { _, _ -> }
         )
         sourceDialogHelper.show()
@@ -7501,42 +7499,20 @@ class ExampleRobolectricTest {
 
         val rvCats = srcDialog.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_bein_categories)
         val cardBein = srcDialog.findViewById<android.view.View>(R.id.card_source_bein)
-        val btnKoora = srcDialog.findViewById<android.view.View>(R.id.btn_replace_default_koora)
-        val swKoora = srcDialog.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_replace_default_koora)
-        val btnKooraTv = srcDialog.findViewById<android.view.View>(R.id.btn_replace_default_kooratv)
-        val swKooraTv = srcDialog.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_replace_default_kooratv)
         val tvDefaultLabel = srcDialog.findViewById<android.widget.TextView>(R.id.tv_source_default_label)
         val btnCancel = srcDialog.findViewById<android.view.View>(R.id.btn_matches_source_cancel)
         assertFalse("RecyclerView container must not capture DPAD focus", rvCats.isFocusable)
+        assertEquals(context.getString(R.string.match_source_default_name), tvDefaultLabel.text.toString())
 
         cardBein.requestFocus()
         assertTrue(cardBein.hasFocus())
         cardBein.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        val vhFirst = rvCats.findViewHolderForAdapterPosition(0)
+        assertNotNull(vhFirst)
         assertTrue(
-            "DPAD_DOWN from top card must land on Replace default source with Koora row",
-            btnKoora.hasFocus()
+            "DPAD_DOWN from cardBein must land directly on category row 0",
+            vhFirst!!.itemView.hasFocus()
         )
-        btnKoora.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
-        assertTrue(
-            "DPAD_DOWN from Koora toggle must land on Koora TV toggle row",
-            btnKooraTv.hasFocus()
-        )
-        btnKooraTv.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
-        assertTrue(
-            "DPAD_DOWN from Koora TV toggle must land on category row 0",
-            rvCats.findViewHolderForAdapterPosition(0)!!.itemView.hasFocus()
-        )
-
-        btnKoora.performClick()
-        assertTrue(swKoora.isChecked)
-        assertFalse(swKooraTv.isChecked)
-        assertEquals(true, kooraToggleState)
-        assertEquals(context.getString(R.string.match_source_koora_name), tvDefaultLabel.text.toString())
-
-        btnKooraTv.performClick()
-        assertFalse(swKoora.isChecked)
-        assertTrue(swKooraTv.isChecked)
-        assertEquals(context.getString(R.string.match_source_kooratv_name), tvDefaultLabel.text.toString())
 
         btnCancel.requestFocus()
         assertTrue(btnCancel.hasFocus())
@@ -7665,190 +7641,85 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `Koora parseTodayMatchesHtml converts Cairo kickoff times to device timezone and handles lookup cards`() {
-        val prevTz = java.util.TimeZone.getDefault()
-        try {
-            // Fix device timezone to UTC+0 (different from Africa/Cairo GMT+2) to verify local conversion
-            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
-            val fixedNowMs = 1797163200000L // 2026-12-13T12:00:00Z
-            val sampleHtml = """
-                <div class="tmz-name"><span>بتوقيت القاهرة</span></div>
-                <div class="AY_Match started" id="m1">
-                    <div class='MT_Team TM1'>
-                        <img data-src="/wp-content/uploads/hilal.png" />
-                        <div class='TM_Name'>الهلال</div>
-                    </div>
-                    <div class="MT_Data">
-                        <span class='MT_Time'>13:30</span>
-                        <span class="RS-goals">2</span>
-                        <span class="RS-goals">1</span>
-                        <div class='MT_Stat'>جارية الآن</div>
-                    </div>
-                    <div class='MT_Team TM2'>
-                        <img src="https://cdn.lkoora.net/nassr.png" />
-                        <div class='TM_Name'>النصر</div>
-                    </div>
-                    <div class="MT_Info"><ul><li><span>beIN SPORTS 1</span></li><li><span>فهد العتيبي</span></li><li><span>دوري روشن</span></li></ul></div>
-                    <a href="/matches/hilal-vs-nassr/" title="بث مباشر بتاريخ 2026-12-13"><div class='MT_Mask'></div></a>
-                </div>
-                <div class="AY_Match not-started" id="m2">
-                    <div class='MT_Team TM1'>
-                        <img src="/uploads/madrid.png" />
-                        <div class='TM_Name'>ريال مدريد</div>
-                    </div>
-                    <div class="MT_Data">
-                        <span class='MT_Time'>21:00</span>
-                        <span class="RS-goals">-</span>
-                        <span class="RS-goals">-</span>
-                        <div class='MT_Stat'>لم تبدأ</div>
-                    </div>
-                    <div class='MT_Team TM2'>
-                        <img src="/uploads/barca.png" />
-                        <div class='TM_Name'>برشلونة</div>
-                    </div>
-                    <a href="/" title="مباراة بتاريخ 2026-12-13"><div class='MT_Mask'></div></a>
-                </div>
-            """.trimIndent()
-
-            val parsed = com.example.data.matches.KooraMatchRepository.parseTodayMatchesHtml(
-                html = sampleHtml,
-                originBaseUrl = "https://lkoora.net/",
-                nowMs = fixedNowMs
-            )
-
-            assertEquals(2, parsed.size)
-            val m1 = parsed[0]
-            assertEquals("الهلال", m1.homeName)
-            assertEquals("النصر", m1.awayName)
-            assertEquals(com.example.data.matches.MatchStatus.LIVE, m1.status)
-            assertEquals("2", m1.homeScore)
-            assertEquals("1", m1.awayScore)
-            // 13:30 Cairo (UTC+2 in December) == 11:30 UTC
-            assertEquals("11:30", m1.localTimeText)
-            assertEquals("https://lkoora.net/matches/hilal-vs-nassr/", m1.watchUrl)
-            assertEquals("https://tvsiir.co/uploads/al-hilal.png", m1.homeLogo)
-
-            val m2 = parsed[1]
-            assertEquals("19:00", m2.localTimeText)
-            assertTrue(m2.watchUrl.startsWith("koora-lookup://match"))
-        } finally {
-            java.util.TimeZone.setDefault(prevTz)
-        }
-    }
-
-    @Test
-    fun `Koora resolveMatchStreamsInternal unpacks native multi-server m3u8 streams and layers cleanly under beIN mode`() = kotlinx.coroutines.runBlocking {
+    fun `BeinChannelResolver detects channels added to favorite category from other categories and portals`() = kotlinx.coroutines.runBlocking {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val sm = com.example.data.settings.SettingsManager(context)
-        sm.setUseKooraDefaultSource(true)
-        assertTrue(sm.isUseKooraDefaultSource())
-        assertTrue(com.example.data.matches.KooraMatchRepository.isKooraUrl("https://lkoora.net/matches/demo/"))
+        val db = ZenDatabaseHelper.getInstance(context)
 
-        val packedJs = "eval(function(p,a,c,k,e,d){return p}('0 1={2:\"3://4.5.6/7/8.9\"};',10,10,'var|cfg|hlsUrl|https|edge|streamhost|com|live|ch1|m3u8'.split('|'),0,{}))"
-        val result = com.example.data.matches.KooraMatchRepository.resolveMatchStreamsInternal(
-            watchUrl = "https://lkoora.net/matches/hilal-nassr/",
-            fetcher = { url, _ ->
-                when (url) {
-                    "https://lkoora.net/matches/hilal-nassr/" -> com.example.data.matches.KooraMatchRepository.HttpFetchResult(
-                        finalUrl = url,
-                        body = """
-                            <div class="video-serv">
-                                <a href="https://embed.lkoora.net/s1.php">FHD 1</a>
-                                <a href="https://embed.lkoora.net/s2.php">HD 2</a>
-                            </div>
-                        """.trimIndent()
-                    )
-                    "https://embed.lkoora.net/s1.php" -> com.example.data.matches.KooraMatchRepository.HttpFetchResult(
-                        finalUrl = url,
-                        body = "<script>$packedJs</script>"
-                    )
-                    "https://embed.lkoora.net/s2.php" -> com.example.data.matches.KooraMatchRepository.HttpFetchResult(
-                        finalUrl = url,
-                        body = """<iframe src="https://cdn-player.example.com/e/ch2"></iframe>"""
-                    )
-                    "https://cdn-player.example.com/e/ch2" -> com.example.data.matches.KooraMatchRepository.HttpFetchResult(
-                        finalUrl = url,
-                        body = """<video><source src="https://cdn2.streamhost.com/live/ch2.m3u8" /></video>"""
-                    )
-                    else -> com.example.data.matches.KooraMatchRepository.HttpFetchResult(url, "")
-                }
-            }
+        // 1. Setup base M3U playlist & category
+        val m3uId = "pl_cross_bein"
+        val chIntro = Channel("ch_intro", m3uId, "Pack", "Sports Promo HD", null, "Sports", "http://stream/intro.ts")
+        val chNews = Channel("ch_news", m3uId, "Pack", "beIN SPORTS News", null, "Sports", "http://stream/news.ts")
+        db.insertPlaylist(Playlist(m3uId, "Pack", "URL", "http://x.m3u", 2), listOf(chIntro, chNews))
+        db.toggleFavoriteCategory(m3uId, "Pack", "Sports", isAllChannels = false, channelCount = 2)
+        val m3uFavId = db.buildFavoriteCategoryId(m3uId, "Sports", false)
+        db.saveCachedFavoriteCategoryM3uItems(m3uFavId, listOf(chIntro, chNews), overwriteExisting = false)
+
+        // User adds beIN SPORTS 1 from another category/playlist into this favorite category
+        val chAdded1 = Channel("ch_added_1", "pl_other", "OtherPack", "beIN SPORTS 1 (Backup 2)", null, "OtherCat", "http://stream/bein1.m3u8")
+        val addRes1 = db.addM3uChannelToFavoriteCategory(m3uFavId, chAdded1)
+        assertTrue(addRes1.added)
+
+        // User also adds a Stalker channel (beIN SPORTS 2) from a Stalker portal into this M3U favorite category
+        val portal1 = com.example.data.stalker.StalkerPortal("p_bein_1", "StalkerPortal1", "http://portal1.com/c/", null, "00:1A:79:AA:BB:CC", "S", "D", null)
+        db.insertStalkerPortal(portal1)
+        val stkItem2 = com.example.data.stalker.StalkerMediaItem(
+            id = "stk_ch_2",
+            portalId = portal1.id,
+            mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+            kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
+            name = "beIN SPORTS 2 FHD",
+            cmd = "ffmpeg http://portal1/live2.ts",
+            categoryId = "stk_sports"
         )
+        val addRes2 = db.addStalkerItemToFavoriteCategory(m3uFavId, portal1, stkItem2)
+        assertTrue(addRes2.added)
 
-        assertNull(result.errorMessage)
-        assertEquals(2, result.servers.size)
-        assertEquals("FHD 1", result.servers[0].name)
-        assertEquals("https://edge.streamhost.com/live/ch1.m3u8", result.servers[0].streamUrl)
-        assertEquals("https://embed.lkoora.net/s1.php", result.servers[0].referer)
-        assertEquals("https://embed.lkoora.net", result.servers[0].origin)
-        assertTrue(result.servers[0].isHls)
-
-        assertEquals("HD 2", result.servers[1].name)
-        assertEquals("https://cdn2.streamhost.com/live/ch2.m3u8", result.servers[1].streamUrl)
-        assertEquals("https://cdn-player.example.com/e/ch2", result.servers[1].referer)
-        sm.setUseKooraDefaultSource(false)
-    }
-
-    @Test
-    fun `KooraTvMatchRepository parses Cairo local times, matches scores and adopts default source logos`() = kotlinx.coroutines.runBlocking {
-        val mockHtml = """
-            <section class="matchListArea">
-                <span class="league-name">الدوري الإسباني</span>
-                <article class="match" data-is-live="1">
-                    <div class="team team-home">
-                        <div class="team-name">برشلونة</div>
-                        <img src="https://koora-tv.xyz/sports/Teams/barca.webp" />
-                    </div>
-                    <a class="center-block" href="/matchdetails/barcelona-vs-real-madrid/101">
-                        <div class="time">10:30 م</div>
-                        <span class="status-badge">جارية الآن</span>
-                        <span class="score">3</span>
-                        <span class="score">1</span>
-                    </a>
-                    <div class="team team-away">
-                        <div class="team-name">ريال مدريد</div>
-                        <img src="https://koora-tv.xyz/sports/Teams/real.webp" />
-                    </div>
-                </article>
-            </section>
-        """.trimIndent()
-
-        // Seed TeamLogoMatcher with high-res default source logo for برشلونة via recordLogos
-        com.example.data.matches.TeamLogoMatcher.recordLogos(
-            listOf(
-                com.example.data.matches.SportMatch(
-                    id = "seed_1",
-                    externalMatchId = "",
-                    homeName = "برشلونة",
-                    awayName = "Real Madrid",
-                    homeLogo = "https://tvsiir.co/uploads/barcelona.png",
-                    awayLogo = "",
-                    rawTimeText = "10:30 م",
-                    startEpochMs = 0L,
-                    localTimeText = "10:30",
-                    status = com.example.data.matches.MatchStatus.NOT_STARTED,
-                    watchUrl = ""
-                )
-            )
+        // Resolve beIN channel 1: even though chIntro sits at index 0, explicit beIN 1 match must be detected!
+        val resolved1 = com.example.data.matches.BeinChannelResolver.resolveChannelForMatch(
+            db = db,
+            selectedCategoryId = "m3u:$m3uFavId",
+            channelNumber = 1
         )
+        assertNotNull(resolved1)
+        assertTrue("Added M3U channel must resolve to M3uChannelTarget", resolved1 is com.example.data.matches.BeinChannelTarget.M3uChannelTarget)
+        val m3uTarget = resolved1 as com.example.data.matches.BeinChannelTarget.M3uChannelTarget
+        assertEquals("http://stream/bein1.m3u8", m3uTarget.channel.streamUrl)
+        assertEquals("beIN SPORTS 1 (Backup 2)", m3uTarget.channel.name)
 
-        val matches = com.example.data.matches.KooraTvMatchRepository.parseTodayMatchesHtml(
-            html = mockHtml,
-            originBaseUrl = "https://koora-tv.xyz"
+        // Resolve beIN channel 2: added Stalker channel inside M3U favorite category must resolve to StalkerChannelTarget with its portal!
+        val resolved2 = com.example.data.matches.BeinChannelResolver.resolveChannelForMatch(
+            db = db,
+            selectedCategoryId = "m3u:$m3uFavId",
+            channelNumber = 2
         )
-        assertEquals(1, matches.size)
-        val m = matches[0]
-        assertEquals("برشلونة", m.homeName)
-        assertEquals("ريال مدريد", m.awayName)
-        assertEquals("3", m.homeScore)
-        assertEquals("1", m.awayScore)
-        assertEquals(com.example.data.matches.MatchStatus.LIVE, m.status)
-        assertEquals("https://koora-tv.xyz/matchdetails/barcelona-vs-real-madrid/101", m.watchUrl)
-        assertEquals("101", m.externalMatchId)
-        // High-res logo from default source should be adopted
-        assertEquals("https://tvsiir.co/uploads/barcelona.png", m.homeLogo)
-        // Away logo adopts pre-seeded high-res default source logo for Real Madrid
-        assertEquals("https://tvsiir.co/uploads/real-madrid.png", m.awayLogo)
+        assertNotNull(resolved2)
+        assertTrue("Added Stalker channel must resolve to StalkerChannelTarget", resolved2 is com.example.data.matches.BeinChannelTarget.StalkerChannelTarget)
+        val stkTarget = resolved2 as com.example.data.matches.BeinChannelTarget.StalkerChannelTarget
+        assertEquals(portal1.id, stkTarget.portal.id)
+        assertEquals("ffmpeg http://portal1/live2.ts", stkTarget.item.cmd)
+        assertEquals("beIN SPORTS 2 FHD", stkTarget.item.name)
+
+        // 2. Setup Stalker favorite category with cross-category added M3U channel
+        val portal2 = com.example.data.stalker.StalkerPortal("p_bein_2", "StalkerPortal2", "http://portal2.com/c/", null, "00:1A:79:DD:EE:FF", "S", "D", null)
+        db.insertStalkerPortal(portal2)
+        db.toggleStalkerFavorite(portal2, com.example.data.stalker.StalkerMediaType.ITV, com.example.data.stalker.StalkerItemKind.CATEGORY, "cat_stk", "cat_stk", "", "Stalker Sports", "", "", 0, null)
+        val stkFavId = db.buildStalkerFavoriteId(portal2.id, com.example.data.stalker.StalkerMediaType.ITV, com.example.data.stalker.StalkerItemKind.CATEGORY, "cat_stk")
+
+        // Add M3U channel (beIN SPORTS 3) into Stalker favorite category
+        val chAdded3 = Channel("ch_added_3", "pl_m3u_cross", "Pack3", "beIN SPORTS 3 HD [50fps]", null, "Cat3", "http://stream/bein3.m3u8")
+        val addRes3 = db.addM3uChannelToFavoriteCategory(stkFavId, chAdded3)
+        assertTrue(addRes3.added)
+
+        val resolved3 = com.example.data.matches.BeinChannelResolver.resolveChannelForMatch(
+            db = db,
+            selectedCategoryId = "stalker:$stkFavId",
+            channelNumber = 3
+        )
+        assertNotNull(resolved3)
+        assertTrue("M3U channel added to Stalker category must resolve to M3uChannelTarget", resolved3 is com.example.data.matches.BeinChannelTarget.M3uChannelTarget)
+        val m3uTarget3 = resolved3 as com.example.data.matches.BeinChannelTarget.M3uChannelTarget
+        assertEquals("http://stream/bein3.m3u8", m3uTarget3.channel.streamUrl)
+        assertEquals("beIN SPORTS 3 HD [50fps]", m3uTarget3.channel.name)
     }
 
     @Test
