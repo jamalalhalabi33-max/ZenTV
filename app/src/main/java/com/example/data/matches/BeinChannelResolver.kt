@@ -31,13 +31,9 @@ sealed class BeinChannelTarget {
 }
 
 /**
- * Safely maps beIN SPORTS channel numbers (1..9) from a user-selected Favorites category.
- *
- * The user's selected category already orders channels 1 to 9 sequentially:
- * - Fast path uses index `(channelNumber - 1)`.
- * - Safety guard verifies the item at that index does not explicitly carry a different channel
- *   number (e.g. if an extra channel shifted indices). If a conflict exists, falls back cleanly
- *   to the unique channel explicitly matching `channelNumber` — preventing wrong-channel launches.
+ * Safely maps beIN SPORTS channel numbers (1..9) from a user-selected Favorites category,
+ * including channels manually added or moved into that favorite category from other
+ * M3U playlists, categories, or Stalker portals.
  */
 object BeinChannelResolver {
 
@@ -48,18 +44,28 @@ object BeinChannelResolver {
         """\b(?:4k|8k|uhd|fhd|hd|sd|hevc|h264|h265|x264|x265|60fps|50fps|30fps|1080p|720p|2160p|raw|low)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val BEIN_ANCHORED_NUMBER_REGEX = Regex(
+        """(?:bein|بي\s*ان|بين|sports?|سبورت)\s*(?:sports?|سبورت)?\s*[-–:|#]*\s*([1-9][0-9]?)(?!\d)""",
+        RegexOption.IGNORE_CASE
+    )
     private val EXPLICIT_NUMBER_REGEX = Regex("""(?<!\d)([1-9][0-9]?)(?!\d)""")
+    private val EXCLUDED_LANG_WORD_REGEX = Regex("""\b(?:en|fr|tr)\b""")
 
     fun loadFavoriteCategoryOptions(db: ZenDatabaseHelper): List<BeinFavoriteCategoryOption> {
         val options = ArrayList<BeinFavoriteCategoryOption>()
         val m3uCats: List<FavoriteCategory> = db.getFavoriteCategories()
         for (cat in m3uCats) {
+            val count = if (cat.channelCount > 0) {
+                cat.channelCount
+            } else {
+                db.getCachedFavoriteCategoryM3uChannels(cat.id).size
+            }
             options.add(
                 BeinFavoriteCategoryOption(
                     id = "$PREFIX_M3U${cat.id}",
                     displayTitle = cat.effectiveName("All Channels"),
                     subtitle = cat.playlistName,
-                    channelCount = cat.channelCount
+                    channelCount = count
                 )
             )
         }
@@ -107,7 +113,18 @@ object BeinChannelResolver {
                 }
                 val picked = pickChannelForNumber(channels, channelNumber) { it.name }
                 if (picked != null) {
-                    return@withContext BeinChannelTarget.M3uChannelTarget(picked)
+                    if (picked.id.startsWith(ZenDatabaseHelper.ENC_STK_ROW_PREFIX)) {
+                        val resolvedStalker = db.getCachedFavoriteCategoryStalkerItemByRowId(picked.id)
+                        if (resolvedStalker != null) {
+                            val (portalId, stkItem) = resolvedStalker
+                            val stkPortal = db.getStalkerPortalById(portalId)
+                            if (stkPortal != null) {
+                                return@withContext BeinChannelTarget.StalkerChannelTarget(stkPortal, stkItem)
+                            }
+                        }
+                    } else {
+                        return@withContext BeinChannelTarget.M3uChannelTarget(picked)
+                    }
                 }
             }
         }
@@ -117,16 +134,33 @@ object BeinChannelResolver {
                 it.id == rawId && it.mediaType == StalkerMediaType.ITV && it.itemKind == StalkerItemKind.CATEGORY
             }
             if (stalkerFav != null) {
-                val portal = db.getStalkerPortalById(stalkerFav.portalId) ?: return@withContext null
+                val defaultPortal = db.getStalkerPortalById(stalkerFav.portalId)
                 var items = db.getCachedFavoriteCategoryStalkerItems(stalkerFav.id)
                     .filter { it.kind == StalkerItemKind.CHANNEL }
-                if (items.isEmpty()) {
-                    val fetched = fetchAndCacheStalkerCategory(db, portal, stalkerFav)
+                if (items.isEmpty() && defaultPortal != null) {
+                    val fetched = fetchAndCacheStalkerCategory(db, defaultPortal, stalkerFav)
                     items = fetched.filter { it.kind == StalkerItemKind.CHANNEL }
                 }
                 val picked = pickChannelForNumber(items, channelNumber) { it.name }
                 if (picked != null) {
-                    return@withContext BeinChannelTarget.StalkerChannelTarget(portal, picked)
+                    if (picked.portalId.startsWith(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)) {
+                        val playlistId = picked.portalId.removePrefix(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)
+                        val m3uChannel = Channel(
+                            id = picked.id,
+                            playlistId = playlistId,
+                            playlistName = "",
+                            name = picked.name,
+                            logoUrl = picked.logoUrl,
+                            groupTitle = picked.categoryId,
+                            streamUrl = picked.cmd,
+                            isFavorite = true
+                        )
+                        return@withContext BeinChannelTarget.M3uChannelTarget(m3uChannel)
+                    }
+                    val targetPortal = db.getStalkerPortalById(picked.portalId) ?: defaultPortal
+                    if (targetPortal != null) {
+                        return@withContext BeinChannelTarget.StalkerChannelTarget(targetPortal, picked)
+                    }
                 }
             }
         }
@@ -141,39 +175,59 @@ object BeinChannelResolver {
     ): List<StalkerMediaItem> {
         return runCatching {
             val client = StalkerPortalClient()
-            val (updatedPortal, rawJson) = client.fetchOrderedListRaw(
-                portal = portal,
-                mediaType = fav.mediaType,
-                categoryId = fav.categoryId.ifBlank { "*" },
-                page = 1,
-                onSessionUpdated = { hs ->
-                    db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+            val collected = ArrayList<StalkerMediaItem>()
+            val seenIds = HashSet<String>()
+            var currentPortal = portal
+            var pageNum = 1
+            val maxPages = 5
+            while (pageNum <= maxPages && collected.size < 400) {
+                val (updatedPortal, rawJson) = client.fetchOrderedListRaw(
+                    portal = currentPortal,
+                    mediaType = fav.mediaType,
+                    categoryId = fav.categoryId.ifBlank { "*" },
+                    page = pageNum,
+                    onSessionUpdated = { hs ->
+                        db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                    }
+                )
+                currentPortal = updatedPortal
+                val origin = StalkerPortalClient.extractPortalOrigin(
+                    updatedPortal.endpointUrl ?: updatedPortal.portalUrl
+                )
+                val parsed = StalkerPortalClient.parseOrderedListJson(
+                    jsonText = rawJson,
+                    portalId = updatedPortal.id,
+                    portalOrigin = origin,
+                    mediaType = fav.mediaType,
+                    categoryId = fav.categoryId.ifBlank { "*" },
+                    requestedPage = pageNum
+                )
+                if (parsed.items.isEmpty()) break
+                var added = 0
+                for (item in parsed.items) {
+                    if (seenIds.add("${item.kind.name}:${item.id}:${item.seriesNumber}")) {
+                        collected.add(item)
+                        added++
+                    }
                 }
-            )
-            val origin = StalkerPortalClient.extractPortalOrigin(
-                updatedPortal.endpointUrl ?: updatedPortal.portalUrl
-            )
-            val page = StalkerPortalClient.parseOrderedListJson(
-                jsonText = rawJson,
-                portalId = updatedPortal.id,
-                portalOrigin = origin,
-                mediaType = fav.mediaType,
-                categoryId = fav.categoryId.ifBlank { "*" }
-            )
-            if (page.items.isNotEmpty()) {
-                db.saveCachedFavoriteCategoryStalkerItems(fav.id, updatedPortal, page.items)
+                if (!parsed.hasMore || added == 0) break
+                pageNum++
             }
-            page.items
+            if (collected.isNotEmpty()) {
+                db.saveCachedFavoriteCategoryStalkerItems(fav.id, currentPortal, collected)
+            }
+            collected
         }.getOrDefault(emptyList())
     }
 
     /**
      * Picks the exact channel corresponding to `beIN SPORTS N` (`1..9`).
      *
-     * Primary rule: assumes the user's category already stores beIN channels 1..9 in order
-     * (`items[channelNumber - 1]`). Verifies that candidate doesn't explicitly contradict
-     * `channelNumber` (for instance, having `beIN Sports 3` where `2` should be). If it does
-     * contradict or is out of bounds, searches for an explicit match to `channelNumber`.
+     * Priority:
+     * 1. Scan ALL channels (including appended cross-category channels) for an explicit match
+     *    to `channelNumber` — preferring clean Arabic beIN SPORTS channels over Max/Xtra/News/other sports.
+     * 2. Only when no explicit match exists anywhere in the list, fall back to sequential position
+     *    `items[channelNumber - 1]` if that slot does not explicitly specify a different number.
      */
     internal fun <T> pickChannelForNumber(
         items: List<T>,
@@ -182,39 +236,69 @@ object BeinChannelResolver {
     ): T? {
         if (items.isEmpty() || channelNumber !in 1..9) return null
 
+        val explicitMatches = items.filter { item ->
+            extractExplicitChannelNumber(nameProvider(item)) == channelNumber
+        }
+        if (explicitMatches.isNotEmpty()) {
+            return explicitMatches.firstOrNull { item ->
+                val lower = nameProvider(item).lowercase()
+                isBeinBrand(lower) && !isVariantOrNonMatch(lower, includeLangCheck = true)
+            } ?: explicitMatches.firstOrNull { item ->
+                val lower = nameProvider(item).lowercase()
+                isBeinBrand(lower) && !isVariantOrNonMatch(lower, includeLangCheck = false)
+            } ?: explicitMatches.firstOrNull { item ->
+                val lower = nameProvider(item).lowercase()
+                !isVariantOrNonMatch(lower, includeLangCheck = false)
+            } ?: explicitMatches.first()
+        }
+
         val targetIdx = channelNumber - 1
         if (targetIdx in items.indices) {
             val positional = items[targetIdx]
             val explicit = extractExplicitChannelNumber(nameProvider(positional))
-            if (explicit == null || explicit == channelNumber) {
+            if (explicit == null) {
                 return positional
             }
         }
+        return null
+    }
 
-        // Fallback if list indices shifted (e.g. News/4K header entry): find explicit N match
-        val explicitMatches = items.filter { item ->
-            extractExplicitChannelNumber(nameProvider(item)) == channelNumber
+    private fun isBeinBrand(lower: String): Boolean {
+        return lower.contains("bein") || lower.contains("بي ان") || lower.contains("بين")
+    }
+
+    private fun isVariantOrNonMatch(lower: String, includeLangCheck: Boolean): Boolean {
+        if (lower.contains("max") || lower.contains("xtra") || lower.contains("extra") ||
+            lower.contains("news") || lower.contains("afc") || lower.contains("nba")
+        ) {
+            return true
         }
-        if (explicitMatches.isEmpty()) {
-            return null
+        if (includeLangCheck) {
+            if (lower.contains("english") || lower.contains("french") || lower.contains("turk") ||
+                EXCLUDED_LANG_WORD_REGEX.containsMatchIn(lower)
+            ) {
+                return true
+            }
         }
-        return explicitMatches.firstOrNull { item ->
-            val lower = nameProvider(item).lowercase()
-            !lower.contains("max") && !lower.contains("xtra") && !lower.contains("extra")
-        } ?: explicitMatches.first()
+        return false
     }
 
     internal fun extractExplicitChannelNumber(rawName: String): Int? {
         if (rawName.isBlank()) return null
         val normalized = BeinArabicEpgRepository.normalizeArabicDigits(rawName)
         val cleaned = NOISE_TOKEN_REGEX.replace(normalized, " ")
+
+        val anchored = BEIN_ANCHORED_NUMBER_REGEX.find(cleaned)
+            ?.groupValues?.get(1)?.toIntOrNull()
+        if (anchored != null && anchored in 1..25) {
+            return anchored
+        }
+
         val nums = EXPLICIT_NUMBER_REGEX.findAll(cleaned)
             .mapNotNull { it.groupValues[1].toIntOrNull() }
             .filter { it in 1..25 }
             .toList()
         if (nums.isEmpty()) return null
-        // When a single clear channel number exists (e.g. "beIN SPORTS 1 HD" -> [1]), return it.
-        // If multiple numbers exist, prioritize trailing channel index near "sports"/"bein".
         return nums.last()
     }
 }

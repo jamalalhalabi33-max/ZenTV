@@ -1,5 +1,6 @@
 package com.example.ui.adapter
 
+import android.content.Context
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.util.TypedValue
@@ -32,6 +33,10 @@ class MatchesAdapter(
 ) : ListAdapter<SportMatch, MatchesAdapter.MatchViewHolder>(MatchDiffCallback) {
 
     private var lastLiveStates: Map<String, Boolean> = emptyMap()
+    private var cachedLayoutTier: LayoutTier? = null
+
+    @Volatile
+    private var isFastScrolling: Boolean = false
 
     private enum class LayoutTier { MOBILE_PORTRAIT, MOBILE_SHORT_LANDSCAPE, STANDARD }
 
@@ -41,6 +46,36 @@ class MatchesAdapter(
 
     override fun getItemId(position: Int): Long {
         return getItem(position).id.hashCode().toLong()
+    }
+
+    fun setScrolling(fastFling: Boolean) {
+        isFastScrolling = fastFling
+    }
+
+    fun refreshLayoutTier(context: Context) {
+        val next = computeLayoutTier(context)
+        if (cachedLayoutTier != next) {
+            cachedLayoutTier = next
+            if (itemCount > 0) {
+                notifyItemRangeChanged(0, itemCount, PAYLOAD_LAYOUT_TIER)
+            }
+        }
+    }
+
+    private fun computeLayoutTier(ctx: Context): LayoutTier {
+        val isTv = MobileScreenHelper.isTelevisionDevice(ctx)
+        if (isTv) return LayoutTier.STANDARD
+        val isMobilePortrait = MobileScreenHelper.isPortrait(ctx)
+        val isShortLand = !isMobilePortrait && MobileScreenHelper.isShortLandscape(ctx)
+        return when {
+            isMobilePortrait -> LayoutTier.MOBILE_PORTRAIT
+            isShortLand -> LayoutTier.MOBILE_SHORT_LANDSCAPE
+            else -> LayoutTier.STANDARD
+        }
+    }
+
+    private fun currentLayoutTier(ctx: Context): LayoutTier {
+        return cachedLayoutTier ?: computeLayoutTier(ctx).also { cachedLayoutTier = it }
     }
 
     /**
@@ -77,14 +112,30 @@ class MatchesAdapter(
 
     override fun onBindViewHolder(holder: MatchViewHolder, position: Int) {
         val match = getItem(position)
-        holder.bind(match, System.currentTimeMillis())
-        val ctx = holder.itemView.context
-        val loader = TvImageLoader.get(ctx)
-        val end = minOf(itemCount, position + 5)
-        for (idx in (position + 1) until end) {
-            val upcoming = getItem(idx)
-            loader.preloadMatchTeamLogo(ctx, upcoming.homeLogo)
-            loader.preloadMatchTeamLogo(ctx, upcoming.awayLogo)
+        val nowMs = System.currentTimeMillis()
+        holder.bind(match, nowMs, currentLayoutTier(holder.itemView.context))
+        if (!isFastScrolling) {
+            val ctx = holder.itemView.context
+            val loader = TvImageLoader.get(ctx)
+            val end = minOf(itemCount, position + 5)
+            for (idx in (position + 1) until end) {
+                val upcoming = getItem(idx)
+                loader.preloadMatchTeamLogo(ctx, upcoming.homeLogo)
+                loader.preloadMatchTeamLogo(ctx, upcoming.awayLogo)
+            }
+        }
+    }
+
+    override fun onBindViewHolder(
+        holder: MatchViewHolder,
+        position: Int,
+        payloads: MutableList<Any>
+    ) {
+        if (payloads.contains(PAYLOAD_LAYOUT_TIER)) {
+            val match = getItem(position)
+            holder.bind(match, System.currentTimeMillis(), currentLayoutTier(holder.itemView.context))
+        } else {
+            super.onBindViewHolder(holder, position, payloads)
         }
     }
 
@@ -106,11 +157,16 @@ class MatchesAdapter(
         private val colorEndedScore = ContextCompat.getColor(itemView.context, R.color.zen_match_ended_score)
         private val strVs = itemView.context.getString(R.string.match_vs)
         private val strFt = itemView.context.getString(R.string.match_ft)
+        private val density = itemView.resources.displayMetrics.density
 
         private var boundMatch: SportMatch? = null
         private var lastAppliedTier: LayoutTier? = null
         private var lastVisualMode: Int = -1 // 0=live, 1=ended_score, 2=ended_ft, 3=upcoming
         private var lastCompactMode: Boolean? = null
+        private var lastHomeLogoUrl: String? = null
+        private var lastAwayLogoUrl: String? = null
+        private var lastKickoffRaw: String? = null
+        private var lastKickoffFormatted: String = "TBD"
 
         private val liveClickListener = View.OnClickListener {
             val pos = bindingAdapterPosition
@@ -125,7 +181,7 @@ class MatchesAdapter(
             FocusUtils.applyPressFeedback(itemView)
         }
 
-        private fun dp(v: Float): Int = (v * itemView.resources.displayMetrics.density).toInt()
+        private fun dp(v: Float): Int = (v * density).toInt()
 
         private fun applyResponsiveProportions(tier: LayoutTier) {
             if (lastAppliedTier == tier) return
@@ -177,26 +233,24 @@ class MatchesAdapter(
             if (lpCenter != null) centerCol.layoutParams = lpCenter
         }
 
-        fun bind(match: SportMatch, nowMs: Long) {
+        fun bind(match: SportMatch, nowMs: Long, tier: LayoutTier) {
             boundMatch = match
             val ctx = itemView.context
-            val isTv = MobileScreenHelper.isTelevisionDevice(ctx)
-            val isMobilePortrait = !isTv && MobileScreenHelper.isPortrait(ctx)
-            val isShortLand = !isTv && !isMobilePortrait && MobileScreenHelper.isShortLandscape(ctx)
-            val isCompact = !isTv && (isMobilePortrait || isShortLand)
-            val tier = when {
-                isMobilePortrait -> LayoutTier.MOBILE_PORTRAIT
-                isShortLand -> LayoutTier.MOBILE_SHORT_LANDSCAPE
-                else -> LayoutTier.STANDARD
-            }
+            val isCompact = tier != LayoutTier.STANDARD
             applyResponsiveProportions(tier)
 
             ivHomeLogo.contentDescription = match.homeName.ifBlank { "Home team" }
             ivAwayLogo.contentDescription = match.awayName.ifBlank { "Away team" }
 
             val imageLoader = TvImageLoader.get(ctx)
-            imageLoader.loadMatchTeamLogo(ivHomeLogo, match.homeLogo)
-            imageLoader.loadMatchTeamLogo(ivAwayLogo, match.awayLogo)
+            if (lastHomeLogoUrl != match.homeLogo) {
+                lastHomeLogoUrl = match.homeLogo
+                imageLoader.loadMatchTeamLogo(ivHomeLogo, match.homeLogo)
+            }
+            if (lastAwayLogoUrl != match.awayLogo) {
+                lastAwayLogoUrl = match.awayLogo
+                imageLoader.loadMatchTeamLogo(ivAwayLogo, match.awayLogo)
+            }
 
             val liveNow = match.isLiveNow(nowMs)
             val isFinished = match.status == MatchStatus.FINISHED ||
@@ -291,7 +345,14 @@ class MatchesAdapter(
                 else -> {
                     if (tvCenterMain.text != strVs) tvCenterMain.text = strVs
                     val rawKickoff = match.localTimeText.ifBlank { match.rawTimeText }
-                    val formattedKickoff = MatchHtmlParser.formatRawTime24Hour(rawKickoff).ifBlank { "TBD" }
+                    val formattedKickoff = if (lastKickoffRaw == rawKickoff) {
+                        lastKickoffFormatted
+                    } else {
+                        lastKickoffRaw = rawKickoff
+                        MatchHtmlParser.formatRawTime24Hour(rawKickoff).ifBlank { "TBD" }.also {
+                            lastKickoffFormatted = it
+                        }
+                    }
                     if (tvCenterSub.text != formattedKickoff) tvCenterSub.text = formattedKickoff
                 }
             }
@@ -299,13 +360,17 @@ class MatchesAdapter(
 
         fun recycle() {
             boundMatch = null
+            lastHomeLogoUrl = null
+            lastAwayLogoUrl = null
             val loader = TvImageLoader.get(itemView.context)
             loader.clearMatchLogo(ivHomeLogo)
             loader.clearMatchLogo(ivAwayLogo)
         }
     }
 
-    private companion object {
+    companion object {
+        const val PAYLOAD_LAYOUT_TIER = "payload_layout_tier"
+
         private val ENDED_LOGO_FILTER: ColorMatrixColorFilter by lazy {
             val saturation = ColorMatrix().apply { setSaturation(0.45f) }
             val darken = ColorMatrix(

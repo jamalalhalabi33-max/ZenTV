@@ -67,6 +67,7 @@ object FocusUtils {
      * Tactile touch/click squish effect that cancels cleanly during fast touch scrolling/flings.
      */
     fun applyPressFeedback(view: View) {
+        if (MobileScreenHelper.isTelevisionDevice(view.context)) return
         val touchSlop = getTouchSlop(view)
         var downX = 0f
         var downY = 0f

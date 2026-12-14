@@ -60,46 +60,19 @@ object MatchRepository {
 
     fun getHttpClient(): OkHttpClient = sharedClient
 
-    suspend fun fetchTodayMatches(
-        baseSource: com.example.data.settings.BaseMatchSource = com.example.data.settings.BaseMatchSource.DEFAULT,
-        useKoora: Boolean = (baseSource == com.example.data.settings.BaseMatchSource.KOORA)
-    ): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
-        when {
-            baseSource == com.example.data.settings.BaseMatchSource.KOORA_TV -> {
-                KooraTvMatchRepository.fetchTodayMatches()
-            }
-            baseSource == com.example.data.settings.BaseMatchSource.KOORA || useKoora -> {
-                KooraMatchRepository.fetchTodayMatches()
-            }
-            else -> {
-                runCatching {
-                    val html = fetchHtml(BASE_URL, BASE_URL)
-                    val matches = MatchHtmlParser.parseTodayMatches(html)
-                    TeamLogoMatcher.recordLogos(matches)
-                    matches
-                }
-            }
+    suspend fun fetchTodayMatches(): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val html = fetchHtml(BASE_URL, BASE_URL)
+            val matches = MatchHtmlParser.parseTodayMatches(html)
+            TeamLogoMatcher.recordLogos(matches)
+            matches
         }
     }
 
     suspend fun resolveMatchStreams(
         watchUrl: String,
-        externalMatchId: String = "",
-        baseSource: com.example.data.settings.BaseMatchSource = com.example.data.settings.BaseMatchSource.DEFAULT,
-        useKoora: Boolean = (baseSource == com.example.data.settings.BaseMatchSource.KOORA)
+        externalMatchId: String = ""
     ): MatchStreamResult = withContext(Dispatchers.IO) {
-        if (baseSource == com.example.data.settings.BaseMatchSource.KOORA_TV || KooraTvMatchRepository.isKooraTvUrl(watchUrl)) {
-            return@withContext KooraTvMatchRepository.resolveMatchStreams(
-                watchUrl = watchUrl,
-                externalMatchId = externalMatchId
-            )
-        }
-        if (useKoora || baseSource == com.example.data.settings.BaseMatchSource.KOORA || KooraMatchRepository.isKooraUrl(watchUrl)) {
-            return@withContext KooraMatchRepository.resolveMatchStreams(
-                watchUrl = watchUrl,
-                externalMatchId = externalMatchId
-            )
-        }
         MatchStreamResolver.resolve(
             watchUrl = watchUrl,
             externalMatchId = externalMatchId,

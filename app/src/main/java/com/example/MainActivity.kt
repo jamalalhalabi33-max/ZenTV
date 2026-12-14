@@ -76,7 +76,6 @@ import com.example.data.model.FavoriteCategory
 import com.example.data.model.FavoriteCategorySort
 import com.example.data.model.Playlist
 import com.example.data.search.SearchMatcher
-import com.example.data.settings.BaseMatchSource
 import com.example.data.settings.MatchSourceMode
 import com.example.data.settings.SettingsManager
 import com.example.data.settings.StarterTab
@@ -419,7 +418,7 @@ class MainActivity : FragmentActivity() {
                 applyMobileAdaptiveLayout(cfg)
                 updateAdaptiveGridSpans(cfg)
                 if (::matchesAdapter.isInitialized) {
-                    matchesAdapter.notifyDataSetChanged()
+                    matchesAdapter.refreshLayoutTier(this)
                 }
                 if (::stalkerController.isInitialized) {
                     stalkerController.onConfigurationChanged(cfg)
@@ -500,7 +499,7 @@ class MainActivity : FragmentActivity() {
             applyMobileAdaptiveLayout(newConfig)
             updateAdaptiveGridSpans(newConfig)
             if (::matchesAdapter.isInitialized) {
-                matchesAdapter.notifyDataSetChanged()
+                matchesAdapter.refreshLayoutTier(this)
             }
             if (::stalkerController.isInitialized) {
                 stalkerController.onConfigurationChanged(newConfig)
@@ -1330,9 +1329,6 @@ class MainActivity : FragmentActivity() {
 
         vNavSlidingPill.visibility = View.VISIBLE
         vNavSlidingPill.alpha = 1f
-        if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
-            vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
-        }
         vNavSlidingPill.scaleX = 1f
         vNavSlidingPill.scaleY = 1f
 
@@ -1406,9 +1402,10 @@ class MainActivity : FragmentActivity() {
         val safeVelY = curVelY.coerceIn(-maxVel, maxVel)
         val tabsCrossed = (distPx / tabPitch).coerceIn(0.4f, 3.2f)
         val durMs = when {
-            isPortrait -> (230f + (tabsCrossed - 1f).coerceAtLeast(0f) * 55f).toLong().coerceIn(210L, 340L)
-            isTv -> (230f + (tabsCrossed - 1f).coerceAtLeast(0f) * 45f).toLong().coerceIn(210L, 320L)
-            else -> (240f + (tabsCrossed - 1f).coerceAtLeast(0f) * 45f).toLong().coerceIn(220L, 330L)
+            isPortrait -> (215f + (tabsCrossed - 1f).coerceAtLeast(0f) * 50f).toLong().coerceIn(200L, 330L)
+            isTv -> (ZenMotion.TV_PILL_GLIDE_MS.toFloat() + (tabsCrossed - 1f).coerceAtLeast(0f) * 45f)
+                .toLong().coerceIn(190L, 310L)
+            else -> (220f + (tabsCrossed - 1f).coerceAtLeast(0f) * 45f).toLong().coerceIn(200L, 320L)
         }
         val durSec = durMs / 1000f
 
@@ -1420,7 +1417,7 @@ class MainActivity : FragmentActivity() {
         pillSpringV0Y = safeVelY
         pillSpringDurationMs = durMs
         pillSpringDurationSec = durSec
-        pillSpringOmega = 6.6f / durSec
+        pillSpringOmega = 7.4f / durSec
         pillSpringLastFraction = 0f
         isNavPillAnimating = true
 
@@ -1430,23 +1427,44 @@ class MainActivity : FragmentActivity() {
         }
         isNavPillAnimating = true
 
+        // Promote pill drawable to GPU hardware texture strictly during active glide
+        if (vNavSlidingPill.layerType != View.LAYER_TYPE_HARDWARE) {
+            vNavSlidingPill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        }
+
+        val zeroInitialVelocity = kotlin.math.abs(safeVelX) < 1f && kotlin.math.abs(safeVelY) < 1f
         val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durMs
-            interpolator = LinearInterpolator()
+            interpolator = if (zeroInitialVelocity) {
+                ZenMotion.SPRING_APPLE_PILL_INTERPOLATOR
+            } else {
+                LinearInterpolator()
+            }
             addUpdateListener { va ->
                 if (!isNavPillAnimating) return@addUpdateListener
-                val frac = va.animatedFraction.coerceIn(0f, 1f)
-                pillSpringLastFraction = frac
-                val tSec = frac * pillSpringDurationSec
-                val w = pillSpringOmega
-                val e = kotlin.math.exp(-w * tSec)
-                vNavSlidingPill.translationX =
-                    pillSpringTargetX + (pillSpringD0X + (pillSpringV0X + w * pillSpringD0X) * tSec) * e
-                vNavSlidingPill.translationY =
-                    pillSpringTargetY + (pillSpringD0Y + (pillSpringV0Y + w * pillSpringD0Y) * tSec) * e
+                val rawFrac = va.animatedFraction.coerceIn(0f, 1f)
+                pillSpringLastFraction = rawFrac
+                if (zeroInitialVelocity) {
+                    // 0 trig calls per frame: direct Apple Spring LUT curve
+                    val p = va.animatedValue as Float
+                    val rem = 1f - p
+                    vNavSlidingPill.translationX = pillSpringTargetX + pillSpringD0X * rem
+                    vNavSlidingPill.translationY = pillSpringTargetY + pillSpringD0Y * rem
+                } else {
+                    val tSec = rawFrac * pillSpringDurationSec
+                    val w = pillSpringOmega
+                    val e = kotlin.math.exp(-w * tSec)
+                    vNavSlidingPill.translationX =
+                        pillSpringTargetX + (pillSpringD0X + (pillSpringV0X + w * pillSpringD0X) * tSec) * e
+                    vNavSlidingPill.translationY =
+                        pillSpringTargetY + (pillSpringD0Y + (pillSpringV0Y + w * pillSpringD0Y) * tSec) * e
+                }
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
+                    if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
+                        vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
                     if (pillSpringAnimator === animation && isNavPillAnimating) {
                         isNavPillAnimating = false
                         pillSpringAnimator = null
@@ -1479,6 +1497,9 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 override fun onAnimationCancel(animation: Animator) {
+                    if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
+                        vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
                     if (pillSpringAnimator === animation) {
                         pillSpringAnimator = null
                         isNavPillAnimating = false
@@ -1826,6 +1847,7 @@ class MainActivity : FragmentActivity() {
             isPositionFocusable = { pos -> playerAdapter.isRowFocusable(pos) }
         )
         rvPlayers.setHasFixedSize(false)
+        rvPlayers.setItemViewCacheSize(12)
         rvPlayers.preserveFocusAfterLayout = true
         rvPlayers.itemAnimator = null
 
@@ -1837,8 +1859,9 @@ class MainActivity : FragmentActivity() {
         rvMatches.itemAnimator = null
         rvMatches.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
-                TvImageLoader.get(this@MainActivity)
-                    .setPreloadsPaused(newState == RecyclerView.SCROLL_STATE_SETTLING)
+                val fastFling = newState == RecyclerView.SCROLL_STATE_SETTLING
+                matchesAdapter.setScrolling(fastFling)
+                TvImageLoader.get(this@MainActivity).setPreloadsPaused(fastFling)
             }
         })
 
@@ -2887,17 +2910,17 @@ class MainActivity : FragmentActivity() {
         if (smooth) {
             val slideDp = when {
                 isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_DP
-                isTv -> 28f
+                isTv -> ZenMotion.TV_SLIDE_DP
                 else -> ZenMotion.LANDSCAPE_SLIDE_DP
             }
             val fadeOutMs = when {
                 isPortraitMobile -> ZenMotion.PORTRAIT_FADE_OUT_MS
-                isTv -> 85L
+                isTv -> ZenMotion.TV_FADE_OUT_MS
                 else -> ZenMotion.LANDSCAPE_FADE_OUT_MS
             }
             val slideMs = when {
                 isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_MS
-                isTv -> 260L
+                isTv -> ZenMotion.TV_SLIDE_MS
                 else -> ZenMotion.LANDSCAPE_SLIDE_MS
             }
             val shiftPx = dpToPx(slideDp).toFloat() * (if (forward) 1f else -1f)
@@ -2916,14 +2939,20 @@ class MainActivity : FragmentActivity() {
                 outgoing.translationZ = 0f
                 outgoing.scaleX = 1f
                 outgoing.scaleY = 1f
+                if (outgoing.layerType != View.LAYER_TYPE_HARDWARE) {
+                    outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                }
                 (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                val outDurMs = (fadeOutMs * startOutAlpha).toLong().coerceAtLeast(36L)
+                val outDurMs = (fadeOutMs * startOutAlpha).toLong().coerceAtLeast(32L)
                 outgoing.animate()
                     .alpha(0f)
-                    .translationX(startOutTransX - shiftPx * 0.30f * startOutAlpha)
+                    .translationX(startOutTransX - shiftPx * (if (isTv) 0.22f else 0.30f) * startOutAlpha)
                     .setDuration(outDurMs)
-                    .setInterpolator(ZenMotion.DECELERATE_INTERPOLATOR)
+                    .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
                     .withEndAction {
+                        if (outgoing.layerType != View.LAYER_TYPE_NONE) {
+                            outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
                         if (tabTransitionEpoch == epoch || activeOutgoingTabChild === outgoing) {
                             (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
                             outgoing.visibility = View.GONE
@@ -2944,16 +2973,19 @@ class MainActivity : FragmentActivity() {
             }
 
             incoming.visibility = View.VISIBLE
-            // Keep entering view Z-sorted above outgoing regardless of ViewFlipper index; disable outline shadow work on TV
-            if (isTv) {
+            // Keep entering view Z-sorted above outgoing regardless of ViewFlipper index; skip shadow outline work on TV
+            if (isTv && incoming.outlineProvider != null) {
                 incoming.outlineProvider = null
             }
             incoming.translationZ = 1f
-            incoming.alpha = 0f
+            incoming.alpha = if (isTv) 0.15f else 0f
             incoming.scaleX = 1f
             incoming.scaleY = 1f
             incoming.translationX = shiftPx
             incoming.translationY = 0f
+            if (incoming.layerType != View.LAYER_TYPE_HARDWARE) {
+                incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            }
 
             var fadeNotified = false
             incoming.animate()
@@ -2961,8 +2993,11 @@ class MainActivity : FragmentActivity() {
                 .translationX(0f)
                 .translationY(0f)
                 .setDuration(slideMs)
-                .setInterpolator(ZenMotion.DECELERATE_INTERPOLATOR)
+                .setInterpolator(if (isTv) ZenMotion.SPRING_APPLE_GLIDE_INTERPOLATOR else ZenMotion.DECELERATE_INTERPOLATOR)
                 .withEndAction {
+                    if (incoming.layerType != View.LAYER_TYPE_NONE) {
+                        incoming.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
                     if (tabTransitionEpoch == epoch) {
                         if (isTv) {
                             TvImageLoader.get(this).setPreloadsPaused(false)
@@ -3227,8 +3262,12 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             } else {
-                // Local SQLite / cached tabs render directly without overlay rectangles or debounce delay
-                dispatchTabLoad(index, focusContent = false)
+                // Defer local filter/bind by one frame so frame 0 of Apple spring glide runs unblocked at 60fps
+                contentFlipper.post {
+                    if (currentTab == index && !isFinishing && !isDestroyed) {
+                        dispatchTabLoad(index, focusContent = false)
+                    }
+                }
             }
         } else {
             setFlipperChildSafely(index, prevChild = prevTab, animate = shouldAnimate) {
@@ -5180,18 +5219,15 @@ class MainActivity : FragmentActivity() {
         matchesLoadJob = lifecycleScope.launch {
             try {
                 val mode = settingsManager.getMatchSourceMode()
-                val baseSource = settingsManager.getBaseMatchSource()
-                val useKoora = settingsManager.isUseKooraDefaultSource()
                 val beinScheduleDeferred = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
                     com.example.player.FastDns.prewarm("www.yallakora.com")
                     async(Dispatchers.IO) { BeinArabicEpgRepository.ensureSchedule() }
                 } else {
                     null
                 }
-                // Frontend matches and logos come from active base source (Default, Koora, or Koora Plus), and
-                // in beIN mode only matches actively mapped onto beIN SPORTS channels 1..9 are retained for default source,
-                // while Koora and Koora Plus retain all fixtures and decorate beIN ones.
-                val result = MatchRepository.fetchTodayMatches(baseSource = baseSource, useKoora = useKoora)
+                // Frontend matches and logos always come from Default source, and
+                // in beIN mode only matches actively mapped onto beIN SPORTS channels 1..9 are retained.
+                val result = MatchRepository.fetchTodayMatches()
                 if (currentTab != TAB_MATCHES || isFinishing || isDestroyed) return@launch
 
                 if (result.isSuccess) {
@@ -5199,10 +5235,7 @@ class MainActivity : FragmentActivity() {
                     if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
                         beinScheduleDeferred?.await()
                         if (currentTab != TAB_MATCHES || isFinishing || isDestroyed) return@launch
-                        list = BeinArabicEpgRepository.filterMatchesForBeinMode(
-                            defaultMatches = list,
-                            keepAllMatches = (baseSource != BaseMatchSource.DEFAULT)
-                        )
+                        list = BeinArabicEpgRepository.filterMatchesForBeinMode(defaultMatches = list)
                     }
                     setSkeletonVisible(TAB_MATCHES, false)
                     val wasEmpty = matchesAdapter.itemCount == 0
@@ -5253,22 +5286,17 @@ class MainActivity : FragmentActivity() {
 
                 // 2. beIN EPG backend update: ONLY updates every o'clock (18:00, 19:00, etc.) in user local time
                 val mode = settingsManager.getMatchSourceMode()
-                val baseSource = settingsManager.getBaseMatchSource()
-                val useKoora = settingsManager.isUseKooraDefaultSource()
                 if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
                     BeinArabicEpgRepository.checkAndTriggerHourlyUpdate(System.currentTimeMillis())
                 }
 
                 // 3. Silently refresh matches schedule (strictly filtered to beIN channels in beIN mode)
                 try {
-                    val result = MatchRepository.fetchTodayMatches(baseSource = baseSource, useKoora = useKoora)
+                    val result = MatchRepository.fetchTodayMatches()
                     if (isActive && currentTab == TAB_MATCHES) {
                         result.onSuccess { rawList ->
                             val filteredList = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
-                                BeinArabicEpgRepository.filterMatchesForBeinMode(
-                                    defaultMatches = rawList,
-                                    keepAllMatches = (baseSource != BaseMatchSource.DEFAULT)
-                                )
+                                BeinArabicEpgRepository.filterMatchesForBeinMode(defaultMatches = rawList)
                             } else {
                                 rawList
                             }
@@ -5295,11 +5323,9 @@ class MainActivity : FragmentActivity() {
         if (currentTab != TAB_MATCHES) return
         setSkeletonVisible(TAB_MATCHES, false)
         val mode = settingsManager.getMatchSourceMode()
-        val baseSource = settingsManager.getBaseMatchSource()
-        val useKoora = settingsManager.isUseKooraDefaultSource()
         val query = currentSearchQuery.trim()
         val minuteBucket = System.currentTimeMillis() / 60_000L
-        val matchesKey = "$matchesVersion|${mode.name}|${baseSource.name}|$useKoora|$query|$minuteBucket"
+        val matchesKey = "$matchesVersion|${mode.name}|$query|$minuteBucket"
         val alreadyRendered = lastRenderedMatchesKey == matchesKey &&
             (rvMatches.visibility == View.VISIBLE || layoutMatchesEmpty.visibility == View.VISIBLE)
         if (alreadyRendered && restorePosition == RecyclerView.NO_POSITION) {
@@ -5376,9 +5402,7 @@ class MainActivity : FragmentActivity() {
                 context = this,
                 watchUrl = match.watchUrl,
                 externalMatchId = match.externalMatchId,
-                title = title,
-                useKoora = settingsManager.isUseKooraDefaultSource(),
-                baseSource = settingsManager.getBaseMatchSource()
+                title = title
             )
         } catch (e: Exception) {
             Log.w("ZenTV", "Match launch failed: ${e.message}")
@@ -5561,10 +5585,8 @@ class MainActivity : FragmentActivity() {
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
-        val baseSource = settingsManager.getBaseMatchSource()
-        val useKoora = settingsManager.isUseKooraDefaultSource()
         val query = currentSearchQuery.trim()
-        return "$currentPref|$liveM3u8|$hlsProxy|$fastRecovery|$smoothAnimations|${starterTab.name}|${matchSourceMode.name}|$beinCatName|${baseSource.name}|$useKoora|$query|${players.size}"
+        return "$currentPref|$liveM3u8|$hlsProxy|$fastRecovery|$smoothAnimations|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -5612,8 +5634,6 @@ class MainActivity : FragmentActivity() {
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
-        val baseSource = settingsManager.getBaseMatchSource()
-        val useKoora = settingsManager.isUseKooraDefaultSource()
         val query = currentSearchQuery.trim()
         val settingsKey = buildCurrentSettingsKey(players)
         if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
@@ -5628,8 +5648,6 @@ class MainActivity : FragmentActivity() {
                 starterTab = starterTab,
                 matchSourceMode = matchSourceMode,
                 beinCategoryName = beinCatName,
-                useKooraDefault = useKoora,
-                baseSource = baseSource,
                 query = query
             )
         }
@@ -5656,48 +5674,11 @@ class MainActivity : FragmentActivity() {
                 }
                 if (isFinishing || isDestroyed) return@launch
                 if (activeSettingsDialog?.isShowing == true) return@launch
-                var sourceChangedInDialog = false
                 val sheet = MatchesSourceDialog(
                     context = this@MainActivity,
                     currentMode = settingsManager.getMatchSourceMode(),
                     currentBeinCategoryId = settingsManager.getBeinFavoriteCategoryId(),
                     favoriteCategories = categories,
-                    currentUseKoora = settingsManager.isUseKooraDefaultSource(),
-                    currentBaseSource = settingsManager.getBaseMatchSource(),
-                    onKooraToggled = { enabled ->
-                        sourceChangedInDialog = true
-                        settingsManager.setUseKooraDefaultSource(enabled)
-                        val newBase = if (enabled) BaseMatchSource.KOORA else BaseMatchSource.DEFAULT
-                        settingsManager.setBaseMatchSource(newBase)
-                        unfilteredMatches = emptyList()
-                        matchesVersion++
-                        lastMatchesFetchElapsedMs = 0L
-                        lastRenderedMatchesKey = null
-                        matchesAdapter.submitMatches(emptyList())
-                        playerAdapter.updateMatchSource(
-                            mode = settingsManager.getMatchSourceMode(),
-                            categoryName = settingsManager.getBeinFavoriteCategoryName(),
-                            useKooraDefault = enabled,
-                            baseSource = newBase
-                        )
-                        lastRenderedSettingsKey = buildCurrentSettingsKey()
-                    },
-                    onBaseSourceChanged = { base ->
-                        sourceChangedInDialog = true
-                        settingsManager.setBaseMatchSource(base)
-                        unfilteredMatches = emptyList()
-                        matchesVersion++
-                        lastMatchesFetchElapsedMs = 0L
-                        lastRenderedMatchesKey = null
-                        matchesAdapter.submitMatches(emptyList())
-                        playerAdapter.updateMatchSource(
-                            mode = settingsManager.getMatchSourceMode(),
-                            categoryName = settingsManager.getBeinFavoriteCategoryName(),
-                            useKooraDefault = settingsManager.isUseKooraDefaultSource(),
-                            baseSource = base
-                        )
-                        lastRenderedSettingsKey = buildCurrentSettingsKey()
-                    },
                     onSourceSaved = { chosenMode, chosenCat ->
                         activeSettingsDialog = null
                         settingsManager.setMatchSourceMode(chosenMode)
@@ -5712,9 +5693,7 @@ class MainActivity : FragmentActivity() {
                         val effectiveCatName = chosenCat?.displayTitle ?: settingsManager.getBeinFavoriteCategoryName()
                         playerAdapter.updateMatchSource(
                             mode = chosenMode,
-                            categoryName = effectiveCatName,
-                            useKooraDefault = settingsManager.isUseKooraDefaultSource(),
-                            baseSource = settingsManager.getBaseMatchSource()
+                            categoryName = effectiveCatName
                         )
                         lastRenderedSettingsKey = buildCurrentSettingsKey()
                         if (currentTab == TAB_SETTINGS) {
@@ -5728,9 +5707,6 @@ class MainActivity : FragmentActivity() {
                         activeSettingsDialog = null
                         if (currentTab == TAB_SETTINGS) {
                             restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_MATCH_SOURCE)
-                        } else if (currentTab == TAB_MATCHES && sourceChangedInDialog) {
-                            pendingSettingsFocusRowTag = null
-                            loadTodayMatches(focusGrid = true)
                         } else {
                             pendingSettingsFocusRowTag = null
                         }

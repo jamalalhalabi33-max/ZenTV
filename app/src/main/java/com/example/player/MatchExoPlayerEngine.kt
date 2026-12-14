@@ -133,8 +133,7 @@ class MatchExoPlayerEngine(
         val baseUpstreamFactory: DataSource.Factory = DefaultDataSource.Factory(context, httpDataSourceFactory)
         val dataSourceFactory: DataSource.Factory = LiveBufferedDataSource.Factory(baseUpstreamFactory)
         val liveLoadErrorPolicy = LiveLoadErrorHandlingPolicy()
-        val tsFlags = DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-            DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS or
+        val tsFlags = DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS or
             DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS
         val extractorsFactory = DefaultExtractorsFactory()
             .setTsExtractorFlags(tsFlags)
@@ -179,8 +178,8 @@ class MatchExoPlayerEngine(
                 capProfile
             )
                 .setTunnelingEnabled(false)
-                .setAllowVideoMixedMimeTypeAdaptiveness(true)
-                .setAllowVideoNonSeamlessAdaptiveness(true)
+                .setAllowVideoMixedMimeTypeAdaptiveness(!isTvDevice)
+                .setAllowVideoNonSeamlessAdaptiveness(!isTvDevice)
                 .setAllowAudioMixedMimeTypeAdaptiveness(true)
                 .setAllowAudioMixedSampleRateAdaptiveness(true)
                 .setAllowAudioMixedChannelCountAdaptiveness(true)

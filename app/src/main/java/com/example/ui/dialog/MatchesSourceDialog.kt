@@ -18,6 +18,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.example.R
 import com.example.data.matches.BeinFavoriteCategoryOption
 import com.example.data.settings.MatchSourceMode
+import com.example.ui.util.ArabicTypography
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
 import com.example.ui.util.ZenMotion
@@ -32,11 +33,6 @@ class MatchesSourceDialog(
     private val currentMode: MatchSourceMode,
     private val currentBeinCategoryId: String,
     private val favoriteCategories: List<BeinFavoriteCategoryOption>,
-    private val currentUseKoora: Boolean = false,
-    private val currentBaseSource: com.example.data.settings.BaseMatchSource =
-        if (currentUseKoora) com.example.data.settings.BaseMatchSource.KOORA else com.example.data.settings.BaseMatchSource.DEFAULT,
-    private val onKooraToggled: (Boolean) -> Unit = {},
-    private val onBaseSourceChanged: (com.example.data.settings.BaseMatchSource) -> Unit = {},
     private val onSourceSaved: (mode: MatchSourceMode, selectedCategory: BeinFavoriteCategoryOption?) -> Unit,
     private val onCancelled: () -> Unit = {}
 ) {
@@ -51,21 +47,12 @@ class MatchesSourceDialog(
     private val tvDefaultSubtitle: TextView
     private val ivBeinIcon: ImageView
     private val tvBeinLabel: TextView
-    private val btnReplaceDefaultKoora: View
-    private val ivReplaceDefaultKooraIcon: ImageView
-    private val tvReplaceDefaultKooraTitle: TextView
-    private val swReplaceDefaultKoora: com.example.ui.view.ZenSpringSwitch
-    private val btnReplaceDefaultKooratv: View
-    private val ivReplaceDefaultKooratvIcon: ImageView
-    private val tvReplaceDefaultKooratvTitle: TextView
-    private val swReplaceDefaultKooratv: com.example.ui.view.ZenSpringSwitch
     private val llBeinCategorySection: LinearLayout
     private val rvBeinCategories: RecyclerView
     private val tvEmptyCategories: TextView
     private val btnCancel: Button
 
     private var activeTabMode: MatchSourceMode = currentMode
-    private var activeBaseSource: com.example.data.settings.BaseMatchSource = currentBaseSource
     private var lastTopCardId: Int =
         if (currentMode == MatchSourceMode.BEIN_SPORTS_AR) R.id.card_source_bein else R.id.card_source_default
     private var saved = false
@@ -83,14 +70,6 @@ class MatchesSourceDialog(
         tvDefaultSubtitle = view.findViewById(R.id.tv_source_default_subtitle)
         ivBeinIcon = view.findViewById(R.id.iv_source_bein_icon)
         tvBeinLabel = view.findViewById(R.id.tv_source_bein_label)
-        btnReplaceDefaultKoora = view.findViewById(R.id.btn_replace_default_koora)
-        ivReplaceDefaultKooraIcon = view.findViewById(R.id.iv_replace_default_koora_icon)
-        tvReplaceDefaultKooraTitle = view.findViewById(R.id.tv_replace_default_koora_title)
-        swReplaceDefaultKoora = view.findViewById(R.id.sw_replace_default_koora)
-        btnReplaceDefaultKooratv = view.findViewById(R.id.btn_replace_default_kooratv)
-        ivReplaceDefaultKooratvIcon = view.findViewById(R.id.iv_replace_default_kooratv_icon)
-        tvReplaceDefaultKooratvTitle = view.findViewById(R.id.tv_replace_default_kooratv_title)
-        swReplaceDefaultKooratv = view.findViewById(R.id.sw_replace_default_kooratv)
         llBeinCategorySection = view.findViewById(R.id.ll_bein_category_section)
         rvBeinCategories = view.findViewById(R.id.rv_bein_categories)
         tvEmptyCategories = view.findViewById(R.id.tv_bein_categories_empty)
@@ -100,20 +79,14 @@ class MatchesSourceDialog(
         FocusUtils.applyPressFeedback(cardDefault)
         FocusUtils.applyFocusHighlight(cardBein, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(cardBein)
-        FocusUtils.applyFocusHighlight(btnReplaceDefaultKoora, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnReplaceDefaultKoora)
-        FocusUtils.applyFocusHighlight(btnReplaceDefaultKooratv, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnReplaceDefaultKooratv)
         FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnCancel)
-
-        swReplaceDefaultKoora.setChecked(activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA, animate = false)
-        swReplaceDefaultKooratv.setChecked(activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA_TV, animate = false)
 
         // Prevent D-pad focus from ever landing on the RecyclerView container itself
         rvBeinCategories.isFocusable = false
         rvBeinCategories.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         rvBeinCategories.layoutManager = LinearLayoutManager(context)
+        rvBeinCategories.itemAnimator = null
         ZenMotion.attachSmoothScrollPhysics(rvBeinCategories)
         if (favoriteCategories.size > 2) {
             val dm = context.resources.displayMetrics
@@ -150,32 +123,6 @@ class MatchesSourceDialog(
             }
         }
 
-        btnReplaceDefaultKoora.setOnClickListener {
-            activeBaseSource = if (activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA) {
-                com.example.data.settings.BaseMatchSource.DEFAULT
-            } else {
-                com.example.data.settings.BaseMatchSource.KOORA
-            }
-            swReplaceDefaultKoora.setChecked(activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA, animate = true)
-            swReplaceDefaultKooratv.setChecked(activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA_TV, animate = true)
-            renderModeSelection()
-            onKooraToggled(activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA)
-            onBaseSourceChanged(activeBaseSource)
-        }
-
-        btnReplaceDefaultKooratv.setOnClickListener {
-            activeBaseSource = if (activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA_TV) {
-                com.example.data.settings.BaseMatchSource.DEFAULT
-            } else {
-                com.example.data.settings.BaseMatchSource.KOORA_TV
-            }
-            swReplaceDefaultKoora.setChecked(activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA, animate = true)
-            swReplaceDefaultKooratv.setChecked(activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA_TV, animate = true)
-            renderModeSelection()
-            onKooraToggled(activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA)
-            onBaseSourceChanged(activeBaseSource)
-        }
-
         btnCancel.setOnClickListener { dialog.dismiss() }
 
         cardDefault.setOnFocusChangeListener { _, hasFocus ->
@@ -192,7 +139,11 @@ class MatchesSourceDialog(
         val topCardDownListener = View.OnKeyListener { v, keyCode, event ->
             if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
                 lastTopCardId = v.id
-                btnReplaceDefaultKoora.requestFocus()
+                if (activeTabMode == MatchSourceMode.BEIN_SPORTS_AR && favoriteCategories.isNotEmpty()) {
+                    focusSelectedOrFirstCategory()
+                } else {
+                    btnCancel.requestFocus()
+                }
                 true
             } else {
                 false
@@ -201,48 +152,13 @@ class MatchesSourceDialog(
         cardDefault.setOnKeyListener(topCardDownListener)
         cardBein.setOnKeyListener(topCardDownListener)
 
-        btnReplaceDefaultKoora.setOnKeyListener { _, keyCode, event ->
-            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
-            when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> {
-                    rootView.findViewById<View>(lastTopCardId)?.requestFocus()
-                    true
-                }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    btnReplaceDefaultKooratv.requestFocus()
-                    true
-                }
-                else -> false
-            }
-        }
-
-        btnReplaceDefaultKooratv.setOnKeyListener { _, keyCode, event ->
-            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
-            when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> {
-                    btnReplaceDefaultKoora.requestFocus()
-                    true
-                }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    if (activeTabMode == MatchSourceMode.BEIN_SPORTS_AR && favoriteCategories.isNotEmpty()) {
-                        focusSelectedOrFirstCategory()
-                    } else {
-                        btnCancel.requestFocus()
-                    }
-                    true
-                }
-                else -> false
-            }
-        }
-
         btnCancel.setOnKeyListener { _, keyCode, event ->
             if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
                 if (activeTabMode == MatchSourceMode.BEIN_SPORTS_AR && favoriteCategories.isNotEmpty()) {
                     focusCategoryAt(favoriteCategories.lastIndex)
                     true
                 } else {
-                    btnReplaceDefaultKooratv.requestFocus()
-                    true
+                    rootView.findViewById<View>(lastTopCardId)?.requestFocus() == true
                 }
             } else {
                 false
@@ -269,15 +185,6 @@ class MatchesSourceDialog(
 
         cardDefault.nextFocusUpId = R.id.card_source_default
         cardBein.nextFocusUpId = R.id.card_source_bein
-        cardDefault.nextFocusDownId = R.id.btn_replace_default_koora
-        cardBein.nextFocusDownId = R.id.btn_replace_default_koora
-        btnReplaceDefaultKoora.nextFocusLeftId = R.id.btn_replace_default_koora
-        btnReplaceDefaultKoora.nextFocusRightId = R.id.btn_replace_default_koora
-        btnReplaceDefaultKoora.nextFocusUpId = lastTopCardId
-        btnReplaceDefaultKoora.nextFocusDownId = R.id.btn_replace_default_kooratv
-        btnReplaceDefaultKooratv.nextFocusLeftId = R.id.btn_replace_default_kooratv
-        btnReplaceDefaultKooratv.nextFocusRightId = R.id.btn_replace_default_kooratv
-        btnReplaceDefaultKooratv.nextFocusUpId = R.id.btn_replace_default_koora
         btnCancel.nextFocusLeftId = R.id.btn_matches_source_cancel
         btnCancel.nextFocusRightId = R.id.btn_matches_source_cancel
         btnCancel.nextFocusDownId = R.id.btn_matches_source_cancel
@@ -329,47 +236,35 @@ class MatchesSourceDialog(
         val isDefault = activeTabMode == MatchSourceMode.DEFAULT
         cardDefault.isSelected = isDefault
         ivDefaultIcon.setColorFilter(if (isDefault) gold else secondary)
-        val (defLabel, defSub) = when (activeBaseSource) {
-            com.example.data.settings.BaseMatchSource.KOORA -> Pair(R.string.match_source_koora_name, R.string.match_source_koora_subtitle)
-            com.example.data.settings.BaseMatchSource.KOORA_TV -> Pair(R.string.match_source_kooratv_name, R.string.match_source_kooratv_subtitle)
-            com.example.data.settings.BaseMatchSource.DEFAULT -> Pair(R.string.match_source_default_name, R.string.match_source_default_subtitle)
-        }
-        tvDefaultLabel.text = context.getString(defLabel)
+        tvDefaultLabel.setText(R.string.match_source_default_name)
         tvDefaultLabel.setTextColor(if (isDefault) gold else primary)
-        tvDefaultSubtitle.text = context.getString(defSub)
+        tvDefaultSubtitle.setText(R.string.match_source_default_subtitle)
 
         val isBein = activeTabMode == MatchSourceMode.BEIN_SPORTS_AR
         cardBein.isSelected = isBein
         ivBeinIcon.setColorFilter(if (isBein) gold else secondary)
         tvBeinLabel.setTextColor(if (isBein) gold else primary)
 
-        val isKoora = activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA
-        btnReplaceDefaultKoora.isSelected = isKoora
-        ivReplaceDefaultKooraIcon.setColorFilter(if (isKoora) gold else secondary)
-        tvReplaceDefaultKooraTitle.setTextColor(if (isKoora) gold else primary)
-
-        val isKooraTv = activeBaseSource == com.example.data.settings.BaseMatchSource.KOORA_TV
-        btnReplaceDefaultKooratv.isSelected = isKooraTv
-        ivReplaceDefaultKooratvIcon.setColorFilter(if (isKooraTv) gold else secondary)
-        tvReplaceDefaultKooratvTitle.setTextColor(if (isKooraTv) gold else primary)
-
         if (isBein) {
             llBeinCategorySection.visibility = View.VISIBLE
             if (favoriteCategories.isEmpty()) {
                 rvBeinCategories.visibility = View.GONE
                 tvEmptyCategories.visibility = View.VISIBLE
-                btnReplaceDefaultKooratv.nextFocusDownId = R.id.btn_matches_source_cancel
-                btnCancel.nextFocusUpId = R.id.btn_replace_default_kooratv
+                cardDefault.nextFocusDownId = R.id.btn_matches_source_cancel
+                cardBein.nextFocusDownId = R.id.btn_matches_source_cancel
+                btnCancel.nextFocusUpId = lastTopCardId
             } else {
                 rvBeinCategories.visibility = View.VISIBLE
                 tvEmptyCategories.visibility = View.GONE
-                btnReplaceDefaultKooratv.nextFocusDownId = View.NO_ID
+                cardDefault.nextFocusDownId = View.NO_ID
+                cardBein.nextFocusDownId = View.NO_ID
                 btnCancel.nextFocusUpId = View.NO_ID
             }
         } else {
             llBeinCategorySection.visibility = View.GONE
-            btnReplaceDefaultKooratv.nextFocusDownId = R.id.btn_matches_source_cancel
-            btnCancel.nextFocusUpId = R.id.btn_replace_default_kooratv
+            cardDefault.nextFocusDownId = R.id.btn_matches_source_cancel
+            cardBein.nextFocusDownId = R.id.btn_matches_source_cancel
+            btnCancel.nextFocusUpId = lastTopCardId
         }
     }
 
@@ -423,6 +318,11 @@ class MatchesSourceDialog(
             val tvName: TextView = itemView.findViewById(R.id.tv_bein_cat_name)
             val tvSub: TextView = itemView.findViewById(R.id.tv_bein_cat_sub)
             val ivCheck: ImageView = itemView.findViewById(R.id.iv_bein_cat_check)
+            private val gold = ContextCompat.getColor(itemView.context, R.color.zen_gold)
+            private val primary = ContextCompat.getColor(itemView.context, R.color.zen_text_primary)
+            private var boundOpt: BeinFavoriteCategoryOption? = null
+            private var lastTitle: String? = null
+            private var lastSelected: Boolean? = null
 
             init {
                 if (itemView.id == View.NO_ID) {
@@ -430,6 +330,11 @@ class MatchesSourceDialog(
                 }
                 FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
                 FocusUtils.applyPressFeedback(itemView)
+                itemView.nextFocusLeftId = itemView.id
+                itemView.nextFocusRightId = itemView.id
+                itemView.setOnClickListener {
+                    boundOpt?.let(onPick)
+                }
                 itemView.setOnKeyListener { _, keyCode, event ->
                     if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
                     val pos = bindingAdapterPosition
@@ -437,7 +342,7 @@ class MatchesSourceDialog(
                     when (keyCode) {
                         KeyEvent.KEYCODE_DPAD_UP -> {
                             if (pos == 0) {
-                                btnReplaceDefaultKooratv.requestFocus()
+                                rootView.findViewById<View>(lastTopCardId)?.requestFocus()
                                 true
                             } else {
                                 false
@@ -455,6 +360,31 @@ class MatchesSourceDialog(
                     }
                 }
             }
+
+            fun bind(opt: BeinFavoriteCategoryOption, position: Int) {
+                boundOpt = opt
+                val isSelected = opt.id == selectedId
+                if (lastSelected != isSelected) {
+                    lastSelected = isSelected
+                    itemView.isSelected = isSelected
+                    tvName.setTextColor(if (isSelected) gold else primary)
+                    ivCheck.visibility = if (isSelected) View.VISIBLE else View.GONE
+                }
+                if (lastTitle != opt.displayTitle) {
+                    lastTitle = opt.displayTitle
+                    ArabicTypography.setText(tvName, opt.displayTitle, bold = true)
+                }
+                val subText = if (opt.channelCount > 0) {
+                    "${opt.subtitle} • ${opt.channelCount} ch"
+                } else {
+                    opt.subtitle
+                }
+                if (tvSub.text != subText) {
+                    tvSub.text = subText
+                }
+                itemView.nextFocusUpId = if (position == 0) lastTopCardId else View.NO_ID
+                itemView.nextFocusDownId = if (position == options.lastIndex) R.id.btn_matches_source_cancel else View.NO_ID
+            }
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -464,28 +394,7 @@ class MatchesSourceDialog(
         }
 
         override fun onBindViewHolder(holder: VH, position: Int) {
-            val opt = options[position]
-            val ctx = holder.itemView.context
-            val isSelected = opt.id == selectedId
-            holder.itemView.isSelected = isSelected
-            com.example.ui.util.ArabicTypography.setText(holder.tvName, opt.displayTitle, bold = true)
-            holder.tvName.setTextColor(
-                ContextCompat.getColor(ctx, if (isSelected) R.color.zen_gold else R.color.zen_text_primary)
-            )
-            val subText = if (opt.channelCount > 0) {
-                "${opt.subtitle} • ${opt.channelCount} ch"
-            } else {
-                opt.subtitle
-            }
-            holder.tvSub.text = subText
-            holder.ivCheck.visibility = if (isSelected) View.VISIBLE else View.GONE
-
-            holder.itemView.nextFocusLeftId = holder.itemView.id
-            holder.itemView.nextFocusRightId = holder.itemView.id
-            holder.itemView.nextFocusUpId = if (position == 0) R.id.btn_replace_default_koora else View.NO_ID
-            holder.itemView.nextFocusDownId = if (position == options.lastIndex) R.id.btn_matches_source_cancel else View.NO_ID
-
-            holder.itemView.setOnClickListener { onPick(opt) }
+            holder.bind(options[position], position)
         }
 
         override fun getItemCount(): Int = options.size

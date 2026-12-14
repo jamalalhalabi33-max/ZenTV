@@ -87,6 +87,9 @@ class HomeSourceAdapter(
         private val tvCount: TextView = itemView.findViewById(R.id.tv_playlist_count)
         private val btnDelete: ImageButton = itemView.findViewById(R.id.btn_delete_playlist)
         private var boundPlaylist: Playlist? = null
+        private var lastBoundName: String? = null
+        private var lastBoundType: String? = null
+        private var lastBoundCount: Int = -1
 
         init {
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
@@ -115,9 +118,18 @@ class HomeSourceAdapter(
 
         fun bind(playlist: Playlist) {
             boundPlaylist = playlist
-            com.example.ui.util.ArabicTypography.setText(tvName, playlist.name, bold = true)
-            tvSub.text = "M3U ${playlist.sourceType} • Hold OK to rename"
-            tvCount.text = "${playlist.channelCount} CH"
+            if (lastBoundName != playlist.name) {
+                lastBoundName = playlist.name
+                com.example.ui.util.ArabicTypography.setText(tvName, playlist.name, bold = true)
+            }
+            if (lastBoundType != playlist.sourceType) {
+                lastBoundType = playlist.sourceType
+                tvSub.text = "M3U ${playlist.sourceType} • Hold OK to rename"
+            }
+            if (lastBoundCount != playlist.channelCount) {
+                lastBoundCount = playlist.channelCount
+                tvCount.text = "${playlist.channelCount} CH"
+            }
         }
     }
 
@@ -125,6 +137,7 @@ class HomeSourceAdapter(
         private val tvName: TextView = itemView.findViewById(R.id.tv_portal_name)
         private val btnDelete: ImageButton = itemView.findViewById(R.id.btn_delete_portal)
         private var boundPortal: StalkerPortal? = null
+        private var lastBoundName: String? = null
 
         init {
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
@@ -154,7 +167,10 @@ class HomeSourceAdapter(
 
         fun bind(portal: StalkerPortal) {
             boundPortal = portal
-            com.example.ui.util.ArabicTypography.setText(tvName, portal.name, bold = true)
+            if (lastBoundName != portal.name) {
+                lastBoundName = portal.name
+                com.example.ui.util.ArabicTypography.setText(tvName, portal.name, bold = true)
+            }
         }
     }
 }

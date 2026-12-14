@@ -123,6 +123,7 @@ class CategoryAdapter(
         private val ivFavStar: ImageView = itemView.findViewById(R.id.iv_category_fav_star)
         private val tvCount: TextView = itemView.findViewById(R.id.tv_category_count)
         private var boundCategory: CategorySummary? = null
+        private var lastBoundName: String? = null
         private var lastBoundAll: Boolean? = null
         private var lastBoundFavorite: Boolean? = null
         private var lastBoundCount: Int = -1
@@ -166,7 +167,10 @@ class CategoryAdapter(
 
         fun bind(category: CategorySummary) {
             boundCategory = category
-            com.example.ui.util.ArabicTypography.setText(tvName, category.name, bold = true)
+            if (lastBoundName != category.name) {
+                lastBoundName = category.name
+                com.example.ui.util.ArabicTypography.setText(tvName, category.name, bold = true)
+            }
             if (lastBoundCount != category.count) {
                 lastBoundCount = category.count
                 tvCount.text = "${category.count} CH"

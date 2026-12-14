@@ -63,6 +63,8 @@ class ChannelAdapter(
 
         private var boundChannel: Channel? = null
         private var lastBoundFavorite: Boolean? = null
+        private var lastBoundName: String? = null
+        private var lastBoundLogoUrl: String? = null
 
         init {
             FocusUtils.applyFocusHighlight(cardRoot, scale = 1.0f, elevationDp = 0f)
@@ -116,10 +118,16 @@ class ChannelAdapter(
 
         fun bind(channel: Channel) {
             boundChannel = channel
-            com.example.ui.util.ArabicTypography.setText(tvName, channel.name, bold = true)
+            if (lastBoundName != channel.name) {
+                lastBoundName = channel.name
+                com.example.ui.util.ArabicTypography.setText(tvName, channel.name, bold = true)
+            }
 
             bindFavoriteState(channel.isFavorite)
-            TvImageLoader.get(itemView.context).load(ivLogo, channel.logoUrl, persistInStorage = persistLogosInStorage)
+            if (lastBoundLogoUrl != channel.logoUrl) {
+                lastBoundLogoUrl = channel.logoUrl
+                TvImageLoader.get(itemView.context).load(ivLogo, channel.logoUrl, persistInStorage = persistLogosInStorage)
+            }
         }
 
         fun bindFavoriteState(isFavorite: Boolean) {
@@ -142,6 +150,7 @@ class ChannelAdapter(
 
         fun recycle() {
             boundChannel = null
+            lastBoundLogoUrl = null
             TvImageLoader.get(itemView.context).clear(ivLogo)
         }
     }

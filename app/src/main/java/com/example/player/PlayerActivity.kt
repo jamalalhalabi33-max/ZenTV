@@ -38,7 +38,6 @@ import com.example.ai.LiveCueCaptureBuffer
 import com.example.data.db.ZenDatabaseHelper
 import com.example.data.matches.MatchRepository
 import com.example.data.matches.MatchServer
-import com.example.data.settings.BaseMatchSource
 import com.example.data.settings.SettingsManager as PlayerUiSettingsManager
 import com.example.data.stalker.StalkerPlaybackContext
 import com.example.data.stalker.StalkerPortal
@@ -105,8 +104,6 @@ class PlayerActivity : AppCompatActivity() {
 
     private var isVodPlayback = false
     private var isMatchPlayback = false
-    private var activeMatchUseKoora = false
-    private var activeMatchBaseSource = BaseMatchSource.DEFAULT
     private var forceLiveM3u8Playback = false
     private var currentVideoWidth = 0
     private var currentVideoHeight = 0
@@ -219,15 +216,6 @@ class PlayerActivity : AppCompatActivity() {
             val watchUrl = targetIntent?.getStringExtra(EXTRA_MATCH_WATCH_URL)?.trim().orEmpty()
                 .ifBlank { targetIntent?.dataString.orEmpty() }
             val extId = targetIntent?.getStringExtra(EXTRA_MATCH_EXTERNAL_ID)?.trim().orEmpty()
-            val useKoora = targetIntent?.getBooleanExtra(EXTRA_MATCH_USE_KOORA, false) == true
-            val rawBaseSource = targetIntent?.getStringExtra(EXTRA_MATCH_BASE_SOURCE)
-            val baseSource = if (!rawBaseSource.isNullOrBlank()) {
-                BaseMatchSource.fromStored(rawBaseSource)
-            } else if (useKoora) {
-                BaseMatchSource.KOORA
-            } else {
-                BaseMatchSource.DEFAULT
-            }
             if (watchUrl.isBlank()) {
                 Log.e(tag, "Invalid match URL")
                 finish()
@@ -235,8 +223,6 @@ class PlayerActivity : AppCompatActivity() {
             }
             activeMatchWatchUrl = watchUrl
             activeMatchExternalId = extId
-            activeMatchUseKoora = useKoora || baseSource == BaseMatchSource.KOORA
-            activeMatchBaseSource = baseSource
             resolvedMatchServers = emptyList()
             activeMatchServerIdx = 0
             activeRecoveryTier = 0
@@ -389,9 +375,7 @@ class PlayerActivity : AppCompatActivity() {
                 try {
                     val result = MatchRepository.resolveMatchStreams(
                         watchUrl = watchUrl,
-                        externalMatchId = externalMatchId,
-                        baseSource = activeMatchBaseSource,
-                        useKoora = activeMatchUseKoora
+                        externalMatchId = externalMatchId
                     )
                     if (isFinishing || isDestroyed) return@launch
                     if (result.servers.isEmpty()) {
@@ -938,8 +922,11 @@ class PlayerActivity : AppCompatActivity() {
                 targetH == containerHeight &&
                 lp.width == FrameLayout.LayoutParams.MATCH_PARENT &&
                 lp.height == FrameLayout.LayoutParams.MATCH_PARENT
+            val sizeDeltaSignificant = lp.width <= 0 || lp.height <= 0 ||
+                kotlin.math.abs(lp.width - targetW) > 2 ||
+                kotlin.math.abs(lp.height - targetH) > 2
             if (!alreadyFullMatchParent &&
-                (lp.width != targetW || lp.height != targetH || lp.gravity != android.view.Gravity.CENTER)
+                (sizeDeltaSignificant || lp.gravity != android.view.Gravity.CENTER)
             ) {
                 lp.width = targetW
                 lp.height = targetH
@@ -1117,8 +1104,6 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_IS_MATCH = "extra_is_match"
         const val EXTRA_MATCH_WATCH_URL = "extra_match_watch_url"
         const val EXTRA_MATCH_EXTERNAL_ID = "extra_match_external_id"
-        const val EXTRA_MATCH_USE_KOORA = "extra_match_use_koora"
-        const val EXTRA_MATCH_BASE_SOURCE = "extra_match_base_source"
 
         private val URL_EXTRACT_REGEX =
             Regex("""(https?|rtmps?|rtsp|mms|mmsh|udp|rtp|content|file)://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
@@ -1152,17 +1137,13 @@ class PlayerActivity : AppCompatActivity() {
             context: Context,
             watchUrl: String,
             externalMatchId: String,
-            title: String,
-            useKoora: Boolean = false,
-            baseSource: BaseMatchSource = if (useKoora) BaseMatchSource.KOORA else BaseMatchSource.DEFAULT
+            title: String
         ) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 putExtra(EXTRA_IS_MATCH, true)
                 putExtra(EXTRA_MATCH_WATCH_URL, watchUrl)
                 putExtra(EXTRA_MATCH_EXTERNAL_ID, externalMatchId)
-                putExtra(EXTRA_MATCH_USE_KOORA, useKoora || baseSource == BaseMatchSource.KOORA)
-                putExtra(EXTRA_MATCH_BASE_SOURCE, baseSource.name)
                 if (title.isNotBlank()) {
                     putExtra(EXTRA_TITLE, title)
                 }

@@ -48,25 +48,6 @@ enum class MatchSourceMode {
     }
 }
 
-enum class BaseMatchSource {
-    DEFAULT,
-    KOORA,
-    KOORA_TV;
-
-    fun getDisplayName(context: Context): String = when (this) {
-        DEFAULT -> context.getString(R.string.match_source_default_name)
-        KOORA -> context.getString(R.string.match_source_koora_name)
-        KOORA_TV -> context.getString(R.string.match_source_kooratv_name)
-    }
-
-    companion object {
-        fun fromStored(value: String?): BaseMatchSource {
-            if (value.equals("KOORA_PLUS", ignoreCase = true)) return KOORA_TV
-            return entries.firstOrNull { it.name.equals(value, ignoreCase = true) } ?: DEFAULT
-        }
-    }
-}
-
 class SettingsManager(private val context: Context) {
 
     private val prefs: SharedPreferences =
@@ -81,8 +62,6 @@ class SettingsManager(private val context: Context) {
         private const val KEY_FAST_RECOVERY_MODE = "live_tv_fast_recovery_mode"
         private const val KEY_STARTER_TAB = "starter_app_tab"
         private const val KEY_MATCH_SOURCE_MODE = "matches_source_mode"
-        private const val KEY_BASE_MATCH_SOURCE = "base_match_source"
-        private const val KEY_USE_KOORA_DEFAULT_SOURCE = "matches_use_koora_default_source"
         private const val KEY_SMOOTH_ANIMATIONS_ENABLED = "ui_smooth_animations_enabled"
         private const val KEY_BEIN_FAV_CAT_ID = "bein_fav_category_id"
         private const val KEY_BEIN_FAV_CAT_NAME = "bein_fav_category_name"
@@ -126,7 +105,7 @@ class SettingsManager(private val context: Context) {
         prefs.edit().putBoolean(KEY_HLS_PROXY_ENABLED, enabled).apply()
     }
 
-    fun isFastRecoveryModeEnabled(): Boolean = prefs.getBoolean(KEY_FAST_RECOVERY_MODE, false)
+    fun isFastRecoveryModeEnabled(): Boolean = prefs.getBoolean(KEY_FAST_RECOVERY_MODE, true)
 
     fun setFastRecoveryModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FAST_RECOVERY_MODE, enabled).apply()
@@ -144,37 +123,6 @@ class SettingsManager(private val context: Context) {
 
     fun setMatchSourceMode(mode: MatchSourceMode) {
         prefs.edit().putString(KEY_MATCH_SOURCE_MODE, mode.name).apply()
-    }
-
-    fun getBaseMatchSource(): BaseMatchSource {
-        val stored = prefs.getString(KEY_BASE_MATCH_SOURCE, null)
-        if (!stored.isNullOrBlank()) {
-            return BaseMatchSource.fromStored(stored)
-        }
-        return if (prefs.getBoolean(KEY_USE_KOORA_DEFAULT_SOURCE, false)) {
-            BaseMatchSource.KOORA
-        } else {
-            BaseMatchSource.DEFAULT
-        }
-    }
-
-    fun setBaseMatchSource(source: BaseMatchSource) {
-        prefs.edit()
-            .putString(KEY_BASE_MATCH_SOURCE, source.name)
-            .putBoolean(KEY_USE_KOORA_DEFAULT_SOURCE, source == BaseMatchSource.KOORA)
-            .apply()
-    }
-
-    fun isUseKooraDefaultSource(): Boolean = getBaseMatchSource() == BaseMatchSource.KOORA
-
-    fun setUseKooraDefaultSource(enabled: Boolean) {
-        setBaseMatchSource(if (enabled) BaseMatchSource.KOORA else BaseMatchSource.DEFAULT)
-    }
-
-    fun isUseKooraTvDefaultSource(): Boolean = getBaseMatchSource() == BaseMatchSource.KOORA_TV
-
-    fun setUseKooraTvDefaultSource(enabled: Boolean) {
-        setBaseMatchSource(if (enabled) BaseMatchSource.KOORA_TV else BaseMatchSource.DEFAULT)
     }
 
     fun isSmoothAnimationsEnabled(): Boolean = prefs.getBoolean(KEY_SMOOTH_ANIMATIONS_ENABLED, true)

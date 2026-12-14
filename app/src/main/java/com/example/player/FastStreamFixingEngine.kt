@@ -157,9 +157,10 @@ class FastStreamFixingEngine(
                     val clampedFps = rawFps.coerceIn(15.0, 120.0)
                     val unitMs = 100.0 / clampedFps
                     calculatedFrameMs = unitMs
-                    val formulaRealMs = ((unitMs + 2.0) * 10.0).toLong()
-                    val jitterSafeMs = maxObservedNormalGapMs + VSYNC_GUARD_MS
-                    ultraFastStuckThresholdMs = maxOf(formulaRealMs + 10L, jitterSafeMs)
+                    val framePeriodMs = 1000.0 / clampedFps
+                    val multiFrameSafeMs = (framePeriodMs * 4.5 + VSYNC_GUARD_MS).toLong()
+                    val jitterSafeMs = maxObservedNormalGapMs + NORMAL_JITTER_MARGIN_MS
+                    ultraFastStuckThresholdMs = maxOf(multiFrameSafeMs, jitterSafeMs)
                         .coerceIn(MIN_ULTRA_FAST_THRESHOLD_MS, MAX_ULTRA_FAST_THRESHOLD_MS)
                     fpsCalculated = true
                 }
@@ -359,8 +360,9 @@ class FastStreamFixingEngine(
         const val FPS_SAMPLE_WINDOW_MS = 2_000L
         const val FPS_SAMPLE_GAP_RESET_MS = 250L
         const val MIN_FPS_SAMPLE_FRAMES = 15
-        const val VSYNC_GUARD_MS = 17L
-        const val MIN_ULTRA_FAST_THRESHOLD_MS = 48L
-        const val MAX_ULTRA_FAST_THRESHOLD_MS = 140L
+        const val VSYNC_GUARD_MS = 25L
+        const val NORMAL_JITTER_MARGIN_MS = 55L
+        const val MIN_ULTRA_FAST_THRESHOLD_MS = 140L
+        const val MAX_ULTRA_FAST_THRESHOLD_MS = 320L
     }
 }

@@ -108,6 +108,7 @@ class PagedChannelAdapter(
 
         private var boundChannel: Channel? = null
         private var lastBoundFavorite: Boolean? = null
+        private var lastBoundName: String? = null
 
         init {
             FocusUtils.applyFocusHighlight(cardRoot, scale = 1.0f, elevationDp = 0f)
@@ -162,7 +163,10 @@ class PagedChannelAdapter(
 
         fun bind(channel: Channel) {
             boundChannel = channel
-            com.example.ui.util.ArabicTypography.setText(tvName, channel.name, bold = true)
+            if (lastBoundName != channel.name) {
+                lastBoundName = channel.name
+                com.example.ui.util.ArabicTypography.setText(tvName, channel.name, bold = true)
+            }
             bindFavoriteState(channel.isFavorite)
         }
 

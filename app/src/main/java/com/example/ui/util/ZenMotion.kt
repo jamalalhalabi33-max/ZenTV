@@ -78,6 +78,17 @@ object ZenMotion {
         angularFreq = 15.0f,
         maxBounceScale = 0.30f
     )
+    // Authentic lightweight Apple UIKit-style springs backed by 65-entry LUTs (0 trig calls per frame)
+    val SPRING_APPLE_GLIDE_INTERPOLATOR: Interpolator = DampedSpringInterpolator(
+        dampingRatio = 0.88f,
+        angularFreq = 16.5f,
+        maxBounceScale = 0.08f
+    )
+    val SPRING_APPLE_PILL_INTERPOLATOR: Interpolator = DampedSpringInterpolator(
+        dampingRatio = 0.84f,
+        angularFreq = 18.0f,
+        maxBounceScale = 0.14f
+    )
     // Keyboard / focus spring: mass=3, stiffness=1000, damping=500 -> zeta = 500 / (2 * sqrt(3000)) ~= 4.56
     val SPRING_KEYBOARD_INTERPOLATOR: Interpolator = OverdampedSpringInterpolator(
         mass = 3.0f,
@@ -107,6 +118,12 @@ object ZenMotion {
     const val LANDSCAPE_PILL_SLIDE_MS = 250L
     const val LANDSCAPE_ROW_STAGGER_MS = 35L
     const val LANDSCAPE_MAX_STAGGER_ROWS = 3
+
+    // Ultra-lightweight TV Apple spring constants (short distance + fast settle + zero GPU stall)
+    const val TV_SLIDE_DP = 18f
+    const val TV_FADE_OUT_MS = 60L
+    const val TV_SLIDE_MS = 220L
+    const val TV_PILL_GLIDE_MS = 200L
 
     const val TAB_LOAD_DEBOUNCE_MS = 150L
     const val CHROME_ROTATE_CROSSFADE_MS = 150L
@@ -785,15 +802,17 @@ object ZenMotion {
         }
         target.animate().cancel()
         val shiftPx = (if (isTv) 10f else 12f) * decor.resources.displayMetrics.density
-        val durationMs = if (isTv) 200L else DURATION_TRANSITION_DEFAULT_MS
+        val durationMs = if (isTv) 190L else DURATION_TRANSITION_DEFAULT_MS
         target.alpha = 0f
         target.translationY = shiftPx
+        target.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         target.animate()
             .alpha(1f)
             .translationY(0f)
             .setDuration(durationMs)
-            .setInterpolator(DECELERATE_INTERPOLATOR)
+            .setInterpolator(if (isTv) SPRING_APPLE_GLIDE_INTERPOLATOR else DECELERATE_INTERPOLATOR)
             .withEndAction {
+                target.setLayerType(View.LAYER_TYPE_NONE, null)
                 target.alpha = 1f
                 target.translationY = 0f
             }

@@ -190,12 +190,17 @@ class FavoritesAdapter(
     class HeaderViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvTitle: TextView = itemView.findViewById(R.id.tv_favorites_section_title)
         private val tvCount: TextView = itemView.findViewById(R.id.tv_favorites_section_count)
+        private var lastBoundTitle: String? = null
+        private var lastBoundCount: Int = -1
 
         fun bind(item: FavoriteListItem.Header) {
-            ArabicTypography.setText(tvTitle, item.title, bold = true)
-            val countStr = item.count.toString()
-            if (tvCount.text != countStr) {
-                tvCount.text = countStr
+            if (lastBoundTitle != item.title) {
+                lastBoundTitle = item.title
+                ArabicTypography.setText(tvTitle, item.title, bold = true)
+            }
+            if (lastBoundCount != item.count) {
+                lastBoundCount = item.count
+                tvCount.text = item.count.toString()
             }
         }
     }
@@ -214,6 +219,7 @@ class FavoritesAdapter(
 
         private var boundCategory: FavoriteCategory? = null
         private var boundStalkerFav: StalkerFavorite? = null
+        private var lastBoundName: String? = null
         private var lastVisualSignature: String? = null
 
         init {
@@ -278,14 +284,20 @@ class FavoritesAdapter(
             boundStalkerFav = null
             val cat = item.category
             boundCategory = cat
-            ArabicTypography.setText(tvName, item.displayTitle, bold = true)
+            if (lastBoundName != item.displayTitle) {
+                lastBoundName = item.displayTitle
+                ArabicTypography.setText(tvName, item.displayTitle, bold = true)
+            }
             applyPalette(cat.colorKey, cat.isAllChannels)
         }
 
         fun bindStalker(fav: StalkerFavorite) {
             boundCategory = null
             boundStalkerFav = fav
-            ArabicTypography.setText(tvName, fav.name, bold = true)
+            if (lastBoundName != fav.name) {
+                lastBoundName = fav.name
+                ArabicTypography.setText(tvName, fav.name, bold = true)
+            }
             applyPalette(fav.colorKey, isAllChannels = false)
         }
     }
@@ -299,6 +311,9 @@ class FavoritesAdapter(
         private var boundChannel: Channel? = null
         private var boundStalkerFav: StalkerFavorite? = null
         private var lastBoundFavorite: Boolean? = null
+        private var lastBoundName: String? = null
+        private var lastBoundLogoUrl: String? = null
+        private var lastBoundHeaders: Map<String, String>? = null
 
         init {
             FocusUtils.applyFocusHighlight(cardRoot, scale = 1.0f, elevationDp = 0f)
@@ -357,17 +372,31 @@ class FavoritesAdapter(
         fun bind(channel: Channel) {
             boundStalkerFav = null
             boundChannel = channel
-            ArabicTypography.setText(tvName, channel.name, bold = true)
+            if (lastBoundName != channel.name) {
+                lastBoundName = channel.name
+                ArabicTypography.setText(tvName, channel.name, bold = true)
+            }
             applyFavoriteChrome(channel.isFavorite)
-            TvImageLoader.get(itemView.context).load(ivLogo, channel.logoUrl, persistInStorage = true)
+            if (lastBoundLogoUrl != channel.logoUrl || lastBoundHeaders != null) {
+                lastBoundLogoUrl = channel.logoUrl
+                lastBoundHeaders = null
+                TvImageLoader.get(itemView.context).load(ivLogo, channel.logoUrl, persistInStorage = true)
+            }
         }
 
         fun bindStalker(item: FavoriteListItem.StalkerChannelItem) {
             boundChannel = null
             boundStalkerFav = item.favorite
-            ArabicTypography.setText(tvName, item.favorite.name, bold = true)
+            if (lastBoundName != item.favorite.name) {
+                lastBoundName = item.favorite.name
+                ArabicTypography.setText(tvName, item.favorite.name, bold = true)
+            }
             applyFavoriteChrome(true)
-            TvImageLoader.get(itemView.context).loadPoster(ivLogo, item.favorite.logoUrl, item.headers, persistInStorage = true)
+            if (lastBoundLogoUrl != item.favorite.logoUrl || lastBoundHeaders != item.headers) {
+                lastBoundLogoUrl = item.favorite.logoUrl
+                lastBoundHeaders = item.headers
+                TvImageLoader.get(itemView.context).loadPoster(ivLogo, item.favorite.logoUrl, item.headers, persistInStorage = true)
+            }
         }
 
         private fun applyFavoriteChrome(isFav: Boolean) {
@@ -384,6 +413,8 @@ class FavoritesAdapter(
         fun recycle() {
             boundChannel = null
             boundStalkerFav = null
+            lastBoundLogoUrl = null
+            lastBoundHeaders = null
             TvImageLoader.get(itemView.context).clear(ivLogo)
         }
     }
@@ -396,6 +427,9 @@ class FavoritesAdapter(
         private val ivFavStar: ImageView = itemView.findViewById(R.id.iv_media_fav_star)
         private var boundStalkerFav: StalkerFavorite? = null
         private var lastBadgeText: String? = null
+        private var lastBoundName: String? = null
+        private var lastBoundLogoUrl: String? = null
+        private var lastBoundHeaders: Map<String, String>? = null
         private var chromeInitialized = false
 
         init {
@@ -440,7 +474,10 @@ class FavoritesAdapter(
         fun bind(item: FavoriteListItem.StalkerMediaPosterItem) {
             val fav = item.favorite
             boundStalkerFav = fav
-            ArabicTypography.setText(tvTitle, fav.name, bold = true)
+            if (lastBoundName != fav.name) {
+                lastBoundName = fav.name
+                ArabicTypography.setText(tvTitle, fav.name, bold = true)
+            }
             val badgeText = when (fav.itemKind) {
                 StalkerItemKind.SHOW -> "SHOW"
                 StalkerItemKind.MOVIE -> "MOVIE"
@@ -457,11 +494,17 @@ class FavoritesAdapter(
                 cardRoot.setBackgroundResource(R.drawable.bg_card_channel_fav)
                 ivFavStar.visibility = View.GONE
             }
-            TvImageLoader.get(itemView.context).loadPoster(ivPoster, fav.logoUrl, item.headers, persistInStorage = true)
+            if (lastBoundLogoUrl != fav.logoUrl || lastBoundHeaders != item.headers) {
+                lastBoundLogoUrl = fav.logoUrl
+                lastBoundHeaders = item.headers
+                TvImageLoader.get(itemView.context).loadPoster(ivPoster, fav.logoUrl, item.headers, persistInStorage = true)
+            }
         }
 
         fun recycle() {
             boundStalkerFav = null
+            lastBoundLogoUrl = null
+            lastBoundHeaders = null
             TvImageLoader.get(itemView.context).clear(ivPoster)
         }
     }
