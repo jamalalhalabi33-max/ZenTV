@@ -349,7 +349,7 @@ class FastStreamFixingEngine(
         const val CHECK_INTERVAL_MS = 150L
         const val ULTRA_FAST_CHECK_INTERVAL_MS = 16L
         const val STUCK_THRESHOLD_MS = 450L
-        const val ULTRA_FAST_BUFFER_STALL_MS = 180L
+        const val ULTRA_FAST_BUFFER_STALL_MS = 280L
         const val EXTENDED_STALL_THRESHOLD_MS = 1_600L
         const val COOLDOWN_MS = 5_000L
         const val HEALTHY_PLAYBACK_RESET_MS = 6_000L
@@ -360,8 +360,8 @@ class FastStreamFixingEngine(
         const val FPS_SAMPLE_WINDOW_MS = 2_000L
         const val FPS_SAMPLE_GAP_RESET_MS = 250L
         const val MIN_FPS_SAMPLE_FRAMES = 15
-        const val VSYNC_GUARD_MS = 25L
-        const val NORMAL_JITTER_MARGIN_MS = 55L
+        const val VSYNC_GUARD_MS = 38L
+        const val NORMAL_JITTER_MARGIN_MS = 90L
         const val MIN_ULTRA_FAST_THRESHOLD_MS = 140L
         const val MAX_ULTRA_FAST_THRESHOLD_MS = 320L
     }

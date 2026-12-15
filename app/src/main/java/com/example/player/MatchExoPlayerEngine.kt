@@ -208,7 +208,7 @@ class MatchExoPlayerEngine(
             setAllowedVideoJoiningTimeMs(10_000L)
             setEnableDecoderFallback(true)
             setMediaCodecSelector(buildCodecSelector())
-            if (!forceSoftwareVideo && !isTvDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!forceSoftwareVideo && !PlayerStreamHelpers.isAmlogicSoC() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 forceEnableMediaCodecAsynchronousQueueing()
             }
         }

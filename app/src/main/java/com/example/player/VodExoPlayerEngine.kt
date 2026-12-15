@@ -187,6 +187,9 @@ class VodExoPlayerEngine(
             )
             setEnableDecoderFallback(true)
             setMediaCodecSelector(buildCodecSelector())
+            if (!forceSoftwareVideo && !PlayerStreamHelpers.isAmlogicSoC() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                forceEnableMediaCodecAsynchronousQueueing()
+            }
         }
 
         val audioAttributes = AudioAttributes.Builder()

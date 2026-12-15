@@ -61,6 +61,10 @@ object ZenMotion {
     // Core CSS/Material/UIKit curves (singletons = zero allocation)
     val DECELERATE_INTERPOLATOR: Interpolator = PathInterpolator(0.2f, 0f, 0f, 1f)
     val EASE_OUT_INTERPOLATOR: Interpolator = PathInterpolator(0f, 0f, 0.58f, 1f)
+    val CUBIC_BEZIER_GLIDE_INTERPOLATOR: Interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+    val EASE_IN_OUT_INTERPOLATOR: Interpolator = PathInterpolator(0.42f, 0f, 0.58f, 1f)
+    // Precomputed 65-entry ease-in-out -> CubicBezier(0.22, 1, 0.36, 1) LUT (0 allocs per frame, calm launch + velvety glide settle)
+    val MOBILE_NAV_GLIDE_INTERPOLATOR: Interpolator = MobileNavGlideInterpolator()
 
     // Precomputed spring curve presets matching bounce / damping / physics parameters
     val SPRING_SMOOTH_INTERPOLATOR: Interpolator = DampedSpringInterpolator(
@@ -231,6 +235,65 @@ object ZenMotion {
                 val w = -r1
                 1f - exp(-w * sec) * (1f + w * sec)
             }
+        }
+
+        override fun getInterpolation(input: Float): Float {
+            if (input <= 0f) return 0f
+            if (input >= 1f) return 1f
+            val scaled = input * LUT_STEPS
+            val idx = scaled.toInt().coerceIn(0, LUT_STEPS - 1)
+            val frac = scaled - idx
+            val v0 = lut[idx]
+            return v0 + (lut[idx + 1] - v0) * frac
+        }
+    }
+
+    /**
+     * Smooth ease-in-out -> CubicBezier(0.22, 1, 0.36, 1) curve backed by a 65-entry LUT:
+     * keeps the exact animation duration while slowing the initial launch and feathering
+     * the tail settle with zero overshoot and zero per-frame allocations or exp() math.
+     */
+    class MobileNavGlideInterpolator : Interpolator {
+        private val lut = FloatArray(LUT_STEPS + 1)
+
+        init {
+            lut[0] = 0f
+            var prev = 0f
+            for (i in 1 until LUT_STEPS) {
+                val x = i.toFloat() / LUT_STEPS
+                val easeInOut = solveCubicBezierY(x, 0.42f, 0f, 0.58f, 1f)
+                val appleCubicOut = solveCubicBezierY(x, 0.22f, 1f, 0.36f, 1f)
+                // Smoothstep weight transitions gently from ease-in launch into (0.22, 1, 0.36, 1) tail settle
+                val w = (x * x * (3f - 2f * x)) * 0.72f
+                val blended = (easeInOut + (appleCubicOut - easeInOut) * w).coerceIn(prev, 1f)
+                lut[i] = blended
+                prev = blended
+            }
+            lut[LUT_STEPS] = 1f
+        }
+
+        private fun sampleCubic(u: Float, p1: Float, p2: Float): Float {
+            val inv = 1f - u
+            return 3f * inv * inv * u * p1 + 3f * inv * u * u * p2 + u * u * u
+        }
+
+        private fun sampleCubicDeriv(u: Float, p1: Float, p2: Float): Float {
+            val inv = 1f - u
+            return 3f * inv * inv * p1 + 6f * inv * u * (p2 - p1) + 3f * u * u * (1f - p2)
+        }
+
+        private fun solveCubicBezierY(x: Float, x1: Float, y1: Float, x2: Float, y2: Float): Float {
+            var lo = 0f
+            var hi = 1f
+            var u = x
+            for (iter in 0 until 8) {
+                val err = sampleCubic(u, x1, x2) - x
+                if (abs(err) < 1e-5f) break
+                val d = sampleCubicDeriv(u, x1, x2)
+                u = if (abs(d) > 1e-5f) (u - err / d).coerceIn(lo, hi) else 0.5f * (lo + hi)
+                if (sampleCubic(u, x1, x2) < x) lo = u else hi = u
+            }
+            return sampleCubic(u, y1, y2)
         }
 
         override fun getInterpolation(input: Float): Float {

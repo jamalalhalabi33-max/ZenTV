@@ -112,7 +112,6 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        applyMobileLandscapeOrientation()
         setupCleanEdgeToEdge()
         installScopedPlaybackExceptionGuard()
 
@@ -182,15 +181,8 @@ class PlayerActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        applyMobileLandscapeOrientation()
         setupCleanEdgeToEdge()
         startPlaybackFromIntent(intent)
-    }
-
-    private fun applyMobileLandscapeOrientation() {
-        if (!MobileScreenHelper.isTelevisionDevice(this)) {
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        }
     }
 
     private fun startPlaybackFromIntent(targetIntent: Intent?) {
@@ -780,11 +772,13 @@ class PlayerActivity : AppCompatActivity() {
             exoPlayer.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
                     firstLiveFrameRendered = true
-                    val rawFps = exoPlayer.videoFormat?.frameRate ?: 0f
-                    if (settings.autoFrameRate && rawFps > 0f) {
-                        rawSurfaceView?.post {
-                            if (!isFinishing && !isDestroyed) {
-                                afrHelper?.applyFrameRate(rawFps, rawSurfaceView?.holder?.surface)
+                    if (currentVideoWidth > 0 && settings.autoFrameRate) {
+                        val rawFps = exoPlayer.videoFormat?.frameRate ?: 0f
+                        if (rawFps > 0f && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                            rawSurfaceView?.post {
+                                if (!isFinishing && !isDestroyed) {
+                                    afrHelper?.applyFrameRate(rawFps, rawSurfaceView?.holder?.surface)
+                                }
                             }
                         }
                     }
@@ -800,7 +794,7 @@ class PlayerActivity : AppCompatActivity() {
                             videoSize.pixelWidthHeightRatio
                         )
                         val rawFps = exoPlayer.videoFormat?.frameRate ?: 0f
-                        if (firstLiveFrameRendered && settings.autoFrameRate && rawFps > 0f) {
+                        if (settings.autoFrameRate && rawFps > 0f) {
                             afrHelper?.applyFrameRate(rawFps, rawSurfaceView?.holder?.surface)
                         }
                     }

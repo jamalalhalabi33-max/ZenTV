@@ -1323,24 +1323,33 @@ struct TsSegmentAssembler {
     carry: Vec<u8>,
     current_buf: Vec<u8>,
     seg_started_at: Instant,
+    wait_key_started_at: Instant,
     next_discontinuity: bool,
+    has_started_keyframe: bool,
     last_pat: Option<[u8; 188]>,
     last_pmt: Option<[u8; 188]>,
     pmt_pid: Option<u16>,
+    video_pid: Option<u16>,
+    video_stream_type: u8,
     has_pat_in_current: bool,
     has_pmt_in_current: bool,
 }
 
 impl TsSegmentAssembler {
     fn new() -> Self {
+        let now = Instant::now();
         Self {
             carry: Vec::with_capacity(4096),
             current_buf: Vec::with_capacity(512 * 1024),
-            seg_started_at: Instant::now(),
+            seg_started_at: now,
+            wait_key_started_at: now,
             next_discontinuity: false,
+            has_started_keyframe: false,
             last_pat: None,
             last_pmt: None,
             pmt_pid: None,
+            video_pid: None,
+            video_stream_type: 0,
             has_pat_in_current: false,
             has_pmt_in_current: false,
         }
@@ -1348,6 +1357,8 @@ impl TsSegmentAssembler {
 
     fn mark_discontinuity(&mut self) {
         self.next_discontinuity = true;
+        self.has_started_keyframe = false;
+        self.wait_key_started_at = Instant::now();
         self.carry.clear();
     }
 
@@ -1388,6 +1399,7 @@ impl TsSegmentAssembler {
         let pusi = (pkt[1] & 0x40) != 0;
         let pid = (((pkt[1] & 0x1F) as u16) << 8) | (pkt[2] as u16);
         let afc = (pkt[3] >> 4) & 0x03;
+        let has_payload = afc == 1 || afc == 3;
 
         let mut is_random_access = false;
         let mut payload_offset = 4usize;
@@ -1402,7 +1414,7 @@ impl TsSegmentAssembler {
             payload_offset = 5usize.saturating_add(af_len).min(188);
         }
 
-        // Track PAT (PID 0x0000) and PMT PID so every emitted segment is independently decodable
+        // Track PAT (PID 0x0000) and PMT PID + Video stream PID so every emitted segment begins cleanly
         if pid == 0x0000 {
             self.last_pat = Some(*pkt);
             if let Some(discovered_pmt) = parse_pat_pmt_pid(pkt, pusi, payload_offset) {
@@ -1410,6 +1422,34 @@ impl TsSegmentAssembler {
             }
         } else if Some(pid) == self.pmt_pid {
             self.last_pmt = Some(*pkt);
+            if let Some((v_pid, v_type)) = parse_pmt_video_stream(pkt, pusi, payload_offset) {
+                self.video_pid = Some(v_pid);
+                self.video_stream_type = v_type;
+            }
+        }
+
+        let is_video_pkt = self.video_pid == Some(pid);
+        let is_video_keyframe = has_payload
+            && pusi
+            && is_video_keyframe_packet(
+                pkt,
+                payload_offset,
+                self.video_pid,
+                self.video_stream_type,
+                is_video_pkt,
+            );
+        let is_sync_boundary = is_random_access || is_video_keyframe;
+
+        if !self.has_started_keyframe {
+            if pid == 0x0000 || Some(pid) == self.pmt_pid {
+                return;
+            }
+            if is_sync_boundary || self.wait_key_started_at.elapsed().as_millis() >= 2_500 {
+                self.has_started_keyframe = true;
+                self.seg_started_at = Instant::now();
+            } else {
+                return;
+            }
         }
 
         let elapsed = self.seg_started_at.elapsed().as_millis();
@@ -1417,15 +1457,15 @@ impl TsSegmentAssembler {
 
         let should_cut = if cur_len >= MAX_SEGMENT_BYTES {
             true
-        } else if elapsed >= HARD_CUT_SEGMENT_MS && cur_len >= 188 * 20 {
-            true
         } else if elapsed >= MIN_KEYFRAME_SEGMENT_MS
             && cur_len >= 188 * 20
-            && (is_random_access || (pid == 0x0000 && pusi))
+            && is_sync_boundary
         {
             true
+        } else if elapsed >= 4_500 && cur_len >= 188 * 20 && pusi {
+            true
         } else {
-            elapsed >= TARGET_SEGMENT_MS && cur_len >= 188 * 20 && pusi
+            elapsed >= HARD_CUT_SEGMENT_MS.max(5_500) && cur_len >= 188 * 20
         };
 
         if should_cut {
@@ -1534,4 +1574,87 @@ fn parse_pat_pmt_pid(pkt: &[u8; 188], pusi: bool, payload_offset: usize) -> Opti
         pos += 4;
     }
     None
+}
+
+fn parse_pmt_video_stream(pkt: &[u8; 188], pusi: bool, payload_offset: usize) -> Option<(u16, u8)> {
+    if !pusi || payload_offset >= 188 {
+        return None;
+    }
+    let pointer = pkt[payload_offset] as usize;
+    let table_start = payload_offset + 1 + pointer;
+    if table_start + 12 >= 188 || pkt[table_start] != 0x02 {
+        return None;
+    }
+    let sec_len = (((pkt[table_start + 1] & 0x0F) as usize) << 8) | (pkt[table_start + 2] as usize);
+    let sec_end = (table_start + 3 + sec_len).saturating_sub(4).min(188);
+    let prog_info_len = (((pkt[table_start + 10] & 0x0F) as usize) << 8) | (pkt[table_start + 11] as usize);
+    let mut pos = table_start + 12 + prog_info_len;
+    while pos + 5 <= sec_end {
+        let stream_type = pkt[pos];
+        let elem_pid = (((pkt[pos + 1] & 0x1F) as u16) << 8) | (pkt[pos + 2] as u16);
+        let es_info_len = (((pkt[pos + 3] & 0x0F) as usize) << 8) | (pkt[pos + 4] as usize);
+        if matches!(stream_type, 0x1B | 0x24 | 0x02 | 0x01) {
+            return Some((elem_pid, stream_type));
+        }
+        pos += 5 + es_info_len;
+    }
+    None
+}
+
+fn is_video_keyframe_packet(
+    pkt: &[u8; 188],
+    payload_offset: usize,
+    known_video_pid: Option<u16>,
+    video_stream_type: u8,
+    is_known_video_pid: bool,
+) -> bool {
+    if payload_offset + 12 >= 188 {
+        return false;
+    }
+    if pkt[payload_offset] != 0x00 || pkt[payload_offset + 1] != 0x00 || pkt[payload_offset + 2] != 0x01 {
+        return false;
+    }
+    let stream_id = pkt[payload_offset + 3];
+    if !(0xE0..=0xEF).contains(&stream_id) {
+        return false;
+    }
+    if known_video_pid.is_some() && !is_known_video_pid {
+        return false;
+    }
+    let pes_header_len = pkt[payload_offset + 8] as usize;
+    let es_start = payload_offset + 9 + pes_header_len;
+    if es_start + 4 >= 188 {
+        return false;
+    }
+    let mut i = es_start;
+    while i + 3 < 188 {
+        if pkt[i] == 0x00 && pkt[i + 1] == 0x00 && pkt[i + 2] == 0x01 {
+            let nal_hdr = pkt[i + 3];
+            match video_stream_type {
+                0x1B => {
+                    let avc = nal_hdr & 0x1F;
+                    if avc == 5 || avc == 7 {
+                        return true;
+                    }
+                }
+                0x24 => {
+                    let hevc = (nal_hdr >> 1) & 0x3F;
+                    if (16..=21).contains(&hevc) || hevc == 32 || hevc == 33 {
+                        return true;
+                    }
+                }
+                _ => {
+                    let avc = nal_hdr & 0x1F;
+                    let hevc = (nal_hdr >> 1) & 0x3F;
+                    if avc == 5 || avc == 7 || (16..=21).contains(&hevc) || hevc == 32 || hevc == 33 {
+                        return true;
+                    }
+                }
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    false
 }

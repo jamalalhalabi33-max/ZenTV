@@ -148,8 +148,8 @@ internal object PlayerStreamHelpers {
         profile: PlaybackCapProfile,
         preferUniversal8Bit: Boolean
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isAmlogicSoC() && !profile.isTvDevice) {
-            // Priority 0 = realtime decoding clock on mobile without disturbing TV HDMI HAL scheduling
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isAmlogicSoC()) {
+            // Priority 0 = realtime VPU decode clock for smooth 50/60fps & HEVC decoding on non-Amlogic devices
             runCatching { mf.setInteger(MediaFormat.KEY_PRIORITY, 0) }
         }
         if (profile.isTvDevice) {
@@ -160,14 +160,15 @@ internal object PlayerStreamHelpers {
                 mf.setInteger(MediaFormat.KEY_MAX_WIDTH, safeMaxW)
                 mf.setInteger(MediaFormat.KEY_MAX_HEIGHT, safeMaxH)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && profile.isConstrainedHardware) {
-                // Disable aggressive low-latency decoder clock boosting to reduce thermal throttling on Stick 1080
+            val isHevc = format.sampleMimeType.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && profile.isConstrainedHardware && !isHevc) {
+                // Keep HEVC free to schedule frame reordering cleanly while capping non-HEVC constrained clocks
                 runCatching { mf.setInteger(MediaFormat.KEY_LOW_LATENCY, 0) }
             }
         }
-        val stripHdr = preferUniversal8Bit ||
-            (profile.forceSdrToneMapBypass && ColorInfo.isTransferHdr(format.colorInfo))
-        if (stripHdr && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        // Only strip HDR metadata when recovering (preferUniversal8Bit); forcing BT709 on Tier 0 causes
+        // surface format mismatch glitches during the first 1-3s on HLG/HDR10 live streams.
+        if (preferUniversal8Bit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     if (mf.containsKey(MediaFormat.KEY_HDR_STATIC_INFO)) {

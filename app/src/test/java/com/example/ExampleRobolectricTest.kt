@@ -501,7 +501,7 @@ class ExampleRobolectricTest {
         val navTabs = portraitActivity.findViewById<android.widget.LinearLayout>(R.id.ll_nav_tabs_container)
         val railSearch = portraitActivity.findViewById<android.view.View>(R.id.ll_rail_search)
         val searchToggle = portraitActivity.findViewById<android.view.View>(R.id.btn_mobile_search_toggle)
-        val brandTitle = portraitActivity.findViewById<android.widget.TextView>(R.id.tv_brand_title)
+        val brandLogo = portraitActivity.findViewById<android.widget.ImageView>(R.id.iv_brand_logo)
         val navRail = portraitActivity.findViewById<android.widget.LinearLayout>(R.id.nav_rail)
         val mainContent = portraitActivity.findViewById<android.view.View>(R.id.main_content_container)
         val topBar = portraitActivity.findViewById<android.view.View>(R.id.content_top_bar)
@@ -512,20 +512,28 @@ class ExampleRobolectricTest {
         val channelsRv = portraitActivity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_channels)
         val favRv = portraitActivity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_favorites)
 
-        // Default Robolectric mobile screen is portrait (~320x470dp) -> slim top header + bold bottom navigation bar
+        // Default Robolectric mobile screen is portrait (~320x470dp) -> transparent top header + floating bottom dock
+        val overlay = portraitActivity.findViewById<android.widget.FrameLayout>(R.id.fl_portrait_overlay)
+        val searchSlot = portraitActivity.findViewById<android.view.ViewGroup>(R.id.fl_mobile_search_slot)
         val density = portraitActivity.resources.displayMetrics.density
         val scaledDensity = portraitActivity.resources.displayMetrics.scaledDensity
         assertEquals(android.widget.LinearLayout.VERTICAL, root.orientation)
+        assertEquals(android.view.View.VISIBLE, overlay.visibility)
         assertEquals(android.view.View.VISIBLE, mobileTopChrome.visibility)
-        assertEquals(0, root.indexOfChild(mobileTopChrome))
-        assertEquals(1, root.indexOfChild(mainContent))
-        assertEquals("Nav tabs must sit as bottom navigation bar on mobile portrait", 2, root.indexOfChild(navRail))
+        assertNull("Portrait top bar background must be transparent", mobileTopChrome.background)
+        assertEquals(0, overlay.indexOfChild(mainContent))
+        assertEquals(1, overlay.indexOfChild(mobileTopChrome))
+        assertEquals("Nav tabs must float over content in portrait overlay", 2, overlay.indexOfChild(navRail))
+        val navLp = navRail.layoutParams as android.widget.FrameLayout.LayoutParams
+        assertTrue("Floating nav must stay inset from side edges", navLp.leftMargin >= (10f * density).toInt())
+        assertTrue("Floating nav must stay inset from bottom edge", navLp.bottomMargin >= (10f * density).toInt())
         assertEquals(android.widget.LinearLayout.HORIZONTAL, navTabs.orientation)
-        assertTrue("Bottom nav pill height must be bold (>= 60dp)", homeTab.layoutParams.height >= (60f * density).toInt())
-        assertTrue("Bottom nav icon must be bold (>= 24dp)", homeIcon.layoutParams.width >= (24f * density).toInt())
-        assertTrue("Bottom nav label text size must be bold (>= 11.5sp)", homeLabel.textSize >= 11.5f * scaledDensity)
-        assertTrue("Mobile ZenTV brand logo must be prominent (>= 26sp)", brandTitle.textSize >= 26f * scaledDensity)
-        assertSame("Home Add square stays integrated inside content_top_bar", topBar, addBtn.parent)
+        assertTrue("Bottom nav pill height must be comfortable (>= 52dp)", homeTab.layoutParams.height >= (52f * density).toInt())
+        assertTrue("Bottom nav icon must be crisp (>= 20dp)", homeIcon.layoutParams.width >= (20f * density).toInt())
+        assertTrue("Bottom nav label text size must be readable (>= 11sp)", homeLabel.textSize >= 11f * scaledDensity)
+        assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER, brandLogo.scaleType)
+        assertTrue("Mobile ZenTV brand logo must be prominent (>= 42dp high)", brandLogo.layoutParams.height >= (42f * density).toInt())
+        assertSame("Portrait Home Add button sits beside search inside fl_mobile_search_slot", searchSlot, addBtn.parent)
         assertEquals(android.view.View.GONE, addBtn.visibility)
         assertEquals(2, (channelsRv.layoutManager as androidx.recyclerview.widget.GridLayoutManager).spanCount)
         assertEquals(2, (favRv.layoutManager as androidx.recyclerview.widget.GridLayoutManager).spanCount)
@@ -555,13 +563,14 @@ class ExampleRobolectricTest {
         portraitActivity.onConfigurationChanged(landscapeConfig)
 
         assertEquals(android.widget.LinearLayout.HORIZONTAL, root.orientation)
+        assertEquals(android.view.View.GONE, overlay.visibility)
         assertEquals(android.view.View.GONE, mobileTopChrome.visibility)
         assertEquals(1, root.indexOfChild(navRail))
         assertEquals(2, root.indexOfChild(mainContent))
         assertEquals(android.widget.LinearLayout.VERTICAL, navTabs.orientation)
         assertEquals(android.view.View.GONE, searchToggle.visibility)
         assertEquals(android.view.View.VISIBLE, railSearch.visibility)
-        assertSame("Home Add square stays in content_top_bar across orientation changes", topBar, addBtn.parent)
+        assertSame("Home Add square restores into content_top_bar in landscape", topBar, addBtn.parent)
         assertEquals(3, (channelsRv.layoutManager as androidx.recyclerview.widget.GridLayoutManager).spanCount)
         assertEquals(6, (favRv.layoutManager as androidx.recyclerview.widget.GridLayoutManager).spanCount)
 
@@ -584,12 +593,13 @@ class ExampleRobolectricTest {
         val navRail = tvActivity.findViewById<android.widget.LinearLayout>(R.id.nav_rail)
         val topBar = tvActivity.findViewById<android.view.View>(R.id.content_top_bar)
         val addBtn = tvActivity.findViewById<android.view.View>(R.id.btn_add_playlist)
-        val brandTitle = tvActivity.findViewById<android.widget.TextView>(R.id.tv_brand_title)
+        val brandLogo = tvActivity.findViewById<android.widget.ImageView>(R.id.iv_brand_logo)
         val expected222dp = (222 * tvActivity.resources.displayMetrics.density).toInt()
 
         assertEquals(android.widget.LinearLayout.HORIZONTAL, root.orientation)
         assertEquals(expected222dp, navRail.layoutParams.width)
-        assertTrue("TV ZenTV logo must be enlarged (>= 28sp)", brandTitle.textSize >= 28f * tvActivity.resources.displayMetrics.scaledDensity)
+        assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER, brandLogo.scaleType)
+        assertTrue("TV ZenTV logo must be enlarged (>= 140dp wide)", brandLogo.layoutParams.width >= (140 * tvActivity.resources.displayMetrics.density).toInt())
         assertSame(topBar, addBtn.parent)
     }
 
@@ -3105,8 +3115,8 @@ class ExampleRobolectricTest {
             vodIntent
         ).setup()
         assertEquals(
-            "Mobile built-in video player must lock to sensor landscape",
-            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE,
+            "Mobile built-in video player must not lock orientation",
+            android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
             mobileController.get().requestedOrientation
         )
         mobileController.pause().stop().destroy()
@@ -3126,15 +3136,17 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `single square Add button lives inside Home top bar without duplicate center or sidebar add buttons`() {
+    fun `single square Add button lives beside search in portrait Home header and inside top bar on TV`() {
         val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()
         val addBtn = activity.findViewById<android.view.View>(R.id.btn_add_playlist)
-        val topBar = activity.findViewById<android.view.ViewGroup>(R.id.content_top_bar)
+        val searchSlot = activity.findViewById<android.view.ViewGroup>(R.id.fl_mobile_search_slot)
+        val searchToggle = activity.findViewById<android.view.View>(R.id.btn_mobile_search_toggle)
+        val clearBtn = activity.findViewById<android.view.View>(R.id.btn_clear_search)
         val navRail = activity.findViewById<android.view.ViewGroup>(R.id.nav_rail)
         val emptyLayout = activity.findViewById<android.view.ViewGroup>(R.id.layout_playlist_empty)
 
         assertNotNull(addBtn)
-        assertSame(topBar, addBtn.parent)
+        assertSame(searchSlot, addBtn.parent)
         assertEquals(addBtn.layoutParams.width, addBtn.layoutParams.height)
         assertEquals("Empty state must not contain duplicate Add buttons", 3, emptyLayout.childCount)
         assertNull("Sidebar must not contain an Add button child", navRail.findViewById<android.view.View>(R.id.btn_add_playlist))
@@ -3146,6 +3158,14 @@ class ExampleRobolectricTest {
         activity.findViewById<android.view.View>(R.id.nav_tab_settings).performClick()
         assertEquals(android.view.View.GONE, addBtn.visibility)
         activity.findViewById<android.view.View>(R.id.nav_tab_home).performClick()
+        assertEquals(android.view.View.VISIBLE, addBtn.visibility)
+
+        // Expanding search in portrait Home root hides the adjacent Add button and restores it on collapse
+        searchToggle.performClick()
+        (activity.mobileSearchAnimator as? android.animation.ValueAnimator)?.end()
+        assertEquals(android.view.View.GONE, addBtn.visibility)
+        clearBtn.performClick()
+        (activity.mobileSearchAnimator as? android.animation.ValueAnimator)?.end()
         assertEquals(android.view.View.VISIBLE, addBtn.visibility)
     }
 
@@ -3234,11 +3254,9 @@ class ExampleRobolectricTest {
         // Favorites: no tab title bar
         assertEquals(android.view.View.GONE, topBar.visibility)
 
-        // Home root: Add visible on top-right, no "Home" tab name shown
+        // Portrait Home root: content_top_bar is hidden while floating Add stays beside search in top chrome
         activity.findViewById<android.view.View>(R.id.nav_tab_home).performClick()
-        assertEquals(android.view.View.VISIBLE, topBar.visibility)
-        assertEquals(android.view.View.INVISIBLE, titleGroup.visibility)
-        assertEquals("", titleView.text.toString())
+        assertEquals(android.view.View.GONE, topBar.visibility)
         assertEquals(android.view.View.VISIBLE, addBtn.visibility)
 
         // Settings: no tab title bar
@@ -6301,16 +6319,15 @@ class ExampleRobolectricTest {
     fun `TV sidebar balances equal logo spacers, single-instance settings popups, and clean copy`() {
         val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()
         val navRail = activity.findViewById<android.widget.LinearLayout>(R.id.nav_rail)
-        val brandTitle = activity.findViewById<android.widget.TextView>(R.id.tv_brand_title)
+        val brandLogo = activity.findViewById<android.widget.ImageView>(R.id.iv_brand_logo)
         val brandTopSpacer = activity.findViewById<android.view.View>(R.id.v_nav_brand_top_spacer)
         val topSpacer = activity.findViewById<android.view.View>(R.id.v_nav_top_spacer)
         val bottomSpacer = activity.findViewById<android.view.View>(R.id.v_nav_spacer)
         val homeEmpty = activity.findViewById<android.widget.TextView>(R.id.tv_playlist_empty_sub)
         val favEmpty = activity.findViewById<android.widget.TextView>(R.id.tv_favorites_empty_sub)
 
-        assertEquals("ZenTV", brandTitle.text.toString())
-        val spans = (brandTitle.text as android.text.Spanned).getSpans(3, 5, android.text.style.MetricAffectingSpan::class.java)
-        assertTrue("TV portion of ZenTV logo must have subtle italic skew span", spans.isNotEmpty())
+        assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER, brandLogo.scaleType)
+        assertTrue(brandLogo.adjustViewBounds)
         assertEquals(android.view.View.VISIBLE, brandTopSpacer.visibility)
         assertEquals(android.view.View.VISIBLE, topSpacer.visibility)
         assertEquals(android.view.View.VISIBLE, bottomSpacer.visibility)
@@ -6328,8 +6345,8 @@ class ExampleRobolectricTest {
         )
         assertTrue("Bottom spacer must sit larger so nav block sits comfortably higher", bottomSpacer.height > topSpacer.height)
 
-        assertEquals("Get started by adding a Playlist or Stalker Portal.", homeEmpty.text.toString())
-        assertEquals("Press and hold a channel or category to add it to your favorites.", favEmpty.text.toString())
+        assertEquals("Select + to add a playlist or Stalker portal.", homeEmpty.text.toString())
+        assertEquals("Hold any channel or category to save it here.", favEmpty.text.toString())
 
         // Calling Start screen picker twice must keep only one dialog open
         val showStarter = MainActivity::class.java.getDeclaredMethod("showStarterTabPickerDialog").apply { isAccessible = true }
@@ -6693,9 +6710,9 @@ class ExampleRobolectricTest {
             R.style.Theme_ZenTV
         )
         val root = android.view.LayoutInflater.from(context).inflate(R.layout.activity_main, null, false)
-        val brand = root.findViewById<android.widget.TextView>(R.id.tv_brand_title)
-        assertTrue("Brand TextView must keep font padding enabled so slanted V never clips", brand.includeFontPadding)
-        assertTrue(brand.paddingEnd >= 8)
+        val brand = root.findViewById<android.widget.ImageView>(R.id.iv_brand_logo)
+        assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER, brand.scaleType)
+        assertTrue("In-app logo must keep adjustViewBounds enabled to avoid cuts", brand.adjustViewBounds)
 
         val contentContainer = root.findViewById<android.view.View>(R.id.main_content_container)
         assertEquals(0, contentContainer.paddingBottom)
@@ -6717,7 +6734,7 @@ class ExampleRobolectricTest {
 
         // Verify portrait MainActivity keeps search slot INVISIBLE (preserving height & left logo anchor) on Matches tab
         val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()
-        val actBrand = activity.findViewById<android.widget.TextView>(R.id.tv_brand_title)
+        val actBrand = activity.findViewById<android.widget.ImageView>(R.id.iv_brand_logo)
         val searchSlot = activity.findViewById<android.view.View>(R.id.fl_mobile_search_slot)
         activity.findViewById<android.view.View>(R.id.nav_tab_home).performClick()
         val homeSearchVis = searchSlot.visibility
@@ -6728,7 +6745,11 @@ class ExampleRobolectricTest {
             android.view.View.INVISIBLE,
             searchSlot.visibility
         )
-        assertTrue(actBrand.includeFontPadding)
+        assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER, actBrand.scaleType)
+        val inAppLogoOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeResource(context.resources, R.drawable.ic_zen_inapp_logo, inAppLogoOpts)
+        assertEquals(1920, inAppLogoOpts.outWidth)
+        assertEquals(1080, inAppLogoOpts.outHeight)
         assertEquals(0, activity.findViewById<android.view.View>(R.id.main_content_container).paddingTop)
 
         // Verify 16:9 1920x1080 TV banner and 1080x1080 Pixel-safe mobile launcher foreground
@@ -6913,7 +6934,8 @@ class ExampleRobolectricTest {
             assertEquals("Home tab must never show rectangle skeleton overlay", android.view.View.GONE, layoutHomeSkeleton.visibility)
             assertNull("Portrait Smooth ON tab must not apply pressed-state flash background", navHome.background)
             assertEquals(
-                androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary),
+                "Destination tab label must stay muted on initial touch-down until glider approaches",
+                androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary),
                 tvNavHome.currentTextColor
             )
             assertEquals(android.view.View.GONE, iconPillHome.visibility)
@@ -6924,6 +6946,11 @@ class ExampleRobolectricTest {
             upEvent.recycle()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             assertFalse("Sliding pill animation must clear state after settling", activity.isNavPillAnimating)
+            assertEquals(
+                "Destination tab label must turn primary when glider arrives",
+                androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary),
+                tvNavHome.currentTextColor
+            )
             assertEquals(android.view.View.GONE, layoutHomeSkeleton.visibility)
             assertEquals(0f, slidingPill.translationX, 1.5f)
             assertEquals(1f, slidingPill.scaleX, 0.001f)
@@ -8030,5 +8057,92 @@ class ExampleRobolectricTest {
             com.example.player.StalkerHlsProxyManager.stopSession(sessionId)
             runCatching { mockServer.close() }
         }
+    }
+
+    @Test
+    fun `mobile glide interpolator blends smooth ease-in-out launch into cubic bezier settle`() {
+        val interp = com.example.ui.util.ZenMotion.MOBILE_NAV_GLIDE_INTERPOLATOR
+        assertEquals(0f, interp.getInterpolation(0f), 0.0001f)
+        assertEquals(1f, interp.getInterpolation(1f), 0.0001f)
+        val early = interp.getInterpolation(0.15f)
+        val mid = interp.getInterpolation(0.5f)
+        val late = interp.getInterpolation(0.85f)
+        assertTrue("Ease-in launch must start gently (< 0.25 at t=0.15), got $early", early < 0.25f)
+        assertTrue("Curve must advance monotonically ($early < $mid < $late)", early < mid && mid < late)
+        assertTrue("Cubic bezier tail must decelerate smoothly (>= 0.90 at t=0.85), got $late", late >= 0.90f)
+    }
+
+    @Test
+    fun `rankDecoderInfos prefers hardware HEVC decoders over software even with amlogicFix enabled`() {
+        val infos = listOf(
+            androidx.media3.exoplayer.mediacodec.MediaCodecInfo.newInstance(
+                "c2.android.hevc.decoder", "video/hevc", "video/hevc", null,
+                false, true, false, false, false
+            ),
+            androidx.media3.exoplayer.mediacodec.MediaCodecInfo.newInstance(
+                "OMX.amlogic.hevc.decoder.awesome", "video/hevc", "video/hevc", null,
+                true, false, true, false, true
+            ),
+            androidx.media3.exoplayer.mediacodec.MediaCodecInfo.newInstance(
+                "c2.mtk.hevc.decoder", "video/hevc", "video/hevc", null,
+                true, false, true, false, false
+            )
+        )
+        val ranked = com.example.player.ZeroStreamEngine.rankDecoderInfos(
+            rawInfos = infos,
+            mimeType = "video/hevc",
+            useSoftwareVideoFirst = false,
+            useSoftwareAudioFirst = false,
+            amlogicFix = true,
+            blacklistedCodecs = emptySet()
+        )
+        assertFalse("HW decoders must rank ahead of CPU software HEVC", com.example.player.ZeroStreamEngine.isSoftwareCodec(ranked[0]))
+        assertFalse("HW decoders must rank ahead of CPU software HEVC", com.example.player.ZeroStreamEngine.isSoftwareCodec(ranked[1]))
+        assertEquals("CPU software HEVC must be last fallback", "c2.android.hevc.decoder", ranked[2].name)
+    }
+
+    @Test
+    fun `ts assembler drops orphaned P-frame packets at open and starts cleanly on keyframe`() {
+        val assemblerCls = Class.forName("com.example.player.StalkerHlsProxyManager\$LocalFallbackHlsServer\$TsAssembler")
+        val ctor = assemblerCls.getDeclaredConstructor().apply { isAccessible = true }
+        val pushMethod = assemblerCls.getDeclaredMethod("push", ByteArray::class.java, Int::class.javaPrimitiveType).apply {
+            isAccessible = true
+        }
+        val startedField = assemblerCls.getDeclaredField("hasStartedKeyframe").apply { isAccessible = true }
+        val assembler = ctor.newInstance()
+
+        fun makeTsPacket(pid: Int, rai: Boolean = false, payload: ByteArray? = null): ByteArray {
+            val pkt = ByteArray(188) { 0xFF.toByte() }
+            pkt[0] = 0x47.toByte()
+            pkt[1] = (0x40 or ((pid shr 8) and 0x1F)).toByte() // PUSI=1
+            pkt[2] = (pid and 0xFF).toByte()
+            if (rai) {
+                pkt[3] = 0x30.toByte() // adaptation field + payload
+                pkt[4] = 1.toByte()
+                pkt[5] = 0x40.toByte() // RAI bit
+                if (payload != null) {
+                    System.arraycopy(payload, 0, pkt, 6, minOf(payload.size, 182))
+                }
+            } else {
+                pkt[3] = 0x10.toByte()
+                if (payload != null) {
+                    System.arraycopy(payload, 0, pkt, 4, minOf(payload.size, 184))
+                }
+            }
+            return pkt
+        }
+
+        // Feed orphaned P/B packets first -> assembler must stay gated waiting for keyframe
+        val orphanStream = java.io.ByteArrayOutputStream().apply {
+            repeat(5) { write(makeTsPacket(pid = 0x0101, rai = false)) }
+        }.toByteArray()
+        pushMethod.invoke(assembler, orphanStream, orphanStream.size)
+        assertFalse("Orphaned mid-GOP packets must stay gated before first keyframe", startedField.getBoolean(assembler))
+
+        // Feed H.264 IDR keyframe packet -> assembler unlocks immediately with zero startup datamoshing
+        val idrPesPayload = byteArrayOf(0x00, 0x00, 0x01, 0xE0.toByte(), 0x00, 0x00, 0x80.toByte(), 0x00, 0x00, 0x00, 0x00, 0x01, 0x65)
+        val keyPkt = makeTsPacket(pid = 0x0101, rai = false, payload = idrPesPayload)
+        pushMethod.invoke(assembler, keyPkt, keyPkt.size)
+        assertTrue("IDR Annex-B packet must unlock keyframe gate", startedField.getBoolean(assembler))
     }
 }

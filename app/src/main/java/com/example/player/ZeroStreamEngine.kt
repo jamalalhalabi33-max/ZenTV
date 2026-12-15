@@ -460,9 +460,9 @@ class ZeroStreamEngine(
             setAllowedVideoJoiningTimeMs(if (isTvDevice) 10_000L else 5_000L)
             setEnableDecoderFallback(true)
             setMediaCodecSelector(buildCodecSelector())
-            if (!isVodContent && !forceSoftwareVideo && !isTvDevice &&
+            if (!forceSoftwareVideo &&
                 (!settings.amlogicFix || !isRealAmlogic) &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
             ) {
                 forceEnableMediaCodecAsynchronousQueueing()
             }
@@ -1597,9 +1597,9 @@ class ZeroStreamEngine(
                 sw + hw
             } else if (amlogicFix && isVideo) {
                 val nonTunneledHw = eligible.filter { !it.tunneling && !isSoftwareCodec(it) }
+                val tunneledHw = eligible.filter { it.tunneling && !isSoftwareCodec(it) }
                 val sw = eligible.filter { isSoftwareCodec(it) }
-                val tunneled = eligible.filter { it.tunneling }
-                (nonTunneledHw + sw + tunneled).distinctBy { it.name }
+                (nonTunneledHw + tunneledHw + sw).distinctBy { it.name }
             } else {
                 val hw = eligible.filterNot { isSoftwareCodec(it) }
                 val sw = eligible.filter { isSoftwareCodec(it) }

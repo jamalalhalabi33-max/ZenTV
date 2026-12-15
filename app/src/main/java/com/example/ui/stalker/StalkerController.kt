@@ -466,9 +466,9 @@ class StalkerController(
                 if (e is CancellationException) throw e
                 progressLoading.visibility = View.GONE
                 val errDialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
-                    .setTitle("Portal Connection Issue")
+                    .setTitle(activity.getString(R.string.stalker_portal_error_title))
                     .setMessage(
-                        "Could not complete initial handshake with $portalUrl.\n\nReason: ${e.message ?: "Unreachable"}\n\nYou can save it anyway or edit the URL/MAC."
+                        "Couldn't connect to $portalUrl (${e.message ?: "unreachable"}). You can still save it or edit your details."
                     )
                     .setPositiveButton("Save Anyway") { d, _ ->
                         d.dismiss()
@@ -616,9 +616,9 @@ class StalkerController(
         updateAdapterImageHeaders(StalkerPortalClient.buildImageHeaders(portal))
 
         val sections = listOf(
-            StalkerListItem.SectionRow(StalkerMediaType.ITV, "Live Channels & TV Streams"),
-            StalkerListItem.SectionRow(StalkerMediaType.VOD, "On-Demand Feature Films"),
-            StalkerListItem.SectionRow(StalkerMediaType.SERIES, "Series, Seasons & Episodes")
+            StalkerListItem.SectionRow(StalkerMediaType.ITV, activity.getString(R.string.stalker_section_live_sub)),
+            StalkerListItem.SectionRow(StalkerMediaType.VOD, activity.getString(R.string.stalker_section_vod_sub)),
+            StalkerListItem.SectionRow(StalkerMediaType.SERIES, activity.getString(R.string.stalker_section_series_sub))
         )
         unfilteredSections = sections
         val displaySections = SearchMatcher.filterAndRank(sections, activeSearchQuery) {

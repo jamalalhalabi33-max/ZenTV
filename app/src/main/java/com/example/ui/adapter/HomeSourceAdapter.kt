@@ -124,7 +124,7 @@ class HomeSourceAdapter(
             }
             if (lastBoundType != playlist.sourceType) {
                 lastBoundType = playlist.sourceType
-                tvSub.text = "M3U ${playlist.sourceType} • Hold OK to rename"
+                tvSub.text = "M3U ${playlist.sourceType} • Hold to rename"
             }
             if (lastBoundCount != playlist.channelCount) {
                 lastBoundCount = playlist.channelCount

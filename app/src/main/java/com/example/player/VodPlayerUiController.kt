@@ -528,7 +528,7 @@ class VodPlayerUiController(
         val currentEngine = engine ?: return
         val tracks = currentEngine.getAudioTracks()
         if (tracks.isEmpty()) {
-            showErrorDialog("No audio tracks detected yet")
+            showErrorDialog(activity.getString(R.string.vod_no_audio_tracks))
             return
         }
 
@@ -616,9 +616,9 @@ class VodPlayerUiController(
         if (bestTextTrack == null && externalSubtitleUrl.isNullOrBlank() && currentEngine.liveCueBuffer.count() == 0) {
             val onlyBitmap = subTracks.any { it.isBitmapBased }
             val msg = if (onlyBitmap) {
-                "Only image-based (PGS/VobSub) subtitles found; text subtitles needed for translation"
+                activity.getString(R.string.vod_bitmap_subs_error)
             } else {
-                "No embedded or external text subtitles found on this video"
+                activity.getString(R.string.vod_no_text_subs_error)
             }
             showErrorDialog(msg)
             return

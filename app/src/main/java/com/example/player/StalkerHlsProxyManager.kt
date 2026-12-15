@@ -915,22 +915,28 @@ object StalkerHlsProxyManager {
             private val carry = ByteArrayOutputStream(4096)
             private val currentSeg = ByteArrayOutputStream(512 * 1024)
             private var segStartedMs = System.currentTimeMillis()
+            private var waitKeyStartedMs = System.currentTimeMillis()
             private var nextDiscontinuity = false
+            private var hasStartedKeyframe = false
             private var lastPat: ByteArray? = null
             private var lastPmt: ByteArray? = null
             private var pmtPid: Int = -1
+            private var videoPid: Int = -1
+            private var videoStreamType: Int = 0
             private var hasPatInCurrent = false
             private var hasPmtInCurrent = false
 
             fun markDiscontinuity() {
                 nextDiscontinuity = true
+                hasStartedKeyframe = false
+                waitKeyStartedMs = System.currentTimeMillis()
                 carry.reset()
             }
 
             fun push(bytes: ByteArray, len: Int): List<TsSegment> {
                 val out = ArrayList<TsSegment>()
                 carry.write(bytes, 0, len)
-                var data = carry.toByteArray()
+                val data = carry.toByteArray()
                 var offset = 0
                 while (data.size - offset >= 188) {
                     if (data[offset] != 0x47.toByte()) {
@@ -961,6 +967,7 @@ object StalkerHlsProxyManager {
                 val pusi = (pkt[1].toInt() and 0x40) != 0
                 val pid = ((pkt[1].toInt() and 0x1F) shl 8) or (pkt[2].toInt() and 0xFF)
                 val afc = (pkt[3].toInt() shr 4) and 0x03
+                val hasPayload = (afc == 1 || afc == 3)
                 var isRai = false
                 var payloadOffset = 4
                 if (afc == 2 || afc == 3) {
@@ -976,15 +983,38 @@ object StalkerHlsProxyManager {
                     parsePatPmtPid(pkt, pusi, payloadOffset)?.let { pmtPid = it }
                 } else if (pid == pmtPid) {
                     lastPmt = pkt
+                    parsePmtVideoStream(pkt, pusi, payloadOffset)?.let { (vPid, vType) ->
+                        videoPid = vPid
+                        videoStreamType = vType
+                    }
                 }
 
-                val elapsed = System.currentTimeMillis() - segStartedMs
+                val nowMs = System.currentTimeMillis()
+                val isVideoPkt = videoPid >= 0 && pid == videoPid
+                val isVideoKeyframe = hasPayload && pusi && isVideoKeyframePacket(pkt, payloadOffset, isVideoPkt)
+                val isSyncBoundary = isRai || isVideoKeyframe
+
+                // Drop orphaned mid-GOP P/B packets on channel open or reconnect until the first keyframe
+                // arrives so decoders never datamosh during the first 1-3 seconds.
+                if (!hasStartedKeyframe) {
+                    if (pid == 0x0000 || pid == pmtPid) {
+                        return
+                    }
+                    if (isSyncBoundary || (nowMs - waitKeyStartedMs >= 2_500L)) {
+                        hasStartedKeyframe = true
+                        segStartedMs = nowMs
+                    } else {
+                        return
+                    }
+                }
+
+                val elapsed = nowMs - segStartedMs
                 val curSize = currentSeg.size()
                 val shouldCut = when {
                     curSize >= 1_400_000 -> true
-                    elapsed >= 3_200L && curSize >= 188 * 20 -> true
-                    elapsed >= 1_400L && curSize >= 188 * 20 && (isRai || (pid == 0 && pusi)) -> true
-                    elapsed >= 2_000L && curSize >= 188 * 20 && pusi -> true
+                    elapsed >= 1_400L && curSize >= 188 * 20 && isSyncBoundary -> true
+                    elapsed >= 4_500L && curSize >= 188 * 20 && pusi -> true
+                    elapsed >= 5_500L && curSize >= 188 * 20 -> true
                     else -> false
                 }
                 if (shouldCut) {
@@ -992,7 +1022,7 @@ object StalkerHlsProxyManager {
                 }
 
                 if (currentSeg.size() == 0) {
-                    segStartedMs = System.currentTimeMillis()
+                    segStartedMs = nowMs
                     hasPatInCurrent = false
                     hasPmtInCurrent = false
                     if (pid != 0) {
@@ -1059,6 +1089,77 @@ object StalkerHlsProxyManager {
                     pos += 4
                 }
                 return null
+            }
+
+            private fun parsePmtVideoStream(pkt: ByteArray, pusi: Boolean, payloadOffset: Int): Pair<Int, Int>? {
+                if (!pusi || payloadOffset >= 188) return null
+                val ptr = pkt[payloadOffset].toInt() and 0xFF
+                val tbl = payloadOffset + 1 + ptr
+                if (tbl + 12 >= 188 || pkt[tbl] != 0x02.toByte()) return null
+                val secLen = ((pkt[tbl + 1].toInt() and 0x0F) shl 8) or (pkt[tbl + 2].toInt() and 0xFF)
+                val secEnd = (tbl + 3 + secLen - 4).coerceAtMost(188)
+                val progInfoLen = ((pkt[tbl + 10].toInt() and 0x0F) shl 8) or (pkt[tbl + 11].toInt() and 0xFF)
+                var pos = tbl + 12 + progInfoLen
+                while (pos + 5 <= secEnd) {
+                    val streamType = pkt[pos].toInt() and 0xFF
+                    val elemPid = ((pkt[pos + 1].toInt() and 0x1F) shl 8) or (pkt[pos + 2].toInt() and 0xFF)
+                    val esInfoLen = ((pkt[pos + 3].toInt() and 0x0F) shl 8) or (pkt[pos + 4].toInt() and 0xFF)
+                    if (streamType == 0x1B || streamType == 0x24 || streamType == 0x02 || streamType == 0x01) {
+                        return elemPid to streamType
+                    }
+                    pos += 5 + esInfoLen
+                }
+                return null
+            }
+
+            private fun isVideoKeyframePacket(pkt: ByteArray, payloadOffset: Int, isKnownVideoPid: Boolean): Boolean {
+                if (payloadOffset + 12 >= 188) return false
+                // PES start code 00 00 01 + video stream_id (0xE0..0xEF)
+                if (pkt[payloadOffset] != 0x00.toByte() ||
+                    pkt[payloadOffset + 1] != 0x00.toByte() ||
+                    pkt[payloadOffset + 2] != 0x01.toByte()
+                ) {
+                    return false
+                }
+                val streamId = pkt[payloadOffset + 3].toInt() and 0xFF
+                if (streamId !in 0xE0..0xEF) return false
+                if (videoPid >= 0 && !isKnownVideoPid) return false
+
+                val pesHeaderLen = pkt[payloadOffset + 8].toInt() and 0xFF
+                val esStart = payloadOffset + 9 + pesHeaderLen
+                if (esStart + 4 >= 188) return false
+
+                val effectiveType = when {
+                    videoStreamType != 0 -> videoStreamType
+                    else -> 0
+                }
+                var i = esStart
+                while (i + 3 < 188) {
+                    if (pkt[i] == 0x00.toByte() && pkt[i + 1] == 0x00.toByte() && pkt[i + 2] == 0x01.toByte()) {
+                        val nalHdr = pkt[i + 3].toInt() and 0xFF
+                        when (effectiveType) {
+                            0x1B -> {
+                                val avcType = nalHdr and 0x1F
+                                if (avcType == 5 || avcType == 7) return true
+                            }
+                            0x24 -> {
+                                val hevcType = (nalHdr ushr 1) and 0x3F
+                                if (hevcType in 16..21 || hevcType == 32 || hevcType == 33) return true
+                            }
+                            0 -> {
+                                val avcType = nalHdr and 0x1F
+                                val hevcType = (nalHdr ushr 1) and 0x3F
+                                if (avcType == 5 || avcType == 7 || hevcType in 16..21 || hevcType == 32 || hevcType == 33) {
+                                    return true
+                                }
+                            }
+                        }
+                        i += 3
+                    } else {
+                        i++
+                    }
+                }
+                return false
             }
         }
 

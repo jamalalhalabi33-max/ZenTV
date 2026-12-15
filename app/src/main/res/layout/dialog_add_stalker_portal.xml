@@ -33,7 +33,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
-            android:text="Supports Stalker, Ministra, and STB MAC middleware portals."
+            android:text="Works with Stalker, Ministra, and MAC portals."
             android:textColor="@color/zen_text_secondary"
             android:textSize="11sp" />
 

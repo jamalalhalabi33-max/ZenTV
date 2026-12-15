@@ -9,12 +9,13 @@
     android:layoutDirection="ltr"
     android:orientation="horizontal">
 
-    <!-- MOBILE PORTRAIT TOP CHROME (HIDDEN ON TV & LANDSCAPE) -->
+    <!-- MOBILE PORTRAIT TOP CHROME (TRANSPARENT OVERLAY; HIDDEN ON TV & LANDSCAPE) -->
     <LinearLayout
         android:id="@+id/mobile_top_chrome"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@drawable/bg_mobile_top_bar"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:orientation="vertical"
         android:visibility="gone" />
 
@@ -37,11 +38,13 @@
             android:layout_height="0dp"
             android:layout_weight="1" />
 
-        <!-- BRANDING HEADER ROW (CENTERED ZEN + SLIGHTLY ITALIC TV) -->
+        <!-- BRANDING HEADER ROW (FULL-RES IN-APP ZENTV LOGO) -->
         <LinearLayout
             android:id="@+id/ll_nav_top_row"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:gravity="center"
             android:orientation="horizontal"
             android:paddingTop="0dp"
@@ -52,27 +55,39 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:gravity="center"
                 android:orientation="vertical"
                 android:paddingStart="0dp"
                 android:paddingEnd="0dp">
 
-                <TextView
-                    android:id="@+id/tv_brand_title"
-                    android:layout_width="match_parent"
-                    android:layout_height="58dp"
-                    android:fontFamily="@font/unbounded_extrabold"
-                    android:gravity="center"
-                    android:includeFontPadding="true"
-                    android:letterSpacing="0.01"
-                    android:maxLines="1"
-                    android:paddingStart="8dp"
-                    android:paddingTop="2dp"
-                    android:paddingEnd="12dp"
-                    android:paddingBottom="4dp"
-                    android:text="@string/app_name"
-                    android:textColor="#FFFFFF"
-                    android:textSize="38sp" />
+                <FrameLayout
+                    android:id="@+id/fl_logo_glow_host"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:clipChildren="false"
+                    android:clipToPadding="false">
+
+                    <View
+                        android:id="@+id/v_logo_dark_glow"
+                        android:layout_width="160dp"
+                        android:layout_height="90dp"
+                        android:layout_gravity="center"
+                        android:background="@drawable/bg_logo_dark_glow"
+                        android:importantForAccessibility="no"
+                        android:visibility="gone" />
+
+                    <ImageView
+                        android:id="@+id/iv_brand_logo"
+                        android:layout_width="160dp"
+                        android:layout_height="90dp"
+                        android:layout_gravity="center"
+                        android:adjustViewBounds="true"
+                        android:contentDescription="@string/app_name"
+                        android:scaleType="fitCenter"
+                        android:src="@drawable/ic_zen_inapp_logo" />
+                </FrameLayout>
             </LinearLayout>
 
             <FrameLayout
@@ -408,6 +423,8 @@
         android:layout_width="0dp"
         android:layout_height="match_parent"
         android:layout_weight="1"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:orientation="vertical"
         android:paddingStart="18dp"
         android:paddingTop="14dp"
@@ -568,7 +585,9 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_marginTop="4dp"
-            android:layout_weight="1">
+            android:layout_weight="1"
+            android:clipChildren="false"
+            android:clipToPadding="false">
 
             <!-- 0: UNIFIED HOME VIEW (M3U PLAYLISTS + STALKER PORTALS) -->
             <FrameLayout
@@ -729,7 +748,8 @@
                         android:layout_height="wrap_content"
                         android:layout_marginTop="16dp"
                         android:fontFamily="@font/unbounded"
-                        android:text="No Starred Channels"
+                        android:gravity="center"
+                        android:text="@string/empty_favorites_title"
                         android:textColor="@color/zen_text_primary"
                         android:textSize="16sp"
                         android:textStyle="bold" />
@@ -822,6 +842,17 @@
                         android:textColor="@color/zen_text_primary"
                         android:textSize="16sp"
                         android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tv_matches_empty_sub"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:gravity="center"
+                        android:maxWidth="360dp"
+                        android:text="@string/match_empty_sub"
+                        android:textColor="@color/zen_text_secondary"
+                        android:textSize="13sp" />
                 </LinearLayout>
 
                 <androidx.recyclerview.widget.RecyclerView
@@ -882,5 +913,14 @@
         </ViewFlipper>
 
     </LinearLayout>
+
+    <!-- MOBILE PORTRAIT OVERLAY HOST (HIDDEN ON TV & LANDSCAPE) -->
+    <FrameLayout
+        android:id="@+id/fl_portrait_overlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:visibility="gone" />
 
 </LinearLayout>

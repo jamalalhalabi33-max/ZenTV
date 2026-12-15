@@ -20,12 +20,8 @@ import android.os.Parcelable
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
-import android.text.SpannableString
-import android.text.Spanned
-import android.text.TextPaint
 import android.text.TextUtils
 import android.text.TextWatcher
-import android.text.style.MetricAffectingSpan
 import android.util.Log
 import android.util.TypedValue
 import android.view.Choreographer
@@ -53,7 +49,6 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
-import androidx.core.widget.TextViewCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.paging.LoadState
@@ -135,11 +130,14 @@ class MainActivity : FragmentActivity() {
 
     // Side Navigation Rail & Adaptive Containers UI
     private lateinit var rootMainContainer: LinearLayout
+    private lateinit var flPortraitOverlay: FrameLayout
     private lateinit var mobileTopChrome: LinearLayout
     private lateinit var navRail: LinearLayout
     private lateinit var llNavTopRow: LinearLayout
     private lateinit var llNavHeader: LinearLayout
-    private lateinit var tvBrandTitle: TextView
+    private lateinit var flLogoGlowHost: FrameLayout
+    private lateinit var vLogoDarkGlow: View
+    private lateinit var ivBrandLogo: ImageView
     private lateinit var vNavBrandTopSpacer: View
     private lateinit var vNavTopSpacer: View
     private lateinit var flMobileSearchSlot: FrameLayout
@@ -299,15 +297,12 @@ class MainActivity : FragmentActivity() {
     private var pillSpringAnimator: ValueAnimator? = null
     private var pillSpringTargetX: Float = 0f
     private var pillSpringTargetY: Float = 0f
-    private var pillSpringD0X: Float = 0f
-    private var pillSpringD0Y: Float = 0f
-    private var pillSpringV0X: Float = 0f
-    private var pillSpringV0Y: Float = 0f
-    private var pillSpringOmega: Float = 24f
-    private var pillSpringDurationSec: Float = 0.24f
-    private var pillSpringLastFraction: Float = 0f
+    private var pillStartX: Float = 0f
+    private var pillStartY: Float = 0f
     private var pillPendingTargetW: Int = 0
     private var pillPendingTargetH: Int = 0
+    private val navTabLitWeights = floatArrayOf(0f, 1f, 0f, 0f)
+    private val navTabStartLits = FloatArray(4)
     private var tabLoadDebounceJob: Job? = null
     private val activeTabAnimators = ArrayList<Animator>(4)
     private var pendingStaggerPreDrawTarget: ViewTreeObserver? = null
@@ -733,12 +728,10 @@ class MainActivity : FragmentActivity() {
         val navTabs = navTabUiList
 
         if (isPortrait) {
-            rootMainContainer.orientation = LinearLayout.VERTICAL
-
-            // Top: mobileTopChrome | Middle: mainContentContainer | Bottom: navRail (Bolder Mobile Bottom Bar)
-            positionNavRailInRoot(atBottom = true)
-            mobileTopChrome.visibility = View.VISIBLE
-            mobileTopChrome.setPadding(dpToPx(14f), dpToPx(8f), dpToPx(14f), dpToPx(8f))
+            positionContainersForPortrait(isPortrait = true, screenWidthDp = screenWidthDp)
+            mobileTopChrome.background = null
+            mobileTopChrome.elevation = 0f
+            mobileTopChrome.setPadding(dpToPx(14f), dpToPx(8f), dpToPx(14f), dpToPx(6f))
 
             if (llNavTopRow.parent !== mobileTopChrome) {
                 (llNavTopRow.parent as? ViewGroup)?.removeView(llNavTopRow)
@@ -746,36 +739,52 @@ class MainActivity : FragmentActivity() {
             }
             llNavTopRow.setPadding(0, dpToPx(2f), 0, dpToPx(2f))
 
-            // Keep ZenTV logo completely steady, unclipped, & non-jumping across all tabs
+            // Keep ZenTV logo completely steady, unclipped, & proportional (16:9) across all tabs
             llNavHeader.layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
             llNavHeader.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            llNavHeader.setPadding(dpToPx(2f), 0, 0, 0)
-            TextViewCompat.setAutoSizeTextTypeWithDefaults(
-                tvBrandTitle,
-                TextViewCompat.AUTO_SIZE_TEXT_TYPE_NONE
+            llNavHeader.setPadding(0, 0, 0, 0)
+            val mobileLogoHeightPx = dpToPx(if (screenWidthDp < 340) 40f else 46f)
+            val mobileLogoWidthPx = kotlin.math.round(mobileLogoHeightPx * (16f / 9f)).toInt()
+            flLogoGlowHost.layoutParams = LinearLayout.LayoutParams(mobileLogoWidthPx, mobileLogoHeightPx)
+            vLogoDarkGlow.visibility = View.VISIBLE
+            vLogoDarkGlow.layoutParams = FrameLayout.LayoutParams(mobileLogoWidthPx, mobileLogoHeightPx, Gravity.CENTER)
+            vLogoDarkGlow.scaleX = 1.75f
+            vLogoDarkGlow.scaleY = 1.95f
+            ivBrandLogo.layoutParams = FrameLayout.LayoutParams(
+                mobileLogoWidthPx,
+                mobileLogoHeightPx,
+                Gravity.CENTER
             )
-            tvBrandTitle.includeFontPadding = true
-            tvBrandTitle.layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            tvBrandTitle.minHeight = dpToPx(42f)
-            tvBrandTitle.setPadding(dpToPx(2f), dpToPx(2f), dpToPx(10f), dpToPx(4f))
-            tvBrandTitle.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            tvBrandTitle.textSize = if (screenWidthDp < 320) 24f else 28f
+            ivBrandLogo.setPadding(0, 0, 0, 0)
+            ivBrandLogo.scaleType = ImageView.ScaleType.FIT_CENTER
+            ivBrandLogo.adjustViewBounds = true
 
+            val togglePx = dpToPx(if (screenWidthDp < 360) 42f else 44f)
             flMobileSearchSlot.visibility = View.VISIBLE
             flMobileSearchSlot.layoutParams = LinearLayout.LayoutParams(
                 0,
-                dpToPx(46f),
+                togglePx,
                 1f
             ).apply {
-                marginStart = dpToPx(12f)
+                marginStart = dpToPx(10f)
             }
-            val togglePx = dpToPx(46f)
+            if (btnAddPlaylist.parent !== flMobileSearchSlot) {
+                (btnAddPlaylist.parent as? ViewGroup)?.removeView(btnAddPlaylist)
+                flMobileSearchSlot.addView(btnAddPlaylist, 0)
+            }
+            btnAddPlaylist.layoutParams = FrameLayout.LayoutParams(
+                togglePx,
+                togglePx,
+                Gravity.END or Gravity.CENTER_VERTICAL
+            ).apply {
+                marginEnd = togglePx + dpToPx(8f)
+            }
+            btnAddPlaylist.minimumWidth = togglePx
+            btnAddPlaylist.minimumHeight = togglePx
+
             btnMobileSearchToggle.layoutParams = FrameLayout.LayoutParams(
                 togglePx,
                 togglePx,
@@ -784,6 +793,9 @@ class MainActivity : FragmentActivity() {
             if (llRailSearch.parent !== flMobileSearchSlot) {
                 (llRailSearch.parent as? ViewGroup)?.removeView(llRailSearch)
                 flMobileSearchSlot.addView(llRailSearch)
+            } else {
+                // Keep expanding search pill above the collapsed action squares
+                llRailSearch.bringToFront()
             }
             llRailSearch.setBackgroundResource(R.drawable.bg_mobile_search_pill)
             llRailSearch.layoutParams = FrameLayout.LayoutParams(
@@ -793,48 +805,35 @@ class MainActivity : FragmentActivity() {
             )
             llRailSearch.setPadding(dpToPx(12f), 0, dpToPx(4f), 0)
 
-            // Match Home + and Matches Refresh squares symmetrically in content_top_bar
-            val actionSquarePx = dpToPx(if (screenWidthDp < 480) 42f else 46f)
-            (btnAddPlaylist.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-                lp.width = actionSquarePx
-                lp.height = actionSquarePx
-                lp.marginStart = dpToPx(8f)
-                btnAddPlaylist.layoutParams = lp
-            }
-            btnAddPlaylist.minimumWidth = actionSquarePx
-            btnAddPlaylist.minimumHeight = actionSquarePx
             (btnRefreshMatches.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-                lp.width = actionSquarePx
-                lp.height = actionSquarePx
+                lp.width = togglePx
+                lp.height = togglePx
                 lp.marginStart = dpToPx(8f)
                 btnRefreshMatches.layoutParams = lp
             }
-            btnRefreshMatches.minimumWidth = actionSquarePx
-            btnRefreshMatches.minimumHeight = actionSquarePx
+            btnRefreshMatches.minimumWidth = togglePx
+            btnRefreshMatches.minimumHeight = togglePx
 
-            // Bolder Bottom Navigation Dock
+            // Floating Obsidian Bottom Dock (Apple concentric 26dp radius around 16dp active pill + 10dp padding)
             vNavBrandTopSpacer.visibility = View.GONE
             vNavTopSpacer.visibility = View.GONE
             vNavSpacer.visibility = View.GONE
             navRail.setBackgroundResource(R.drawable.bg_mobile_bottom_nav)
-            navRail.layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            navRail.setPadding(dpToPx(10f), dpToPx(10f), dpToPx(10f), dpToPx(12f))
+            navRail.elevation = dpToPx(12f).toFloat()
+            navRail.setPadding(dpToPx(10f), dpToPx(10f), dpToPx(10f), dpToPx(10f))
 
             llNavTabsContainer.orientation = LinearLayout.HORIZONTAL
-            val iconPx = dpToPx(24f)
-            val pillW = dpToPx(48f)
-            val pillH = dpToPx(30f)
+            val iconPx = dpToPx(22f)
+            val pillW = dpToPx(46f)
+            val pillH = dpToPx(28f)
             navTabs.forEachIndexed { idx, entry ->
-                entry.tab.layoutParams = LinearLayout.LayoutParams(0, dpToPx(66f), 1f).apply {
-                    marginEnd = if (idx < navTabs.lastIndex) dpToPx(6f) else 0
+                entry.tab.layoutParams = LinearLayout.LayoutParams(0, dpToPx(56f), 1f).apply {
+                    marginEnd = if (idx < navTabs.lastIndex) dpToPx(4f) else 0
                     bottomMargin = 0
                 }
                 entry.tab.orientation = LinearLayout.VERTICAL
                 entry.tab.gravity = Gravity.CENTER
-                entry.tab.setPadding(dpToPx(4f), dpToPx(6f), dpToPx(4f), dpToPx(6f))
+                entry.tab.setPadding(dpToPx(4f), dpToPx(5f), dpToPx(4f), dpToPx(5f))
 
                 entry.flIcon.layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -850,17 +849,12 @@ class MainActivity : FragmentActivity() {
                     marginStart = 0
                     topMargin = dpToPx(3f)
                 }
-                entry.label.textSize = 12f
+                entry.label.textSize = 11.5f
                 entry.label.maxLines = 1
                 entry.label.ellipsize = TextUtils.TruncateAt.END
                 entry.label.gravity = Gravity.CENTER
             }
 
-            mainContentContainer.layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
             updateContentViewportInsets()
 
             val compactTopBar = screenWidthDp < 480
@@ -877,14 +871,11 @@ class MainActivity : FragmentActivity() {
             mobileSearchAnimator = null
             isMobileSearchExpanded = false
             mobileSearchUiShowingExpanded = false
-            rootMainContainer.orientation = LinearLayout.HORIZONTAL
-            mobileTopChrome.visibility = View.GONE
-
-            // Left: navRail | Right: mainContentContainer
-            positionNavRailInRoot(atBottom = false)
+            positionContainersForPortrait(isPortrait = false, screenWidthDp = screenWidthDp)
 
             val railWidthPx = dpToPx(if (isShortLandscape) 186f else 216f)
             navRail.setBackgroundResource(R.drawable.bg_nav_rail)
+            navRail.elevation = 0f
             navRail.layoutParams = LinearLayout.LayoutParams(
                 railWidthPx,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -907,25 +898,28 @@ class MainActivity : FragmentActivity() {
             llNavHeader.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             llNavHeader.gravity = Gravity.CENTER
             llNavHeader.setPadding(0, 0, 0, 0)
-            tvBrandTitle.includeFontPadding = true
-            tvBrandTitle.minHeight = 0
-            tvBrandTitle.setPadding(dpToPx(8f), dpToPx(2f), dpToPx(12f), dpToPx(4f))
-            tvBrandTitle.layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dpToPx(if (isShortLandscape) 48f else 58f)
+            val railLogoWidthPx = dpToPx(if (isShortLandscape) 128f else 156f)
+            val railLogoHeightPx = kotlin.math.round(railLogoWidthPx * (9f / 16f)).toInt()
+            flLogoGlowHost.layoutParams = LinearLayout.LayoutParams(railLogoWidthPx, railLogoHeightPx).apply {
+                gravity = Gravity.CENTER
+            }
+            vLogoDarkGlow.visibility = View.GONE
+            vLogoDarkGlow.scaleX = 1f
+            vLogoDarkGlow.scaleY = 1f
+            ivBrandLogo.layoutParams = FrameLayout.LayoutParams(
+                railLogoWidthPx,
+                railLogoHeightPx,
+                Gravity.CENTER
             )
-            tvBrandTitle.gravity = Gravity.CENTER
-            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                tvBrandTitle,
-                18,
-                if (isShortLandscape) 32 else 40,
-                1,
-                TypedValue.COMPLEX_UNIT_SP
-            )
+            ivBrandLogo.setPadding(0, 0, 0, 0)
+            ivBrandLogo.scaleType = ImageView.ScaleType.FIT_CENTER
+            ivBrandLogo.adjustViewBounds = true
             flMobileSearchSlot.visibility = View.GONE
             btnMobileSearchToggle.visibility = View.GONE
             btnMobileSearchToggle.alpha = 1f
             btnMobileSearchToggle.isClickable = true
+            btnAddPlaylist.alpha = 1f
+            btnAddPlaylist.isClickable = true
 
             vNavTopSpacer.visibility = View.VISIBLE
             if (navRail.indexOfChild(vNavTopSpacer) != 2) {
@@ -1003,11 +997,6 @@ class MainActivity : FragmentActivity() {
                 entry.label.gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }
 
-            mainContentContainer.layoutParams = LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                1f
-            )
             updateContentViewportInsets()
 
             (btnPlaylistBack.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
@@ -1036,14 +1025,96 @@ class MainActivity : FragmentActivity() {
         val label: TextView
     )
 
-    private fun positionNavRailInRoot(atBottom: Boolean) {
-        val targetIndex = if (atBottom) rootMainContainer.childCount - 1 else 1
-        if (rootMainContainer.indexOfChild(navRail) == targetIndex) return
-        rootMainContainer.removeView(navRail)
-        if (atBottom) {
-            rootMainContainer.addView(navRail)
+    private fun canShowPortraitHomeAdd(): Boolean =
+        currentTab == TAB_HOME &&
+            homeMode == HomeMode.ROOT &&
+            browseLevel == 0 &&
+            (!::stalkerController.isInitialized || stalkerController.level == 0)
+
+    private fun positionContainersForPortrait(isPortrait: Boolean, screenWidthDp: Int) {
+        if (isPortrait) {
+            rootMainContainer.orientation = LinearLayout.VERTICAL
+            flPortraitOverlay.visibility = View.VISIBLE
+            mobileTopChrome.visibility = View.VISIBLE
+
+            if (mainContentContainer.parent !== flPortraitOverlay) {
+                (mainContentContainer.parent as? ViewGroup)?.removeView(mainContentContainer)
+                flPortraitOverlay.addView(mainContentContainer, 0)
+            }
+            mainContentContainer.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+
+            if (mobileTopChrome.parent !== flPortraitOverlay) {
+                (mobileTopChrome.parent as? ViewGroup)?.removeView(mobileTopChrome)
+                flPortraitOverlay.addView(mobileTopChrome, 1)
+            }
+            mobileTopChrome.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP
+            )
+
+            if (navRail.parent !== flPortraitOverlay) {
+                (navRail.parent as? ViewGroup)?.removeView(navRail)
+                flPortraitOverlay.addView(navRail)
+            }
+            val sideMarginPx = dpToPx(if (screenWidthDp < 360) 12f else 16f)
+            val bottomMarginPx = dpToPx(14f)
+            navRail.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM
+            ).apply {
+                marginStart = sideMarginPx
+                marginEnd = sideMarginPx
+                bottomMargin = bottomMarginPx
+            }
         } else {
-            rootMainContainer.addView(navRail, 1)
+            rootMainContainer.orientation = LinearLayout.HORIZONTAL
+            flPortraitOverlay.visibility = View.GONE
+            mobileTopChrome.visibility = View.GONE
+
+            if (mobileTopChrome.parent !== rootMainContainer) {
+                (mobileTopChrome.parent as? ViewGroup)?.removeView(mobileTopChrome)
+                rootMainContainer.addView(mobileTopChrome, 0)
+            }
+            mobileTopChrome.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+
+            if (navRail.parent !== rootMainContainer || rootMainContainer.indexOfChild(navRail) != 1) {
+                (navRail.parent as? ViewGroup)?.removeView(navRail)
+                val navIdx = if (rootMainContainer.indexOfChild(mobileTopChrome) >= 0) 1 else 0
+                rootMainContainer.addView(navRail, navIdx.coerceAtMost(rootMainContainer.childCount))
+            }
+
+            if (mainContentContainer.parent !== rootMainContainer || rootMainContainer.indexOfChild(mainContentContainer) != 2) {
+                (mainContentContainer.parent as? ViewGroup)?.removeView(mainContentContainer)
+                val overlayIdx = rootMainContainer.indexOfChild(flPortraitOverlay)
+                val targetIdx = if (overlayIdx >= 0) overlayIdx else rootMainContainer.childCount
+                rootMainContainer.addView(mainContentContainer, targetIdx)
+            }
+            mainContentContainer.layoutParams = LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                1f
+            )
+
+            if (::contentTopBar.isInitialized && contentTopBar is ViewGroup) {
+                val topBarGroup = contentTopBar as ViewGroup
+                if (btnAddPlaylist.parent !== topBarGroup) {
+                    (btnAddPlaylist.parent as? ViewGroup)?.removeView(btnAddPlaylist)
+                    val refreshIdx = topBarGroup.indexOfChild(btnRefreshMatches)
+                    if (refreshIdx >= 0) {
+                        topBarGroup.addView(btnAddPlaylist, refreshIdx)
+                    } else {
+                        topBarGroup.addView(btnAddPlaylist)
+                    }
+                }
+            }
         }
     }
 
@@ -1060,14 +1131,19 @@ class MainActivity : FragmentActivity() {
             val searchAvailable = (tabIndex == TAB_HOME || tabIndex == TAB_FAVORITES)
             val expanded = searchAvailable &&
                 (isMobileSearchExpanded || currentSearchQuery.isNotEmpty())
-            val togglePx = dpToPx(46f)
+            val showAddAtRest = !expanded && canShowPortraitHomeAdd()
+            val screenWidthDp = MobileScreenHelper.getScreenWidthDp(this, cfg)
+            val togglePx = dpToPx(if (screenWidthDp < 360) 42f else 44f)
 
             if (!searchAvailable) {
                 mobileSearchAnimator?.cancel()
                 mobileSearchAnimator = null
                 mobileSearchUiShowingExpanded = false
-                // Keep INVISIBLE (not GONE) so the top bar keeps exact 46dp height & ZenTV stays left-anchored
+                // Keep INVISIBLE (not GONE) so the top header keeps consistent height & ZenTV stays left-anchored
                 flMobileSearchSlot.visibility = View.INVISIBLE
+                btnAddPlaylist.visibility = View.GONE
+                btnAddPlaylist.alpha = 1f
+                btnAddPlaylist.isClickable = true
                 llRailSearch.visibility = View.GONE
                 btnMobileSearchToggle.visibility = View.GONE
                 btnClearSearch.visibility = View.GONE
@@ -1089,6 +1165,9 @@ class MainActivity : FragmentActivity() {
                     btnMobileSearchToggle.visibility = View.GONE
                     btnMobileSearchToggle.alpha = 1f
                     btnMobileSearchToggle.isClickable = true
+                    btnAddPlaylist.visibility = View.GONE
+                    btnAddPlaylist.alpha = 1f
+                    btnAddPlaylist.isClickable = true
                     llRailSearch.visibility = View.VISIBLE
                     llRailSearch.layoutParams = FrameLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1114,6 +1193,9 @@ class MainActivity : FragmentActivity() {
                     btnMobileSearchToggle.visibility = View.VISIBLE
                     btnMobileSearchToggle.alpha = 1f
                     btnMobileSearchToggle.isClickable = true
+                    btnAddPlaylist.visibility = if (showAddAtRest) View.VISIBLE else View.GONE
+                    btnAddPlaylist.alpha = 1f
+                    btnAddPlaylist.isClickable = true
                     btnClearSearch.visibility = if (currentSearchQuery.isNotEmpty()) View.VISIBLE else View.GONE
                 }
                 return
@@ -1123,15 +1205,20 @@ class MainActivity : FragmentActivity() {
             mobileSearchAnimator = null
             mobileSearchUiShowingExpanded = expanded
             val interpolator = if (ZenMotion.isSmoothEnabled) {
-                ZenMotion.uiInterpolator(preferDecelerate = true)
+                ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR
             } else {
                 PathInterpolator(0.22f, 1f, 0.36f, 1f)
             }
 
             if (expanded) {
+                val hadAddVisible = btnAddPlaylist.visibility == View.VISIBLE
                 btnMobileSearchToggle.visibility = View.VISIBLE
                 btnMobileSearchToggle.isClickable = false
                 btnMobileSearchToggle.alpha = 1f
+                if (hadAddVisible) {
+                    btnAddPlaylist.isClickable = false
+                    btnAddPlaylist.alpha = 1f
+                }
                 llRailSearch.visibility = View.VISIBLE
                 llRailSearch.layoutParams = FrameLayout.LayoutParams(
                     togglePx,
@@ -1155,7 +1242,11 @@ class MainActivity : FragmentActivity() {
                         }
                         llRailSearch.alpha = 0.25f + 0.75f * f
                         etSearchQuery.alpha = ((f - 0.22f) / 0.78f).coerceIn(0f, 1f)
-                        btnMobileSearchToggle.alpha = (1f - f * 1.6f).coerceIn(0f, 1f)
+                        val iconAlpha = (1f - f * 1.8f).coerceIn(0f, 1f)
+                        btnMobileSearchToggle.alpha = iconAlpha
+                        if (hadAddVisible) {
+                            btnAddPlaylist.alpha = iconAlpha
+                        }
                     }
                     addListener(object : AnimatorListenerAdapter() {
                         override fun onAnimationCancel(animation: Animator) {
@@ -1175,6 +1266,10 @@ class MainActivity : FragmentActivity() {
                                 etSearchQuery.alpha = 1f
                                 btnMobileSearchToggle.visibility = View.GONE
                                 btnMobileSearchToggle.alpha = 1f
+                                btnMobileSearchToggle.isClickable = true
+                                btnAddPlaylist.visibility = View.GONE
+                                btnAddPlaylist.alpha = 1f
+                                btnAddPlaylist.isClickable = true
                                 onExpandComplete?.invoke()
                             }
                         }
@@ -1186,6 +1281,12 @@ class MainActivity : FragmentActivity() {
                 val startW = llRailSearch.width.takeIf { it > togglePx } ?: slotW
                 btnMobileSearchToggle.visibility = View.VISIBLE
                 btnMobileSearchToggle.alpha = 0f
+                val shouldRevealAdd = canShowPortraitHomeAdd()
+                if (shouldRevealAdd) {
+                    btnAddPlaylist.visibility = View.VISIBLE
+                    btnAddPlaylist.isClickable = false
+                    btnAddPlaylist.alpha = 0f
+                }
                 btnClearSearch.visibility = View.GONE
                 llRailSearch.visibility = View.VISIBLE
                 llRailSearch.layoutParams = FrameLayout.LayoutParams(
@@ -1208,6 +1309,9 @@ class MainActivity : FragmentActivity() {
                         etSearchQuery.alpha = (1f - f * 2f).coerceIn(0f, 1f)
                         llRailSearch.alpha = (1f - f * 0.75f).coerceIn(0f, 1f)
                         btnMobileSearchToggle.alpha = f
+                        if (shouldRevealAdd) {
+                            btnAddPlaylist.alpha = f
+                        }
                     }
                     addListener(object : AnimatorListenerAdapter() {
                         override fun onAnimationCancel(animation: Animator) {
@@ -1229,6 +1333,9 @@ class MainActivity : FragmentActivity() {
                                 btnMobileSearchToggle.visibility = View.VISIBLE
                                 btnMobileSearchToggle.alpha = 1f
                                 btnMobileSearchToggle.isClickable = true
+                                btnAddPlaylist.visibility = if (canShowPortraitHomeAdd()) View.VISIBLE else View.GONE
+                                btnAddPlaylist.alpha = 1f
+                                btnAddPlaylist.isClickable = true
                             }
                         }
                     })
@@ -1244,6 +1351,8 @@ class MainActivity : FragmentActivity() {
             btnMobileSearchToggle.visibility = View.GONE
             btnMobileSearchToggle.alpha = 1f
             btnMobileSearchToggle.isClickable = true
+            btnAddPlaylist.alpha = 1f
+            btnAddPlaylist.isClickable = true
             llRailSearch.visibility = View.VISIBLE
             llRailSearch.alpha = 1f
             etSearchQuery.alpha = 1f
@@ -1253,9 +1362,6 @@ class MainActivity : FragmentActivity() {
 
     private fun cancelPillSpring() {
         isNavPillAnimating = false
-        pillSpringLastFraction = 0f
-        pillSpringV0X = 0f
-        pillSpringV0Y = 0f
         pillSpringAnimator?.let { anim ->
             pillSpringAnimator = null
             anim.cancel()
@@ -1305,18 +1411,36 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun syncPortraitNavTabColorsImmediate(selectedTabIndex: Int) {
+        if (!::navTabUiList.isInitialized) return
+        val goldColor = ContextCompat.getColor(this, R.color.zen_gold)
+        val primaryColor = ContextCompat.getColor(this, R.color.zen_text_primary)
+        val mutedColor = ContextCompat.getColor(this, R.color.zen_text_secondary)
+        for (entry in navTabUiList) {
+            val active = entry.index == selectedTabIndex
+            if (entry.index in navTabLitWeights.indices) {
+                navTabLitWeights[entry.index] = if (active) 1f else 0f
+            }
+            entry.label.setTextColor(if (active) primaryColor else mutedColor)
+            entry.icon.setColorFilter(if (active) goldColor else mutedColor)
+        }
+    }
+
     /**
-     * Velocity-preserving critically-damped analytical spring for `v_nav_sliding_pill`:
-     * - Multi-tab glides (e.g. Home <-> Settings) scale duration smoothly with travel distance
-     *   and accelerate/decelerate continuously with zero frame-1 teleport or overshoot.
-     * - Rapid random spamming updates the active spring target in-place while preserving exact
-     *   instantaneous position & momentum (C1 continuous, zero cancel/restart stutter or allocs).
+     * Zero-allocation nav pill glide for `v_nav_sliding_pill`:
+     * - Portrait mobile uses Ease-In-Out -> CubicBezier(0.22, 1, 0.36, 1) and binds icon/text gold
+     *   transitions strictly to the glider's physical arrival over the destination button.
+     * - TV & Landscape use CubicBezier(0.22, 1, 0.36, 1) with hardware layer strictly while animating
+     *   and instantaneous position capture on rapid re-taps (zero exp() math, zero snap glitches).
      */
     private fun updateSlidingPill(selectedTabIndex: Int, animate: Boolean, isPortrait: Boolean) {
         if (!::vNavSlidingPill.isInitialized || !ZenMotion.isSmoothEnabled) return
         val targetEntry = navTabUiList.firstOrNull { it.index == selectedTabIndex } ?: return
         val targetView = targetEntry.tab
         if (!flNavTabsWrapper.isLaidOut || targetView.height <= 0 || targetView.width <= 0) {
+            if (isPortrait) {
+                syncPortraitNavTabColorsImmediate(selectedTabIndex)
+            }
             flNavTabsWrapper.post {
                 if (!isFinishing && !isDestroyed && currentTab == selectedTabIndex && ZenMotion.isSmoothEnabled) {
                     val portraitNow = !MobileScreenHelper.isTelevisionDevice(this) &&
@@ -1340,36 +1464,16 @@ class MainActivity : FragmentActivity() {
         val prevW = vNavSlidingPill.width
         val prevH = vNavSlidingPill.height
 
-        // Capture exact instantaneous position and velocity if already mid-glide
         val runningAnim = pillSpringAnimator
-        val curX: Float
-        val curY: Float
-        val curVelX: Float
-        val curVelY: Float
-        if (isNavPillAnimating && runningAnim != null && runningAnim.isRunning) {
-            val dt = (pillSpringLastFraction * pillSpringDurationSec).coerceIn(0f, pillSpringDurationSec)
-            val w = pillSpringOmega
-            val e = kotlin.math.exp(-w * dt)
-            val coeffX = pillSpringV0X + w * pillSpringD0X
-            val coeffY = pillSpringV0Y + w * pillSpringD0Y
-            curX = pillSpringTargetX + (pillSpringD0X + coeffX * dt) * e
-            curVelX = (pillSpringV0X - w * coeffX * dt) * e
-            curY = pillSpringTargetY + (pillSpringD0Y + coeffY * dt) * e
-            curVelY = (pillSpringV0Y - w * coeffY * dt) * e
-        } else {
-            curX = vNavSlidingPill.translationX
-            curY = vNavSlidingPill.translationY
-            curVelX = 0f
-            curVelY = 0f
-        }
+        val curX = vNavSlidingPill.translationX
+        val curY = vNavSlidingPill.translationY
 
         val distPx = kotlin.math.hypot(targetX - curX, targetY - curY)
-        val speedPx = kotlin.math.hypot(curVelX, curVelY)
         val shouldAnimate = animate &&
             !isRestoringUi &&
             prevW > 0 &&
             prevH > 0 &&
-            (distPx > 0.5f || speedPx > 20f)
+            distPx > 0.5f
 
         val minorSizeDiffOnly = shouldAnimate &&
             kotlin.math.abs(prevW - targetW) <= 2 &&
@@ -1392,14 +1496,14 @@ class MainActivity : FragmentActivity() {
             pillSpringTargetY = targetY
             vNavSlidingPill.translationX = targetX
             vNavSlidingPill.translationY = targetY
+            if (isPortrait) {
+                syncPortraitNavTabColorsImmediate(selectedTabIndex)
+            }
             return
         }
 
         val isTv = MobileScreenHelper.isTelevisionDevice(this)
         val tabPitch = if (isPortrait) targetW.toFloat().coerceAtLeast(1f) else targetH.toFloat().coerceAtLeast(1f)
-        val maxVel = tabPitch * 18f
-        val safeVelX = curVelX.coerceIn(-maxVel, maxVel)
-        val safeVelY = curVelY.coerceIn(-maxVel, maxVel)
         val tabsCrossed = (distPx / tabPitch).coerceIn(0.4f, 3.2f)
         val durMs = when {
             isPortrait -> (215f + (tabsCrossed - 1f).coerceAtLeast(0f) * 50f).toLong().coerceIn(200L, 330L)
@@ -1407,18 +1511,12 @@ class MainActivity : FragmentActivity() {
                 .toLong().coerceIn(190L, 310L)
             else -> (220f + (tabsCrossed - 1f).coerceAtLeast(0f) * 45f).toLong().coerceIn(200L, 320L)
         }
-        val durSec = durMs / 1000f
 
         pillSpringTargetX = targetX
         pillSpringTargetY = targetY
-        pillSpringD0X = curX - targetX
-        pillSpringD0Y = curY - targetY
-        pillSpringV0X = safeVelX
-        pillSpringV0Y = safeVelY
+        pillStartX = curX
+        pillStartY = curY
         pillSpringDurationMs = durMs
-        pillSpringDurationSec = durSec
-        pillSpringOmega = 7.4f / durSec
-        pillSpringLastFraction = 0f
         isNavPillAnimating = true
 
         if (runningAnim != null) {
@@ -1432,32 +1530,56 @@ class MainActivity : FragmentActivity() {
             vNavSlidingPill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         }
 
-        val zeroInitialVelocity = kotlin.math.abs(safeVelX) < 1f && kotlin.math.abs(safeVelY) < 1f
+        val deltaX = targetX - curX
+        val deltaY = targetY - curY
+        val targetCenterX = targetX + targetW * 0.5f
+        val arrivalZonePx = (targetW * 0.62f).coerceAtLeast(1f)
+        val halfPillW = targetW * 0.5f
+        val goldColor = if (isPortrait) ContextCompat.getColor(this, R.color.zen_gold) else 0
+        val primaryColor = if (isPortrait) ContextCompat.getColor(this, R.color.zen_text_primary) else 0
+        val mutedColor = if (isPortrait) ContextCompat.getColor(this, R.color.zen_text_secondary) else 0
+        if (isPortrait) {
+            for (i in navTabLitWeights.indices) {
+                navTabStartLits[i] = navTabLitWeights[i]
+            }
+        }
+
         val anim = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durMs
-            interpolator = if (zeroInitialVelocity) {
-                ZenMotion.SPRING_APPLE_PILL_INTERPOLATOR
+            interpolator = if (isPortrait) {
+                ZenMotion.MOBILE_NAV_GLIDE_INTERPOLATOR
             } else {
-                LinearInterpolator()
+                ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR
             }
             addUpdateListener { va ->
                 if (!isNavPillAnimating) return@addUpdateListener
-                val rawFrac = va.animatedFraction.coerceIn(0f, 1f)
-                pillSpringLastFraction = rawFrac
-                if (zeroInitialVelocity) {
-                    // 0 trig calls per frame: direct Apple Spring LUT curve
-                    val p = va.animatedValue as Float
-                    val rem = 1f - p
-                    vNavSlidingPill.translationX = pillSpringTargetX + pillSpringD0X * rem
-                    vNavSlidingPill.translationY = pillSpringTargetY + pillSpringD0Y * rem
-                } else {
-                    val tSec = rawFrac * pillSpringDurationSec
-                    val w = pillSpringOmega
-                    val e = kotlin.math.exp(-w * tSec)
-                    vNavSlidingPill.translationX =
-                        pillSpringTargetX + (pillSpringD0X + (pillSpringV0X + w * pillSpringD0X) * tSec) * e
-                    vNavSlidingPill.translationY =
-                        pillSpringTargetY + (pillSpringD0Y + (pillSpringV0Y + w * pillSpringD0Y) * tSec) * e
+                val p = va.animatedValue as Float
+                val curPillX = pillStartX + deltaX * p
+                vNavSlidingPill.translationX = curPillX
+                vNavSlidingPill.translationY = pillStartY + deltaY * p
+
+                if (isPortrait) {
+                    val pillCenterX = curPillX + halfPillW
+                    val distToTarget = kotlin.math.abs(pillCenterX - targetCenterX)
+                    val rawArrive = (1f - distToTarget / arrivalZonePx).coerceIn(0f, 1f)
+                    val smoothArrive = rawArrive * rawArrive * (3f - 2f * rawArrive)
+                    val rawDepart = (p / 0.45f).coerceIn(0f, 1f)
+                    val departDecay = 1f - rawDepart * rawDepart * (3f - 2f * rawDepart)
+
+                    for (entry in navTabUiList) {
+                        val idx = entry.index
+                        if (idx !in navTabLitWeights.indices) continue
+                        val targetLit = if (idx == selectedTabIndex) {
+                            maxOf(navTabStartLits[idx] * (1f - p), smoothArrive)
+                        } else {
+                            navTabStartLits[idx] * departDecay
+                        }
+                        if (kotlin.math.abs(targetLit - navTabLitWeights[idx]) > 0.004f) {
+                            navTabLitWeights[idx] = targetLit
+                            entry.icon.setColorFilter(ZenMotion.lerpArgb(mutedColor, goldColor, targetLit))
+                            entry.label.setTextColor(ZenMotion.lerpArgb(mutedColor, primaryColor, targetLit))
+                        }
+                    }
                 }
             }
             addListener(object : AnimatorListenerAdapter() {
@@ -1468,9 +1590,6 @@ class MainActivity : FragmentActivity() {
                     if (pillSpringAnimator === animation && isNavPillAnimating) {
                         isNavPillAnimating = false
                         pillSpringAnimator = null
-                        pillSpringLastFraction = 0f
-                        pillSpringV0X = 0f
-                        pillSpringV0Y = 0f
                         val liveTarget = navTabUiList.firstOrNull { it.index == currentTab }?.tab
                         val endX = if (liveTarget != null && liveTarget.width > 0) {
                             llNavTabsContainer.x + liveTarget.left
@@ -1493,6 +1612,9 @@ class MainActivity : FragmentActivity() {
                             endLp.width = endW
                             endLp.height = endH
                             vNavSlidingPill.layoutParams = endLp
+                        }
+                        if (isPortrait) {
+                            syncPortraitNavTabColorsImmediate(currentTab)
                         }
                     }
                 }
@@ -1533,12 +1655,17 @@ class MainActivity : FragmentActivity() {
         if (isPortrait && smooth) {
             updateSlidingPill(selectedTabIndex, animate = animateSelection && changed, isPortrait = true)
             for (entry in navTabUiList) {
-                val active = entry.index == selectedTabIndex
                 entry.icon.animate().cancel()
                 entry.icon.scaleX = 1f
                 entry.icon.scaleY = 1f
-                entry.label.setTextColor(if (active) primaryColor else mutedColor)
-                entry.icon.setColorFilter(if (active) goldColor else mutedColor)
+                if (!isNavPillAnimating) {
+                    val active = entry.index == selectedTabIndex
+                    if (entry.index in navTabLitWeights.indices) {
+                        navTabLitWeights[entry.index] = if (active) 1f else 0f
+                    }
+                    entry.label.setTextColor(if (active) primaryColor else mutedColor)
+                    entry.icon.setColorFilter(if (active) goldColor else mutedColor)
+                }
             }
             return
         }
@@ -1607,28 +1734,31 @@ class MainActivity : FragmentActivity() {
 
     private fun initViews() {
         rootMainContainer = findViewById(R.id.root_main_container)
+        flPortraitOverlay = findViewById(R.id.fl_portrait_overlay)
         mobileTopChrome = findViewById(R.id.mobile_top_chrome)
         navRail = findViewById(R.id.nav_rail)
         llNavTopRow = findViewById(R.id.ll_nav_top_row)
         llNavHeader = findViewById(R.id.ll_nav_header)
-        tvBrandTitle = findViewById(R.id.tv_brand_title)
+        flLogoGlowHost = findViewById(R.id.fl_logo_glow_host)
+        vLogoDarkGlow = findViewById(R.id.v_logo_dark_glow)
+        ivBrandLogo = findViewById(R.id.iv_brand_logo)
         vNavBrandTopSpacer = findViewById(R.id.v_nav_brand_top_spacer)
         vNavTopSpacer = findViewById(R.id.v_nav_top_spacer)
         flMobileSearchSlot = findViewById(R.id.fl_mobile_search_slot)
         btnMobileSearchToggle = findViewById(R.id.btn_mobile_search_toggle)
         llNavTabsContainer = findViewById(R.id.ll_nav_tabs_container)
         vNavSpacer = findViewById(R.id.v_nav_spacer)
-        applyZenTvBrandLogo(tvBrandTitle)
         if (MobileScreenHelper.isTelevisionDevice(this)) {
-            tvBrandTitle.includeFontPadding = true
-            tvBrandTitle.setPadding(dpToPx(8f), dpToPx(2f), dpToPx(12f), dpToPx(4f))
-            TextViewCompat.setAutoSizeTextTypeUniformWithConfiguration(
-                tvBrandTitle,
-                22,
-                42,
-                1,
-                TypedValue.COMPLEX_UNIT_SP
-            )
+            val tvLogoW = dpToPx(160f)
+            val tvLogoH = dpToPx(90f)
+            flLogoGlowHost.layoutParams = LinearLayout.LayoutParams(tvLogoW, tvLogoH).apply {
+                gravity = Gravity.CENTER
+            }
+            vLogoDarkGlow.visibility = View.GONE
+            ivBrandLogo.layoutParams = FrameLayout.LayoutParams(tvLogoW, tvLogoH, Gravity.CENTER)
+            ivBrandLogo.setPadding(0, 0, 0, 0)
+            ivBrandLogo.scaleType = ImageView.ScaleType.FIT_CENTER
+            ivBrandLogo.adjustViewBounds = true
         }
         mainContentContainer = findViewById(R.id.main_content_container)
         llRailSearch = findViewById(R.id.ll_rail_search)
@@ -1731,6 +1861,7 @@ class MainActivity : FragmentActivity() {
                 isPortrait = false,
                 selectedTabIndex = if (currentTab >= 0) currentTab else settingsManager.getStarterTab().tabIndex
             )
+            updateContentViewportInsets()
         } else {
             applyMobileAdaptiveLayout(resources.configuration)
         }
@@ -2083,7 +2214,7 @@ class MainActivity : FragmentActivity() {
                         if (currentSearchQuery.isNotEmpty()) {
                             tvPlaylistEmpty.text = getString(R.string.empty_search)
                             tvPlaylistEmptySub.visibility = View.VISIBLE
-                            tvPlaylistEmptySub.text = "Try another channel name or clear the search."
+                            tvPlaylistEmptySub.text = getString(R.string.empty_search_sub)
                         } else {
                             tvPlaylistEmpty.text = getString(R.string.empty_channels)
                             tvPlaylistEmptySub.visibility = View.GONE
@@ -3767,14 +3898,27 @@ class MainActivity : FragmentActivity() {
         val isTv = MobileScreenHelper.isTelevisionDevice(this)
         val cfg = latestConfig ?: resources.configuration
         val screenWidthDp = MobileScreenHelper.getScreenWidthDp(this, cfg)
+        val isPortrait = !isTv && MobileScreenHelper.isPortrait(this, cfg)
 
         val showHomeAddTop = currentTab == TAB_HOME &&
             homeMode == HomeMode.ROOT &&
             browseLevel == 0 &&
             stalkerController.level == 0
-        val addTargetVis = if (showHomeAddTop) View.VISIBLE else View.GONE
-        if (btnAddPlaylist.visibility != addTargetVis) {
-            btnAddPlaylist.visibility = addTargetVis
+        if (isPortrait) {
+            val searchExpandedNow = isMobileSearchExpanded || currentSearchQuery.isNotEmpty()
+            val addTargetVis = if (showHomeAddTop && !searchExpandedNow) View.VISIBLE else View.GONE
+            if (mobileSearchAnimator == null && btnAddPlaylist.visibility != addTargetVis) {
+                btnAddPlaylist.visibility = addTargetVis
+            }
+            if (addTargetVis == View.VISIBLE) {
+                btnAddPlaylist.alpha = 1f
+                btnAddPlaylist.isClickable = true
+            }
+        } else {
+            val addTargetVis = if (showHomeAddTop) View.VISIBLE else View.GONE
+            if (btnAddPlaylist.visibility != addTargetVis) {
+                btnAddPlaylist.visibility = addTargetVis
+            }
         }
         if (showHomeAddTop) {
             val hasHomeSources = rvPlaylists.visibility == View.VISIBLE && homeSourceAdapter.itemCount > 0
@@ -3792,7 +3936,14 @@ class MainActivity : FragmentActivity() {
 
         when (currentTab) {
             TAB_HOME -> {
-                if (contentTopBar.visibility != View.VISIBLE) contentTopBar.visibility = View.VISIBLE
+                val atHomeRoot = homeMode == HomeMode.ROOT &&
+                    browseLevel == 0 &&
+                    stalkerController.level == 0
+                val wantHomeTopBar = !(isPortrait && atHomeRoot)
+                val targetTopBarVis = if (wantHomeTopBar) View.VISIBLE else View.GONE
+                if (contentTopBar.visibility != targetTopBarVis) {
+                    contentTopBar.visibility = targetTopBarVis
+                }
                 setMainTitleHeight(ViewGroup.LayoutParams.WRAP_CONTENT)
                 if (homeMode == HomeMode.STALKER && stalkerController.level > 0) {
                     setPaddingIfChanged(contentTopBar, 0, 0, 0, dpToPx(4f))
@@ -3925,17 +4076,27 @@ class MainActivity : FragmentActivity() {
                 else -> 14f
             }
         )
-        val topContainerPad = if (topBarVisible) {
-            dpToPx(
+        val portraitHeaderInsetPx = if (isPortrait) {
+            dpToPx(64f)
+        } else {
+            0
+        }
+        val portraitDockInsetPx = if (isPortrait) {
+            dpToPx(98f)
+        } else {
+            0
+        }
+
+        val topContainerPad = when {
+            isPortrait && topBarVisible -> portraitHeaderInsetPx + dpToPx(4f)
+            topBarVisible -> dpToPx(
                 when {
                     isTv -> 14f
-                    isPortrait -> 8f
                     isShortLandscape -> 10f
                     else -> 12f
                 }
             )
-        } else {
-            0
+            else -> 0
         }
         setPaddingIfChanged(mainContentContainer, sidePad, topContainerPad, sidePad, 0)
 
@@ -3947,22 +4108,75 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        val edgeScrollTopPad = dpToPx(
-            when {
-                isTv -> 14f
-                isPortrait || isShortLandscape -> 10f
-                else -> 12f
-            }
-        )
-        val bottomScrollPad = dpToPx(if (isPortrait) 14f else 16f)
+        val rootEdgeTopPad = if (isPortrait) {
+            portraitHeaderInsetPx
+        } else {
+            dpToPx(
+                when {
+                    isTv -> 14f
+                    isShortLandscape -> 10f
+                    else -> 12f
+                }
+            )
+        }
+        val subEdgeTopPad = if (isPortrait && topBarVisible) dpToPx(6f) else rootEdgeTopPad
+        val bottomScrollPad = if (isPortrait) portraitDockInsetPx else dpToPx(16f)
+
+        if (::rvPlaylists.isInitialized) {
+            setPaddingIfChanged(rvPlaylists, 0, rootEdgeTopPad, 0, bottomScrollPad)
+        }
+        if (::rvCategories.isInitialized) {
+            setPaddingIfChanged(rvCategories, 0, subEdgeTopPad, 0, bottomScrollPad)
+        }
+        if (::rvChannels.isInitialized) {
+            setPaddingIfChanged(rvChannels, 0, subEdgeTopPad, 0, bottomScrollPad)
+        }
+        if (::rvStalker.isInitialized) {
+            setPaddingIfChanged(rvStalker, 0, subEdgeTopPad, 0, bottomScrollPad)
+        }
         if (::rvFavorites.isInitialized) {
-            setPaddingIfChanged(rvFavorites, 0, edgeScrollTopPad, 0, bottomScrollPad)
+            setPaddingIfChanged(rvFavorites, 0, rootEdgeTopPad, 0, bottomScrollPad)
         }
         if (::rvMatches.isInitialized) {
-            setPaddingIfChanged(rvMatches, 0, edgeScrollTopPad, 0, bottomScrollPad)
+            setPaddingIfChanged(rvMatches, 0, rootEdgeTopPad, 0, bottomScrollPad)
         }
         if (::rvPlayers.isInitialized) {
-            setPaddingIfChanged(rvPlayers, 0, edgeScrollTopPad, 0, bottomScrollPad)
+            setPaddingIfChanged(rvPlayers, 0, rootEdgeTopPad, 0, bottomScrollPad)
+        }
+        if (::layoutHomeSkeleton.isInitialized) {
+            setPaddingIfChanged(layoutHomeSkeleton, 0, subEdgeTopPad, 0, bottomScrollPad)
+        }
+        if (::layoutFavoritesSkeleton.isInitialized) {
+            setPaddingIfChanged(layoutFavoritesSkeleton, 0, rootEdgeTopPad, 0, bottomScrollPad)
+        }
+        if (::layoutMatchesSkeleton.isInitialized) {
+            setPaddingIfChanged(layoutMatchesSkeleton, 0, rootEdgeTopPad, 0, bottomScrollPad)
+        }
+
+        // Align empty states at identical screen vertical center across Home, Favorites, and Matches
+        val emptySidePad = dpToPx(24f)
+        val tvHomeTopBarCompPx = if (!isPortrait && topBarVisible && currentTab == TAB_HOME) {
+            val barH = contentTopBar.height.takeIf { it > 0 } ?: dpToPx(46f)
+            topContainerPad + barH + targetFlipperMarginTop
+        } else {
+            0
+        }
+        val emptyTopPad = if (isPortrait) emptySidePad + portraitHeaderInsetPx else emptySidePad
+        val emptySharedBottomPad = if (isPortrait) emptySidePad + portraitDockInsetPx else emptySidePad
+        if (::layoutPlaylistEmpty.isInitialized) {
+            setPaddingIfChanged(
+                layoutPlaylistEmpty,
+                emptySidePad,
+                emptyTopPad,
+                emptySidePad,
+                emptySharedBottomPad + tvHomeTopBarCompPx
+            )
+        }
+        if (::layoutFavoritesEmpty.isInitialized) {
+            setPaddingIfChanged(layoutFavoritesEmpty, emptySidePad, emptyTopPad, emptySidePad, emptySharedBottomPad)
+        }
+        if (::layoutMatchesEmpty.isInitialized) {
+            setPaddingIfChanged(layoutMatchesEmpty, emptySidePad, emptyTopPad, emptySidePad, emptySharedBottomPad)
         }
     }
 
@@ -4371,7 +4585,7 @@ class MainActivity : FragmentActivity() {
                 tvFavoritesEmpty.text = if (query.isNotEmpty() && hasAnyUnfiltered) {
                     getString(R.string.empty_search)
                 } else {
-                    "No Starred Channels"
+                    getString(R.string.empty_favorites_title)
                 }
                 rvFavorites.visibility = View.GONE
                 if (focusGrid && etSearchQuery.hasFocus()) {
@@ -5544,31 +5758,6 @@ class MainActivity : FragmentActivity() {
                 launchDefaultMatch(match, position)
             }
         }
-    }
-
-    private fun applyZenTvBrandLogo(target: TextView) {
-        val raw = getString(R.string.app_name)
-        val idx = raw.indexOf("TV", ignoreCase = true)
-        if (idx < 0) {
-            target.text = raw
-            return
-        }
-        val spannable = SpannableString(raw)
-        spannable.setSpan(
-            object : MetricAffectingSpan() {
-                override fun updateDrawState(tp: TextPaint) {
-                    tp.textSkewX = -0.15f
-                }
-
-                override fun updateMeasureState(tp: TextPaint) {
-                    tp.textSkewX = -0.15f
-                }
-            },
-            idx,
-            idx + 2,
-            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-        )
-        target.setText(spannable, TextView.BufferType.SPANNABLE)
     }
 
     // ==========================================
