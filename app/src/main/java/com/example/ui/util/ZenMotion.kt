@@ -65,6 +65,8 @@ object ZenMotion {
     val EASE_IN_OUT_INTERPOLATOR: Interpolator = PathInterpolator(0.42f, 0f, 0.58f, 1f)
     // Precomputed 65-entry ease-in-out -> CubicBezier(0.22, 1, 0.36, 1) LUT (0 allocs per frame, calm launch + velvety glide settle)
     val MOBILE_NAV_GLIDE_INTERPOLATOR: Interpolator = MobileNavGlideInterpolator()
+    // Precomputed 65-entry 1s Matches loading ball curve: fastest [0..30%], fast a little slower [30..60%], normal & slower [60..100%]
+    val MATCHES_BALL_SPIN_INTERPOLATOR: Interpolator = MatchesBallSpinInterpolator()
 
     // Precomputed spring curve presets matching bounce / damping / physics parameters
     val SPRING_SMOOTH_INTERPOLATOR: Interpolator = DampedSpringInterpolator(
@@ -294,6 +296,71 @@ object ZenMotion {
                 if (sampleCubic(u, x1, x2) < x) lo = u else hi = u
             }
             return sampleCubic(u, y1, y2)
+        }
+
+        override fun getInterpolation(input: Float): Float {
+            if (input <= 0f) return 0f
+            if (input >= 1f) return 1f
+            val scaled = input * LUT_STEPS
+            val idx = scaled.toInt().coerceIn(0, LUT_STEPS - 1)
+            val frac = scaled - idx
+            val v0 = lut[idx]
+            return v0 + (lut[idx + 1] - v0) * frac
+        }
+    }
+
+    /**
+     * C2-smooth 65-entry LUT for the 1-second Matches loading ball rotation:
+     * - First 30% [0.00..0.30]: fastest angular speed (~1.68x -> ~1.30x avg ~1.56x normalized)
+     * - Second 30% [0.30..0.60]: fast, slightly slower (~1.30x -> ~0.78x avg ~1.08x normalized)
+     * - Remaining 40% [0.60..1.00]: normal transitioning smoothly into slower settle (~0.78x -> ~0.22x)
+     * Uses smoothstep segments so speed transitions are silky smooth with zero runtime math allocations.
+     */
+    class MatchesBallSpinInterpolator : Interpolator {
+        private val lut = FloatArray(LUT_STEPS + 1)
+
+        init {
+            val subSteps = 512
+            val dt = 1f / subSteps
+            val cumulative = FloatArray(subSteps + 1)
+            var total = 0f
+            var prevSpeed = speedAt(0f)
+            for (i in 1..subSteps) {
+                val t = i * dt
+                val s = speedAt(t)
+                total += 0.5f * (prevSpeed + s) * dt
+                cumulative[i] = total
+                prevSpeed = s
+            }
+            lut[0] = 0f
+            val invTotal = if (total > 0f) 1f / total else 1f
+            val stride = subSteps / LUT_STEPS
+            for (i in 1 until LUT_STEPS) {
+                lut[i] = (cumulative[i * stride] * invTotal).coerceIn(lut[i - 1], 1f)
+            }
+            lut[LUT_STEPS] = 1f
+        }
+
+        private fun smoothstep(u: Float): Float {
+            val c = u.coerceIn(0f, 1f)
+            return c * c * (3f - 2f * c)
+        }
+
+        private fun speedAt(t: Float): Float {
+            return when {
+                t < 0.30f -> {
+                    val u = smoothstep(t / 0.30f)
+                    1.88f + (1.44f - 1.88f) * u
+                }
+                t < 0.60f -> {
+                    val u = smoothstep((t - 0.30f) / 0.30f)
+                    1.44f + (0.86f - 1.44f) * u
+                }
+                else -> {
+                    val u = smoothstep((t - 0.60f) / 0.40f)
+                    0.86f + (0.24f - 0.86f) * u
+                }
+            }
         }
 
         override fun getInterpolation(input: Float): Float {

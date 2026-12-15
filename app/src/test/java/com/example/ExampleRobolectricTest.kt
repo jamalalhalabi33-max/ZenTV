@@ -8145,4 +8145,40 @@ class ExampleRobolectricTest {
         pushMethod.invoke(assembler, keyPkt, keyPkt.size)
         assertTrue("IDR Annex-B packet must unlock keyframe gate", startedField.getBoolean(assembler))
     }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h915dp-port")
+    fun `Matches loading view shows only spinning ball in square box matching empty tabs with 30-30-40 spin curve`() {
+        val curve = com.example.ui.util.ZenMotion.MATCHES_BALL_SPIN_INTERPOLATOR
+        assertEquals(0f, curve.getInterpolation(0f), 0.0001f)
+        assertEquals(1f, curve.getInterpolation(1f), 0.0001f)
+        val p30 = curve.getInterpolation(0.30f)
+        val p60 = curve.getInterpolation(0.60f)
+        val p100 = curve.getInterpolation(1.00f)
+        val speedFirst30 = p30 / 0.30f
+        val speedSecond30 = (p60 - p30) / 0.30f
+        val speedLast40 = (p100 - p60) / 0.40f
+        assertTrue("First 30% must be fastest ($speedFirst30 vs $speedSecond30)", speedFirst30 > speedSecond30)
+        assertTrue("Second 30% must be faster than final 40% ($speedSecond30 vs $speedLast40)", speedSecond30 > speedLast40)
+
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        val loaderContainer = activity.findViewById<android.view.ViewGroup>(R.id.layout_matches_skeleton)
+        val favEmpty = activity.findViewById<android.view.ViewGroup>(R.id.layout_favorites_empty)
+        val ball = activity.findViewById<android.widget.ImageView>(R.id.iv_matches_loading_ball)
+
+        assertNotNull(ball)
+        assertEquals("Matches loader padding must match Favorites empty state", favEmpty.paddingTop, loaderContainer.paddingTop)
+        assertEquals("Matches loader bottom padding must match Favorites empty state", favEmpty.paddingBottom, loaderContainer.paddingBottom)
+        fun hasAnyTextView(v: android.view.View): Boolean {
+            if (v is android.widget.TextView) return true
+            if (v is android.view.ViewGroup) {
+                for (i in 0 until v.childCount) {
+                    if (hasAnyTextView(v.getChildAt(i))) return true
+                }
+            }
+            return false
+        }
+        assertFalse("Matches loading view must have zero text views", hasAnyTextView(loaderContainer))
+    }
 }

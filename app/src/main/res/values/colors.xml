@@ -32,4 +32,5 @@
     <color name="zen_input_bg">#131210</color>
     <color name="zen_input_bg_focused">#24211D</color>
     <color name="zen_match_ended_score">#9B9890</color>
+    <color name="zen_splash_bg">#131210</color>
 </resources>

@@ -4,6 +4,7 @@ import android.app.Dialog
 import android.content.Context
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -94,14 +95,7 @@ class StarterTabPickerDialog(
         FocusUtils.applyPressFeedback(btnCancel)
         btnCancel.setOnClickListener { dialog.dismiss() }
 
-        val isRtl = view.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
-            grid.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
-            TextUtils.getLayoutDirectionFromLocale(Locale.getDefault()) == View.LAYOUT_DIRECTION_RTL
-        if (isRtl) {
-            wireHorizontalFocusOrder(left = cardMatches, center = cardFavorites, right = cardHome)
-        } else {
-            wireHorizontalFocusOrder(left = cardHome, center = cardFavorites, right = cardMatches)
-        }
+        wireFocusOrderForCurrentLayout(view)
 
         // Re-sync focus links to actual measured visual X coordinates so pressing Right always moves visually Right
         grid.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
@@ -110,6 +104,48 @@ class StarterTabPickerDialog(
             ) {
                 val sorted = listOf(cardHome, cardFavorites, cardMatches).sortedBy { it.left }
                 wireHorizontalFocusOrder(left = sorted[0], center = sorted[1], right = sorted[2])
+            }
+        }
+
+        val cardKeyListener = View.OnKeyListener { v, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@OnKeyListener false
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    val ordered = orderedVisualCards()
+                    val idx = ordered.indexOf(v)
+                    if (idx >= 0) {
+                        val target = if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            ordered.getOrNull(idx + 1)
+                        } else {
+                            ordered.getOrNull(idx - 1)
+                        }
+                        target?.requestFocus()
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    btnCancel.nextFocusUpId = v.id
+                    btnCancel.requestFocus()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> true
+                else -> false
+            }
+        }
+        cardHome.setOnKeyListener(cardKeyListener)
+        cardFavorites.setOnKeyListener(cardKeyListener)
+        cardMatches.setOnKeyListener(cardKeyListener)
+
+        btnCancel.setOnKeyListener { _, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    rootView.findViewById<View>(btnCancel.nextFocusUpId)?.requestFocus()
+                        ?: cardFavorites.requestFocus()
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN -> true
+                else -> false
             }
         }
 
@@ -132,6 +168,40 @@ class StarterTabPickerDialog(
         dialog.setOnDismissListener {
             if (!chosen) onCancelled()
         }
+    }
+
+    private fun isEffectivelyRtl(view: View = rootView): Boolean {
+        val configRtl = view.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        return view.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
+            grid.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
+            configRtl
+    }
+
+    private fun orderedVisualCards(): List<View> {
+        val cards = listOf(cardHome, cardFavorites, cardMatches)
+        if (cardHome.width > 0 && cardFavorites.width > 0 && cardMatches.width > 0 &&
+            cardHome.left != cardMatches.left
+        ) {
+            return cards.sortedBy { it.left }
+        }
+        return if (isEffectivelyRtl()) {
+            listOf(cardMatches, cardFavorites, cardHome)
+        } else {
+            cards
+        }
+    }
+
+    private fun wireFocusOrderForCurrentLayout(view: View = rootView) {
+        val ordered = if (cardHome.width > 0 && cardFavorites.width > 0 && cardMatches.width > 0 &&
+            cardHome.left != cardMatches.left
+        ) {
+            listOf(cardHome, cardFavorites, cardMatches).sortedBy { it.left }
+        } else if (isEffectivelyRtl(view)) {
+            listOf(cardMatches, cardFavorites, cardHome)
+        } else {
+            listOf(cardHome, cardFavorites, cardMatches)
+        }
+        wireHorizontalFocusOrder(left = ordered[0], center = ordered[1], right = ordered[2])
     }
 
     private fun wireHorizontalFocusOrder(left: View, center: View, right: View) {

@@ -35,9 +35,17 @@ object MobileScreenHelper {
             pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
     }
 
+    fun applySplashImmersive(window: Window?) {
+        if (window == null) return
+        applyImmersiveWindowInternal(window)
+    }
+
     fun applyImmersiveFullscreen(window: Window?, context: Context) {
         if (window == null || isTelevisionDevice(context)) return
+        applyImmersiveWindowInternal(window)
+    }
 
+    private fun applyImmersiveWindowInternal(window: Window) {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {

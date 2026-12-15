@@ -43,5 +43,7 @@ class ZenTvApplication : Application() {
     companion object {
         @Volatile
         var hasActiveNavigationSession: Boolean = false
+        @Volatile
+        var hasShownSplashScreen: Boolean = false
     }
 }

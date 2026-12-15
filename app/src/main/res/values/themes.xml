@@ -13,6 +13,16 @@
         <item name="windowNoTitle">true</item>
     </style>
 
+    <style name="Theme.ZenTV.Launcher" parent="Theme.ZenTV">
+        <item name="android:windowBackground">@color/zen_splash_bg</item>
+        <item name="android:colorBackground">@color/zen_splash_bg</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowTranslucentStatus">false</item>
+        <item name="android:windowTranslucentNavigation">false</item>
+    </style>
+
     <!-- Sleek Dialog Theme with transparent dim and no frame -->
     <style name="Theme.ZenTV.Dialog" parent="Theme.AppCompat.Dialog">
         <item name="android:windowBackground">@android:color/transparent</item>

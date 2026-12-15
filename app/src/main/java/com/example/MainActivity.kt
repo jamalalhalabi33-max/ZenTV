@@ -208,6 +208,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var tvMatchesEmpty: TextView
     private lateinit var rvMatches: RecyclerView
     private lateinit var layoutMatchesSkeleton: View
+    private lateinit var ivMatchesLoadingBall: ImageView
 
     // Settings Panel UI
     private lateinit var rvPlayers: RecyclerView
@@ -308,6 +309,10 @@ class MainActivity : FragmentActivity() {
     private var pendingStaggerPreDrawTarget: ViewTreeObserver? = null
     private var pendingStaggerPreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
     private val skeletonPulseAnimators = ArrayList<ObjectAnimator>(3)
+    private var matchesBallAnimator: ObjectAnimator? = null
+    private var matchesBallSpinActive = false
+    private var matchesBallPendingReveal: (() -> Unit)? = null
+    private var matchesLoadEpoch = 0L
     private lateinit var navTabUiList: List<NavTabUi>
     private val lastTouchDownMsByTab = LongArray(4)
     private val savedScrollStateByTabKey = HashMap<String, Parcelable>(8)
@@ -325,6 +330,9 @@ class MainActivity : FragmentActivity() {
     private var lastRenderedSettingsKey: String? = null
     private var activeSettingsDialog: Dialog? = null
     private var isOpeningMatchesSourceDialog = false
+    private var splashOverlayView: FrameLayout? = null
+    private var splashLogoView: ImageView? = null
+    private var splashDismissRunnable: Runnable? = null
     private val unboundedRegular by lazy { ResourcesCompat.getFont(this, R.font.unbounded) }
     private val russoOne by lazy { ResourcesCompat.getFont(this, R.font.russo_one) }
 
@@ -363,7 +371,12 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         configureAppCheck(this, intent)
-        MobileScreenHelper.applyImmersiveFullscreen(window, this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            splashScreen.setOnExitAnimationListener { splashScreenView ->
+                splashScreenView.remove()
+            }
+        }
+        MobileScreenHelper.applySplashImmersive(window)
         setContentView(R.layout.activity_main)
 
         db = ZenDatabaseHelper.getInstance(this)
@@ -374,12 +387,20 @@ class MainActivity : FragmentActivity() {
         setupAdapters()
         setupNavigation()
         setupBackHandler()
-        MobileScreenHelper.applyImmersiveFullscreen(window, this)
+        MobileScreenHelper.applySplashImmersive(window)
 
         val shouldRestoreFromPlayer = navPrefs.getBoolean(KEY_AWAITING_PLAYER_RETURN, false)
         val shouldRestore = savedInstanceState != null ||
             shouldRestoreFromPlayer ||
             ZenTvApplication.hasActiveNavigationSession
+        val showSplash = !shouldRestore && !ZenTvApplication.hasShownSplashScreen
+        if (showSplash) {
+            ZenTvApplication.hasShownSplashScreen = true
+            showColdStartSplashOverlay()
+        } else {
+            MobileScreenHelper.applyImmersiveFullscreen(window, this)
+        }
+
         if (shouldRestore) {
             restoreNavigationState(savedInstanceState)
         } else {
@@ -399,9 +420,94 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun showColdStartSplashOverlay() {
+        val contentParent = findViewById<ViewGroup>(android.R.id.content) ?: return
+        cleanupSplashOverlayImmediately()
+
+        val dm = resources.displayMetrics
+        val minDimPx = minOf(dm.widthPixels, dm.heightPixels)
+        val isTv = MobileScreenHelper.isTelevisionDevice(this)
+        val logoSizePx = minOf(
+            (minDimPx * if (isTv) 0.34f else 0.44f),
+            220f * dm.density
+        ).toInt().coerceAtLeast(dpToPx(96f))
+
+        val overlay = FrameLayout(this).apply {
+            id = View.generateViewId()
+            setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.zen_splash_bg))
+            elevation = dpToPx(24f).toFloat()
+            isClickable = true
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        val logo = ImageView(this).apply {
+            setImageResource(R.drawable.ic_splash_logo)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = null
+        }
+        overlay.addView(
+            logo,
+            FrameLayout.LayoutParams(logoSizePx, logoSizePx, Gravity.CENTER)
+        )
+        contentParent.addView(
+            overlay,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        splashOverlayView = overlay
+        splashLogoView = logo
+
+        val startFadeOut = Runnable {
+            if (isFinishing || isDestroyed || splashOverlayView !== overlay) return@Runnable
+            splashDismissRunnable = null
+            overlay.animate().cancel()
+            overlay.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            overlay.animate()
+                .alpha(0f)
+                .setDuration(360L)
+                .setInterpolator(ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR)
+                .withEndAction {
+                    if (splashOverlayView === overlay) {
+                        cleanupSplashOverlayImmediately()
+                        if (!isFinishing && !isDestroyed) {
+                            MobileScreenHelper.applyImmersiveFullscreen(window, this@MainActivity)
+                        }
+                    }
+                }
+                .start()
+        }
+        splashDismissRunnable = startFadeOut
+        overlay.post {
+            if (!isFinishing && !isDestroyed && splashOverlayView === overlay) {
+                overlay.postDelayed(startFadeOut, 180L)
+            }
+        }
+    }
+
+    private fun cleanupSplashOverlayImmediately() {
+        val overlay = splashOverlayView
+        splashOverlayView = null
+        val runnable = splashDismissRunnable
+        splashDismissRunnable = null
+        if (overlay != null) {
+            if (runnable != null) overlay.removeCallbacks(runnable)
+            overlay.animate().cancel()
+            overlay.setLayerType(View.LAYER_TYPE_NONE, null)
+            (overlay.parent as? ViewGroup)?.removeView(overlay)
+        }
+        splashLogoView?.setImageDrawable(null)
+        splashLogoView = null
+    }
+
     override fun onResume() {
         super.onResume()
-        MobileScreenHelper.applyImmersiveFullscreen(window, this)
+        if (splashOverlayView != null) {
+            MobileScreenHelper.applySplashImmersive(window)
+        } else {
+            MobileScreenHelper.applyImmersiveFullscreen(window, this)
+        }
         if (!MobileScreenHelper.isTelevisionDevice(this)) {
             val cfg = resources.configuration
             val prev = latestConfig
@@ -443,6 +549,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        cleanupSplashOverlayImmediately()
         resetHeldDpadPacing()
         cancelMatchesWork()
         tabLoadDebounceJob?.cancel()
@@ -459,6 +566,7 @@ class MainActivity : FragmentActivity() {
         isOpeningMatchesSourceDialog = false
         if (isFinishing) {
             ZenTvApplication.hasActiveNavigationSession = false
+            ZenTvApplication.hasShownSplashScreen = false
         }
         super.onDestroy()
     }
@@ -477,7 +585,11 @@ class MainActivity : FragmentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            MobileScreenHelper.applyImmersiveFullscreen(window, this)
+            if (splashOverlayView != null) {
+                MobileScreenHelper.applySplashImmersive(window)
+            } else {
+                MobileScreenHelper.applyImmersiveFullscreen(window, this)
+            }
         }
     }
 
@@ -514,9 +626,25 @@ class MainActivity : FragmentActivity() {
             }
 
             // Restore focus in landscape after layout settles (never jump focus mid-transition)
+            if (activeTabBeforeRotate == TAB_SETTINGS && pendingSettingsFocusRowTag == null) {
+                resetSettingsScrollToTop()
+                rvPlayers.post {
+                    if (!isFinishing && !isDestroyed && currentTab == TAB_SETTINGS && pendingSettingsFocusRowTag == null) {
+                        resetSettingsScrollToTop()
+                    }
+                }
+            }
             if (!isPortraitNow) {
                 rootMainContainer.post {
                     if (isFinishing || isDestroyed) return@post
+                    if (activeTabBeforeRotate == TAB_SETTINGS && pendingSettingsFocusRowTag == null) {
+                        resetSettingsScrollToTop()
+                        val rv = activeRecyclerViewForTab(TAB_SETTINGS)
+                        if (rv != null && rv.visibility == View.VISIBLE && (rv.adapter?.itemCount ?: 0) > 0) {
+                            scrollToPositionAndFocus(rv, 0)
+                            return@post
+                        }
+                    }
                     if (focusedRvPos >= 0) {
                         val activeRv = activeRecyclerViewForTab(activeTabBeforeRotate)
                         if (activeRv != null && activeRv.visibility == View.VISIBLE) {
@@ -537,6 +665,7 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         super.onStop()
         cancelMatchesWork()
+        stopAllSkeletons()
         if (awaitingPlayerReturn) {
             // Release Favorites image cache & DB scratch buffers safely without mutating active RecyclerView pools
             TvImageLoader.get(this).releaseForPlayback()
@@ -782,6 +911,8 @@ class MainActivity : FragmentActivity() {
             ).apply {
                 marginEnd = togglePx + dpToPx(8f)
             }
+            btnAddPlaylist.translationX = 0f
+            btnAddPlaylist.translationY = 0f
             btnAddPlaylist.minimumWidth = togglePx
             btnAddPlaylist.minimumHeight = togglePx
 
@@ -833,15 +964,16 @@ class MainActivity : FragmentActivity() {
                 }
                 entry.tab.orientation = LinearLayout.VERTICAL
                 entry.tab.gravity = Gravity.CENTER
-                entry.tab.setPadding(dpToPx(4f), dpToPx(5f), dpToPx(4f), dpToPx(5f))
+                entry.tab.setPadding(dpToPx(4f), dpToPx(5f), dpToPx(4f), dpToPx(6.5f))
 
                 entry.flIcon.layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    pillH
+                    dpToPx(25f)
                 )
                 entry.iconPill.layoutParams = FrameLayout.LayoutParams(pillW, pillH, Gravity.CENTER)
                 entry.icon.layoutParams = FrameLayout.LayoutParams(iconPx, iconPx, Gravity.CENTER)
 
+                entry.label.includeFontPadding = false
                 entry.label.layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -939,19 +1071,26 @@ class MainActivity : FragmentActivity() {
                 dpToPx(if (isShortLandscape) 36f else 42f)
             ).apply {
                 topMargin = 0
-                bottomMargin = dpToPx(if (isShortLandscape) 8f else 12f)
+                bottomMargin = dpToPx(if (isShortLandscape) 14f else 22f)
             }
             llRailSearch.setPadding(dpToPx(10f), 0, dpToPx(4f), 0)
 
             val actionSquarePx = dpToPx(46f)
-            (btnAddPlaylist.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
-                lp.width = actionSquarePx
-                lp.height = actionSquarePx
-                lp.marginStart = dpToPx(10f)
-                btnAddPlaylist.layoutParams = lp
+            btnAddPlaylist.layoutParams = LinearLayout.LayoutParams(actionSquarePx, actionSquarePx).apply {
+                marginStart = dpToPx(10f)
+                marginEnd = 0
+                topMargin = 0
+                bottomMargin = 0
             }
+            btnAddPlaylist.translationX = dpToPx(5f).toFloat()
+            btnAddPlaylist.translationY = dpToPx(4f).toFloat()
             btnAddPlaylist.minimumWidth = actionSquarePx
             btnAddPlaylist.minimumHeight = actionSquarePx
+            if (::contentTopBar.isInitialized && contentTopBar is ViewGroup) {
+                val topBarGroup = contentTopBar as ViewGroup
+                topBarGroup.clipChildren = false
+                topBarGroup.clipToPadding = false
+            }
             (btnRefreshMatches.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
                 lp.width = actionSquarePx
                 lp.height = actionSquarePx
@@ -991,6 +1130,7 @@ class MainActivity : FragmentActivity() {
                     marginStart = dpToPx(12f)
                     topMargin = 0
                 }
+                entry.label.includeFontPadding = true
                 entry.label.textSize = if (isShortLandscape) 12.5f else 13.5f
                 entry.label.maxLines = 1
                 entry.label.ellipsize = TextUtils.TruncateAt.END
@@ -1851,6 +1991,7 @@ class MainActivity : FragmentActivity() {
         tvMatchesEmpty = findViewById(R.id.tv_matches_empty)
         rvMatches = findViewById(R.id.rv_matches)
         layoutMatchesSkeleton = findViewById(R.id.layout_matches_skeleton)
+        ivMatchesLoadingBall = findViewById(R.id.iv_matches_loading_ball)
 
         rvPlayers = findViewById(R.id.rv_players)
 
@@ -2757,6 +2898,8 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun cancelMatchesWork() {
+        matchesLoadEpoch++
+        matchesBallPendingReveal = null
         matchesLoadJob?.cancel()
         matchesLoadJob = null
         matchesTickerJob?.cancel()
@@ -2813,44 +2956,117 @@ class MainActivity : FragmentActivity() {
             layoutFavoritesSkeleton.visibility = View.GONE
             layoutFavoritesSkeleton.alpha = 1f
         }
-        // Only network-backed Matches uses a skeleton placeholder; local SQLite tabs render directly
-        val container: View? = if (tabIndex == TAB_MATCHES && ::layoutMatchesSkeleton.isInitialized) {
-            layoutMatchesSkeleton
-        } else {
-            null
-        }
-        if (container == null) return
+        if (tabIndex != TAB_MATCHES || !::layoutMatchesSkeleton.isInitialized) return
         if (!visible) {
-            container.animate().cancel()
-            container.visibility = View.GONE
-            container.alpha = 1f
-            skeletonPulseAnimators.removeAll { anim ->
-                if (anim.target === container) {
-                    anim.cancel()
-                    true
-                } else {
-                    false
-                }
-            }
+            stopMatchesBallSpin()
+            layoutMatchesSkeleton.visibility = View.GONE
+            layoutMatchesSkeleton.alpha = 1f
             return
         }
         if (::layoutMatchesEmpty.isInitialized) {
             layoutMatchesEmpty.visibility = View.GONE
         }
-        if (container.visibility == View.VISIBLE) return
-        container.visibility = View.VISIBLE
-        skeletonPulseAnimators.removeAll { anim ->
-            if (anim.target === container) {
-                anim.cancel()
-                true
-            } else {
-                false
-            }
+        if (::rvMatches.isInitialized && matchesAdapter.itemCount == 0) {
+            rvMatches.visibility = View.GONE
         }
-        ZenMotion.startSkeletonPulse(container)?.let { skeletonPulseAnimators.add(it) }
+        layoutMatchesSkeleton.alpha = 1f
+        layoutMatchesSkeleton.visibility = View.VISIBLE
+        startMatchesBallSpin()
+    }
+
+    private fun startMatchesBallSpin() {
+        if (!::ivMatchesLoadingBall.isInitialized) return
+        if (matchesBallSpinActive && matchesBallAnimator?.isRunning == true) return
+        matchesBallAnimator?.cancel()
+        matchesBallAnimator = null
+        matchesBallPendingReveal = null
+        ivMatchesLoadingBall.rotation = 0f
+
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            matchesBallSpinActive = false
+            return
+        }
+
+        matchesBallSpinActive = true
+        ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        val spin = ObjectAnimator.ofFloat(ivMatchesLoadingBall, View.ROTATION, 0f, 360f).apply {
+            duration = 1000L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.RESTART
+            interpolator = ZenMotion.MATCHES_BALL_SPIN_INTERPOLATOR
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationRepeat(animation: Animator) {
+                    val pending = matchesBallPendingReveal ?: return
+                    matchesBallPendingReveal = null
+                    matchesBallSpinActive = false
+                    if (matchesBallAnimator === animation) {
+                        matchesBallAnimator = null
+                    }
+                    animation.cancel()
+                    ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_NONE, null)
+                    ivMatchesLoadingBall.rotation = 0f
+                    if (::layoutMatchesSkeleton.isInitialized) {
+                        layoutMatchesSkeleton.visibility = View.GONE
+                    }
+                    pending.invoke()
+                }
+
+                override fun onAnimationCancel(animation: Animator) {
+                    if (matchesBallAnimator === animation) {
+                        matchesBallAnimator = null
+                    }
+                    matchesBallSpinActive = false
+                    ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_NONE, null)
+                    ivMatchesLoadingBall.rotation = 0f
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (matchesBallAnimator === animation) {
+                        matchesBallAnimator = null
+                    }
+                    matchesBallSpinActive = false
+                    ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_NONE, null)
+                }
+            })
+        }
+        matchesBallAnimator = spin
+        spin.start()
+    }
+
+    private fun stopMatchesBallSpin() {
+        matchesBallPendingReveal = null
+        matchesBallSpinActive = false
+        val anim = matchesBallAnimator
+        matchesBallAnimator = null
+        anim?.cancel()
+        if (::ivMatchesLoadingBall.isInitialized) {
+            ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_NONE, null)
+            ivMatchesLoadingBall.rotation = 0f
+        }
+    }
+
+    private fun runAfterCurrentMatchesSpinCycle(epoch: Long, revealAction: () -> Unit) {
+        if (epoch != matchesLoadEpoch || currentTab != TAB_MATCHES || isFinishing || isDestroyed) return
+        val animRunning = matchesBallSpinActive &&
+            matchesBallAnimator?.isRunning == true &&
+            ::layoutMatchesSkeleton.isInitialized &&
+            layoutMatchesSkeleton.visibility == View.VISIBLE &&
+            ValueAnimator.areAnimatorsEnabled()
+        if (animRunning) {
+            matchesBallPendingReveal = {
+                if (epoch == matchesLoadEpoch && currentTab == TAB_MATCHES && !isFinishing && !isDestroyed) {
+                    revealAction()
+                }
+            }
+        } else {
+            matchesBallPendingReveal = null
+            setSkeletonVisible(TAB_MATCHES, false)
+            revealAction()
+        }
     }
 
     private fun stopAllSkeletons() {
+        stopMatchesBallSpin()
         if (skeletonPulseAnimators.isNotEmpty()) {
             val copy = ArrayList(skeletonPulseAnimators)
             skeletonPulseAnimators.clear()
@@ -2909,8 +3125,24 @@ class MainActivity : FragmentActivity() {
         return holder.bindingAdapterPosition
     }
 
+    private fun resetSettingsScrollToTop() {
+        val key = currentTabStateKey(TAB_SETTINGS)
+        savedScrollStateByTabKey.remove(key)
+        savedFocusPosByTabKey.remove(key)
+        if (::rvPlayers.isInitialized) {
+            (rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
+                ?.scrollToPositionWithOffset(0, 0)
+        }
+    }
+
     private fun saveTabScrollAndFocus(tabIndex: Int) {
         if (tabIndex < 0) return
+        if (tabIndex == TAB_SETTINGS) {
+            val key = currentTabStateKey(TAB_SETTINGS)
+            savedScrollStateByTabKey.remove(key)
+            savedFocusPosByTabKey.remove(key)
+            return
+        }
         val rv = activeRecyclerViewForTab(tabIndex) ?: return
         val key = currentTabStateKey(tabIndex)
         rv.layoutManager?.onSaveInstanceState()?.let { savedScrollStateByTabKey[key] = it }
@@ -2925,6 +3157,12 @@ class MainActivity : FragmentActivity() {
 
     private fun restoreTabScrollPositionOnly(tabIndex: Int) {
         if (tabIndex < 0) return
+        if (tabIndex == TAB_SETTINGS) {
+            if (pendingSettingsFocusRowTag == null) {
+                resetSettingsScrollToTop()
+            }
+            return
+        }
         val rv = activeRecyclerViewForTab(tabIndex) ?: return
         val key = currentTabStateKey(tabIndex)
         savedScrollStateByTabKey[key]?.let { state ->
@@ -2935,6 +3173,15 @@ class MainActivity : FragmentActivity() {
     private fun restoreTabFocusAfterFade(tabIndex: Int, focusContent: Boolean) {
         if (!focusContent || currentTab != tabIndex || isFinishing || isDestroyed) return
         val rv = activeRecyclerViewForTab(tabIndex)
+        if (tabIndex == TAB_SETTINGS && pendingSettingsFocusRowTag == null) {
+            resetSettingsScrollToTop()
+            if (rv != null && rv.visibility == View.VISIBLE && (rv.adapter?.itemCount ?: 0) > 0) {
+                scrollToPositionAndFocus(rv, 0)
+            } else {
+                focusContentFromNav()
+            }
+            return
+        }
         val key = currentTabStateKey(tabIndex)
         val savedPos = savedFocusPosByTabKey[key]
         if (rv != null && rv.visibility == View.VISIBLE && (rv.adapter?.itemCount ?: 0) > 0) {
@@ -3358,10 +3605,15 @@ class MainActivity : FragmentActivity() {
         var fadeCompleted = false
         var deferredFocusPending = false
 
+        if (index == TAB_SETTINGS && pendingSettingsFocusRowTag == null) {
+            resetSettingsScrollToTop()
+        }
+
         if (useSmoothDebounce) {
             // ViewFlipper preserves RecyclerView scroll state cleanly in memory; only restore if reset to 0
             val activeRv = activeRecyclerViewForTab(index)
-            if (activeRv != null && activeRv.computeVerticalScrollOffset() == 0 &&
+            if (index != TAB_SETTINGS &&
+                activeRv != null && activeRv.computeVerticalScrollOffset() == 0 &&
                 savedScrollStateByTabKey.containsKey(currentTabStateKey(index))
             ) {
                 restoreTabScrollPositionOnly(index)
@@ -4149,11 +4401,7 @@ class MainActivity : FragmentActivity() {
         if (::layoutFavoritesSkeleton.isInitialized) {
             setPaddingIfChanged(layoutFavoritesSkeleton, 0, rootEdgeTopPad, 0, bottomScrollPad)
         }
-        if (::layoutMatchesSkeleton.isInitialized) {
-            setPaddingIfChanged(layoutMatchesSkeleton, 0, rootEdgeTopPad, 0, bottomScrollPad)
-        }
-
-        // Align empty states at identical screen vertical center across Home, Favorites, and Matches
+        // Align empty states (and Matches spinning ball loader) at identical screen vertical center across Home, Favorites, and Matches
         val emptySidePad = dpToPx(24f)
         val tvHomeTopBarCompPx = if (!isPortrait && topBarVisible && currentTab == TAB_HOME) {
             val barH = contentTopBar.height.takeIf { it > 0 } ?: dpToPx(46f)
@@ -4177,6 +4425,9 @@ class MainActivity : FragmentActivity() {
         }
         if (::layoutMatchesEmpty.isInitialized) {
             setPaddingIfChanged(layoutMatchesEmpty, emptySidePad, emptyTopPad, emptySidePad, emptySharedBottomPad)
+        }
+        if (::layoutMatchesSkeleton.isInitialized) {
+            setPaddingIfChanged(layoutMatchesSkeleton, emptySidePad, emptyTopPad, emptySidePad, emptySharedBottomPad)
         }
     }
 
@@ -5428,7 +5679,11 @@ class MainActivity : FragmentActivity() {
     ) {
         updateContentTopBar()
         cancelMatchesWork()
+        val epoch = matchesLoadEpoch
         progressLoading.visibility = View.GONE
+        if (matchesAdapter.itemCount == 0) {
+            setSkeletonVisible(TAB_MATCHES, true)
+        }
 
         matchesLoadJob = lifecycleScope.launch {
             try {
@@ -5442,43 +5697,45 @@ class MainActivity : FragmentActivity() {
                 // Frontend matches and logos always come from Default source, and
                 // in beIN mode only matches actively mapped onto beIN SPORTS channels 1..9 are retained.
                 val result = MatchRepository.fetchTodayMatches()
-                if (currentTab != TAB_MATCHES || isFinishing || isDestroyed) return@launch
+                if (currentTab != TAB_MATCHES || isFinishing || isDestroyed || epoch != matchesLoadEpoch) return@launch
 
                 if (result.isSuccess) {
                     var list = result.getOrDefault(emptyList())
                     if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
                         beinScheduleDeferred?.await()
-                        if (currentTab != TAB_MATCHES || isFinishing || isDestroyed) return@launch
+                        if (currentTab != TAB_MATCHES || isFinishing || isDestroyed || epoch != matchesLoadEpoch) return@launch
                         list = BeinArabicEpgRepository.filterMatchesForBeinMode(defaultMatches = list)
                     }
-                    setSkeletonVisible(TAB_MATCHES, false)
-                    val wasEmpty = matchesAdapter.itemCount == 0
-                    matchesVersion++
-                    lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
-                    lastRenderedMatchesKey = null
-                    unfilteredMatches = list
-                    applyMatchesFilter(
-                        focusGrid = focusGrid && wasEmpty,
-                        restorePosition = if (wasEmpty) restorePosition else RecyclerView.NO_POSITION
-                    )
+                    runAfterCurrentMatchesSpinCycle(epoch) {
+                        val wasEmpty = matchesAdapter.itemCount == 0
+                        matchesVersion++
+                        lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
+                        lastRenderedMatchesKey = null
+                        unfilteredMatches = list
+                        applyMatchesFilter(
+                            focusGrid = focusGrid && wasEmpty,
+                            restorePosition = if (wasEmpty) restorePosition else RecyclerView.NO_POSITION
+                        )
+                        startMatchesAutoUpdateTicker()
+                    }
                 } else {
                     val err = result.exceptionOrNull()
-                    setSkeletonVisible(TAB_MATCHES, false)
                     Log.w("ZenTV", "Failed loading today matches: ${err?.message}")
-                    if (matchesAdapter.itemCount == 0) {
-                        tvMatchesEmpty.text = getString(R.string.match_error_load)
-                        layoutMatchesEmpty.visibility = View.VISIBLE
-                        rvMatches.visibility = View.GONE
-                        updateContentTopBar()
+                    runAfterCurrentMatchesSpinCycle(epoch) {
+                        if (matchesAdapter.itemCount == 0) {
+                            tvMatchesEmpty.text = getString(R.string.match_error_load)
+                            layoutMatchesEmpty.visibility = View.VISIBLE
+                            rvMatches.visibility = View.GONE
+                            updateContentTopBar()
+                        }
+                        startMatchesAutoUpdateTicker()
                     }
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } finally {
-                if (currentTab == TAB_MATCHES) {
-                    setSkeletonVisible(TAB_MATCHES, false)
+                if (currentTab == TAB_MATCHES && epoch == matchesLoadEpoch) {
                     progressLoading.visibility = View.GONE
-                    startMatchesAutoUpdateTicker()
                 }
             }
         }
@@ -5843,10 +6100,16 @@ class MainActivity : FragmentActivity() {
         val pendingTag = pendingSettingsFocusRowTag
         if (pendingTag != null) {
             restoreSettingsRowFocus(pendingTag)
-        } else if (focusGrid && !rvPlayers.hasFocus()) {
-            rvPlayers.requestFocus()
         } else {
-            restoreTabScrollPositionOnly(TAB_SETTINGS)
+            resetSettingsScrollToTop()
+            if (focusGrid && !rvPlayers.hasFocus()) {
+                rvPlayers.requestFocus()
+            }
+            rvPlayers.post {
+                if (!isFinishing && !isDestroyed && currentTab == TAB_SETTINGS && pendingSettingsFocusRowTag == null) {
+                    resetSettingsScrollToTop()
+                }
+            }
         }
     }
 

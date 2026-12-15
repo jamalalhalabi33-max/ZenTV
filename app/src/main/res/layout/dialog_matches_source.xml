@@ -10,18 +10,6 @@
     android:paddingEnd="18dp"
     android:paddingBottom="12dp">
 
-    <androidx.core.widget.NestedScrollView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:focusable="false"
-        android:overScrollMode="never"
-        android:scrollbars="none">
-
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
-
     <TextView
         android:id="@+id/tv_matches_source_dialog_title"
         android:layout_width="wrap_content"
@@ -177,7 +165,6 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:nestedScrollingEnabled="false"
             android:overScrollMode="never" />
 
         <TextView
@@ -216,8 +203,5 @@
             android:textSize="12.5sp"
             android:textStyle="bold" />
     </LinearLayout>
-
-        </LinearLayout>
-    </androidx.core.widget.NestedScrollView>
 
 </LinearLayout>

@@ -136,38 +136,55 @@ class MatchesSourceDialog(
             }
         }
 
-        val topCardDownListener = View.OnKeyListener { v, keyCode, event ->
-            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
-                lastTopCardId = v.id
-                if (activeTabMode == MatchSourceMode.BEIN_SPORTS_AR && favoriteCategories.isNotEmpty()) {
-                    focusSelectedOrFirstCategory()
-                } else {
-                    btnCancel.requestFocus()
+        val topCardKeyListener = View.OnKeyListener { v, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@OnKeyListener false
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    val ordered = orderedTopCards()
+                    val idx = ordered.indexOf(v)
+                    if (idx >= 0) {
+                        val target = if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            ordered.getOrNull(idx + 1)
+                        } else {
+                            ordered.getOrNull(idx - 1)
+                        }
+                        target?.requestFocus()
+                    }
+                    true
                 }
-                true
-            } else {
-                false
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    lastTopCardId = v.id
+                    if (activeTabMode == MatchSourceMode.BEIN_SPORTS_AR && favoriteCategories.isNotEmpty()) {
+                        focusSelectedOrFirstCategory()
+                    } else {
+                        btnCancel.requestFocus()
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_UP -> true
+                else -> false
             }
         }
-        cardDefault.setOnKeyListener(topCardDownListener)
-        cardBein.setOnKeyListener(topCardDownListener)
+        cardDefault.setOnKeyListener(topCardKeyListener)
+        cardBein.setOnKeyListener(topCardKeyListener)
 
         btnCancel.setOnKeyListener { _, keyCode, event ->
-            if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_UP) {
-                if (activeTabMode == MatchSourceMode.BEIN_SPORTS_AR && favoriteCategories.isNotEmpty()) {
-                    focusCategoryAt(favoriteCategories.lastIndex)
-                    true
-                } else {
-                    rootView.findViewById<View>(lastTopCardId)?.requestFocus() == true
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> {
+                    if (activeTabMode == MatchSourceMode.BEIN_SPORTS_AR && favoriteCategories.isNotEmpty()) {
+                        focusCategoryAt(favoriteCategories.lastIndex)
+                        true
+                    } else {
+                        rootView.findViewById<View>(lastTopCardId)?.requestFocus() == true
+                    }
                 }
-            } else {
-                false
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN -> true
+                else -> false
             }
         }
 
-        val isRtl = view.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
-            grid.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
-            TextUtils.getLayoutDirectionFromLocale(Locale.getDefault()) == View.LAYOUT_DIRECTION_RTL
+        val isRtl = isEffectivelyRtl(view)
         if (isRtl) {
             wireHorizontalCards(left = cardBein, right = cardDefault)
         } else {
@@ -194,6 +211,28 @@ class MatchesSourceDialog(
         }
 
         renderModeSelection()
+    }
+
+    private fun isEffectivelyRtl(view: View = rootView): Boolean {
+        val configRtl = view.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        return view.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
+            grid.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
+            configRtl
+    }
+
+    private fun orderedTopCards(): List<View> {
+        if (cardDefault.width > 0 && cardBein.width > 0 && cardDefault.left != cardBein.left) {
+            return if (cardBein.left < cardDefault.left) {
+                listOf(cardBein, cardDefault)
+            } else {
+                listOf(cardDefault, cardBein)
+            }
+        }
+        return if (isEffectivelyRtl()) {
+            listOf(cardBein, cardDefault)
+        } else {
+            listOf(cardDefault, cardBein)
+        }
     }
 
     private fun wireHorizontalCards(left: View, right: View) {
@@ -343,19 +382,20 @@ class MatchesSourceDialog(
                         KeyEvent.KEYCODE_DPAD_UP -> {
                             if (pos == 0) {
                                 rootView.findViewById<View>(lastTopCardId)?.requestFocus()
-                                true
                             } else {
-                                false
+                                focusCategoryAt(pos - 1)
                             }
+                            true
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            if (pos == options.lastIndex) {
+                            if (pos >= options.lastIndex) {
                                 btnCancel.requestFocus()
-                                true
                             } else {
-                                false
+                                focusCategoryAt(pos + 1)
                             }
+                            true
                         }
+                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> true
                         else -> false
                     }
                 }
