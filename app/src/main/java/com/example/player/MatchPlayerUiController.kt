@@ -1,5 +1,6 @@
 package com.example.player
 
+import android.animation.ValueAnimator
 import android.graphics.Typeface
 import android.os.Handler
 import android.os.Looper
@@ -207,20 +208,37 @@ class MatchPlayerUiController(
                 }
             }
         }
-        if (ZenMotion.isSmoothEnabled && hudGroup.isLaidOut) {
+        ZenMotion.cancelViewZeroScale(hudGroup)
+        if (hudGroup.isLaidOut) {
             if (hudGroup.visibility != View.VISIBLE) {
                 hudGroup.alpha = 0f
                 hudGroup.visibility = View.VISIBLE
             }
-            hudGroup.animate()
-                .alpha(1f)
-                .setDuration(200L)
-                .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
-                .withEndAction {
-                    hudGroup.alpha = 1f
-                    focusAction()
-                }
-                .start()
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                hudGroup.animate()
+                    .alpha(1f)
+                    .setDuration(200L)
+                    .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                    .withEndAction {
+                        hudGroup.alpha = 1f
+                        focusAction()
+                    }
+                    .start()
+            } else {
+                val startAlpha = hudGroup.alpha
+                val anim = ZenMotion.animateZeroScale(
+                    durationMs = 200L,
+                    interpolator = ZenMotion.EASE_OUT_INTERPOLATOR,
+                    onUpdate = { _, p ->
+                        hudGroup.alpha = startAlpha + (1f - startAlpha) * p
+                    },
+                    onEnd = {
+                        hudGroup.alpha = 1f
+                        focusAction()
+                    }
+                )
+                ZenMotion.trackViewZeroScale(hudGroup, anim)
+            }
         } else {
             hudGroup.alpha = 1f
             hudGroup.visibility = View.VISIBLE
@@ -232,19 +250,38 @@ class MatchPlayerUiController(
     fun hideController() {
         if (isDialogOpen) return
         isHudVisible = false
+        ZenMotion.cancelViewZeroScale(hudGroup)
         hudGroup.animate().cancel()
-        if (ZenMotion.isSmoothEnabled && hudGroup.isLaidOut && hudGroup.visibility == View.VISIBLE) {
-            hudGroup.animate()
-                .alpha(0f)
-                .setDuration(180L)
-                .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
-                .withEndAction {
-                    if (!isHudVisible) {
-                        hudGroup.visibility = View.GONE
-                        hudGroup.alpha = 1f
+        if (hudGroup.isLaidOut && hudGroup.visibility == View.VISIBLE) {
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                hudGroup.animate()
+                    .alpha(0f)
+                    .setDuration(180L)
+                    .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                    .withEndAction {
+                        if (!isHudVisible) {
+                            hudGroup.visibility = View.GONE
+                            hudGroup.alpha = 1f
+                        }
                     }
-                }
-                .start()
+                    .start()
+            } else {
+                val startAlpha = hudGroup.alpha
+                val anim = ZenMotion.animateZeroScale(
+                    durationMs = 180L,
+                    interpolator = ZenMotion.EASE_OUT_INTERPOLATOR,
+                    onUpdate = { _, p ->
+                        hudGroup.alpha = startAlpha * (1f - p)
+                    },
+                    onEnd = {
+                        if (!isHudVisible) {
+                            hudGroup.visibility = View.GONE
+                            hudGroup.alpha = 1f
+                        }
+                    }
+                )
+                ZenMotion.trackViewZeroScale(hudGroup, anim)
+            }
         } else {
             hudGroup.visibility = View.GONE
             hudGroup.alpha = 1f

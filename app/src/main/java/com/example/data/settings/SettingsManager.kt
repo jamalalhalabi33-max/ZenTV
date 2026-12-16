@@ -58,11 +58,8 @@ class SettingsManager(private val context: Context) {
         private const val KEY_PLAYER_ACTIVITY = "preferred_player_activity"
         private const val KEY_PLAYER_LABEL = "preferred_player_label"
         private const val KEY_LIVE_M3U8_ENABLED = "live_tv_use_m3u8"
-        private const val KEY_HLS_PROXY_ENABLED = "live_tv_hls_proxy_enabled"
-        private const val KEY_FAST_RECOVERY_MODE = "live_tv_fast_recovery_mode"
         private const val KEY_STARTER_TAB = "starter_app_tab"
         private const val KEY_MATCH_SOURCE_MODE = "matches_source_mode"
-        private const val KEY_SMOOTH_ANIMATIONS_ENABLED = "ui_smooth_animations_enabled"
         private const val KEY_BEIN_FAV_CAT_ID = "bein_fav_category_id"
         private const val KEY_BEIN_FAV_CAT_NAME = "bein_fav_category_name"
         const val PACKAGE_BUILT_IN = "zentv_built_in_player"
@@ -99,18 +96,6 @@ class SettingsManager(private val context: Context) {
     fun isBuiltInPlayerSelected(): Boolean = getPreferredPlayerPackage() == PACKAGE_BUILT_IN
     fun isLiveM3u8Enabled(): Boolean = prefs.getBoolean(KEY_LIVE_M3U8_ENABLED, true)
 
-    fun isHlsProxyEnabled(): Boolean = prefs.getBoolean(KEY_HLS_PROXY_ENABLED, true)
-
-    fun setHlsProxyEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_HLS_PROXY_ENABLED, enabled).apply()
-    }
-
-    fun isFastRecoveryModeEnabled(): Boolean = prefs.getBoolean(KEY_FAST_RECOVERY_MODE, true)
-
-    fun setFastRecoveryModeEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_FAST_RECOVERY_MODE, enabled).apply()
-    }
-
     fun getStarterTab(): StarterTab =
         StarterTab.fromStored(prefs.getString(KEY_STARTER_TAB, null))
 
@@ -123,13 +108,6 @@ class SettingsManager(private val context: Context) {
 
     fun setMatchSourceMode(mode: MatchSourceMode) {
         prefs.edit().putString(KEY_MATCH_SOURCE_MODE, mode.name).apply()
-    }
-
-    fun isSmoothAnimationsEnabled(): Boolean = prefs.getBoolean(KEY_SMOOTH_ANIMATIONS_ENABLED, true)
-
-    fun setSmoothAnimationsEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_SMOOTH_ANIMATIONS_ENABLED, enabled).apply()
-        com.example.ui.util.ZenMotion.setEnabled(enabled)
     }
 
     fun getBeinFavoriteCategoryId(): String =

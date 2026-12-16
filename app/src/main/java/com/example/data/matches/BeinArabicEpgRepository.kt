@@ -293,22 +293,18 @@ object BeinArabicEpgRepository {
     }
 
     /**
-     * Filters default-source matches down to fixtures confirmed on a beIN SPORTS Arabic
-     * channel (1..9), while preserving ended matches from the default source so users still see
-     * their final scores. Any live or upcoming match not on a beIN channel is hidden.
+     * Annotates default-source fixtures confirmed on a beIN SPORTS Arabic channel (1..9) while
+     * preserving all remaining default-source matches (live, upcoming, and ended) so no matches are hidden.
      */
     suspend fun filterMatchesForBeinMode(
         defaultMatches: List<SportMatch>,
-        nowMs: Long = System.currentTimeMillis(),
-        keepAllMatches: Boolean = false
+        nowMs: Long = System.currentTimeMillis()
     ): List<SportMatch> = withContext(Dispatchers.IO) {
         if (defaultMatches.isEmpty()) return@withContext emptyList()
         val schedule = ensureSchedule(nowMs)
 
-        val filtered = ArrayList<SportMatch>(defaultMatches.size)
+        val annotated = ArrayList<SportMatch>(defaultMatches.size)
         for (match in defaultMatches) {
-            val isFinished = match.status == MatchStatus.FINISHED ||
-                (match.stopEpochMs > match.startEpochMs && nowMs >= match.stopEpochMs)
             var bestChannel: Int? = null
             if (schedule.isNotEmpty()) {
                 var bestScore = -1
@@ -322,17 +318,17 @@ object BeinArabicEpgRepository {
                 }
             }
             if (bestChannel != null) {
-                filtered.add(
+                annotated.add(
                     match.copy(
                         beinChannelNumber = bestChannel,
                         channelLabel = "beIN SPORTS $bestChannel"
                     )
                 )
-            } else if (keepAllMatches || isFinished) {
-                filtered.add(match)
+            } else {
+                annotated.add(match)
             }
         }
-        filtered
+        annotated
     }
 
     /**

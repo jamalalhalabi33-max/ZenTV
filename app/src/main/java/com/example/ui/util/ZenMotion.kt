@@ -10,33 +10,31 @@ import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
-import android.view.animation.DecelerateInterpolator
 import android.view.animation.Interpolator
 import android.view.animation.PathInterpolator
 import androidx.recyclerview.widget.RecyclerView
-import com.example.data.settings.SettingsManager
+import com.example.R
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
  * Lightweight, allocation-free motion & physics engine for ZenTV.
  *
- * When "Smooth animations" is ON:
  * - Shared-axis tab transitions use CubicBezier(0.2, 0, 0, 1) decelerate with zero bounce/overshoot.
  * - Portrait: 16–24dp (20dp) slide, 70ms fade-out / 170ms fade-in, 240ms slide, 0ms row stagger,
  *   soft pill fade+scale behind icon (0.9->1.0), 150ms icon+label gold crossfade, touch-down start,
  *   1 light haptic tick on tab change.
  * - Landscape / TV: 32–40dp (36dp) slide, 90ms fade-out / 210ms fade-in, 300ms slide, 35ms stagger
- *   (max 3 rows, alpha+translation only), 250ms sliding+resizing gold pill, D-pad focus ring.
+ *   (max 3 rows, alpha+translation only), 250ms–260ms sliding+resizing gold pill, D-pad gliding focus pill.
  * - Global animations follow Apple/iOS spring & easing curves:
  *   .smooth (bounce 0, damping 1.0, ~500ms default), .snappy (bounce 0.15, damping 0.85),
  *   .bouncy (bounce 0.30, damping 0.80), keyboard/search spring (mass 3, stiffness 1000, damping 500),
@@ -46,16 +44,92 @@ import kotlin.math.sqrt
  */
 object ZenMotion {
 
-    @Volatile
-    var isSmoothEnabled: Boolean = true
-        private set
-
-    fun setEnabled(enabled: Boolean) {
-        isSmoothEnabled = enabled
+    interface ZeroScaleAnimHandle {
+        val isRunning: Boolean
+        fun cancel()
     }
 
-    fun syncFromSettings(context: Context) {
-        isSmoothEnabled = SettingsManager(context.applicationContext).isSmoothAnimationsEnabled()
+    /**
+     * Runs only when Android's global Animator duration scale is set to 0 (`!ValueAnimator.areAnimatorsEnabled()`).
+     * When animators are enabled (default scale = 1), callers branch directly to platform animators with zero overhead.
+     */
+    fun animateZeroScale(
+        durationMs: Long,
+        interpolator: Interpolator,
+        startDelayMs: Long = 0L,
+        repeatInfinite: Boolean = false,
+        onUpdate: (fraction: Float, interpolated: Float) -> Unit,
+        onRepeat: (() -> Boolean)? = null,
+        onEnd: (() -> Unit)? = null,
+        onCancel: (() -> Unit)? = null
+    ): ZeroScaleAnimHandle {
+        val safeDur = durationMs.coerceAtLeast(1L)
+        val choreographer = Choreographer.getInstance()
+        val handle = object : ZeroScaleAnimHandle, Choreographer.FrameCallback {
+            @Volatile
+            override var isRunning: Boolean = true
+                private set
+            private var startUptimeMs: Long = android.os.SystemClock.uptimeMillis() + startDelayMs.coerceAtLeast(0L)
+
+            override fun doFrame(frameTimeNanos: Long) {
+                if (!isRunning) return
+                val nowMs = android.os.SystemClock.uptimeMillis()
+                if (nowMs < startUptimeMs) {
+                    choreographer.postFrameCallback(this)
+                    return
+                }
+                val elapsed = nowMs - startUptimeMs
+                if (elapsed >= safeDur) {
+                    if (repeatInfinite) {
+                        val stopNow = onRepeat?.invoke() == true
+                        if (stopNow || !isRunning) {
+                            isRunning = false
+                            return
+                        }
+                        startUptimeMs = nowMs - (elapsed % safeDur)
+                        val cycleFrac = ((nowMs - startUptimeMs).toFloat() / safeDur).coerceIn(0f, 1f)
+                        onUpdate(cycleFrac, interpolator.getInterpolation(cycleFrac))
+                        choreographer.postFrameCallback(this)
+                    } else {
+                        onUpdate(1f, 1f)
+                        isRunning = false
+                        onEnd?.invoke()
+                    }
+                    return
+                }
+                val raw = (elapsed.toFloat() / safeDur).coerceIn(0f, 1f)
+                onUpdate(raw, interpolator.getInterpolation(raw))
+                if (isRunning) {
+                    choreographer.postFrameCallback(this)
+                }
+            }
+
+            override fun cancel() {
+                if (!isRunning) return
+                isRunning = false
+                choreographer.removeFrameCallback(this)
+                onCancel?.invoke()
+            }
+        }
+        choreographer.postFrameCallback(handle)
+        return handle
+    }
+
+    fun cancelViewZeroScale(view: View?) {
+        val tagAnim = view?.getTag(R.id.tag_zero_scale_anim) as? ZeroScaleAnimHandle ?: return
+        view.setTag(R.id.tag_zero_scale_anim, null)
+        tagAnim.cancel()
+    }
+
+    fun trackViewZeroScale(view: View, handle: ZeroScaleAnimHandle) {
+        cancelViewZeroScale(view)
+        view.setTag(R.id.tag_zero_scale_anim, handle)
+    }
+
+    fun clearViewZeroScaleIfSame(view: View, handle: ZeroScaleAnimHandle) {
+        if (view.getTag(R.id.tag_zero_scale_anim) === handle) {
+            view.setTag(R.id.tag_zero_scale_anim, null)
+        }
     }
 
     // Core CSS/Material/UIKit curves (singletons = zero allocation)
@@ -129,7 +203,7 @@ object ZenMotion {
     const val TV_SLIDE_DP = 18f
     const val TV_FADE_OUT_MS = 60L
     const val TV_SLIDE_MS = 220L
-    const val TV_PILL_GLIDE_MS = 200L
+    const val TV_PILL_GLIDE_MS = 260L
 
     const val TAB_LOAD_DEBOUNCE_MS = 150L
     const val CHROME_ROTATE_CROSSFADE_MS = 150L
@@ -395,23 +469,20 @@ object ZenMotion {
     }
 
     fun uiInterpolator(preferDecelerate: Boolean = false): Interpolator {
-        if (!isSmoothEnabled) return DecelerateInterpolator()
         return if (preferDecelerate) DECELERATE_INTERPOLATOR else EASE_OUT_INTERPOLATOR
     }
 
-    fun snappyInterpolator(): Interpolator =
-        if (isSmoothEnabled) SPRING_SNAPPY_INTERPOLATOR else DecelerateInterpolator()
+    fun snappyInterpolator(): Interpolator = SPRING_SNAPPY_INTERPOLATOR
 
-    fun bouncyInterpolator(): Interpolator =
-        if (isSmoothEnabled) SPRING_BOUNCY_INTERPOLATOR else android.view.animation.OvershootInterpolator(2.2f)
+    fun bouncyInterpolator(): Interpolator = SPRING_BOUNCY_INTERPOLATOR
 
-    fun switchDurationMs(): Long = if (isSmoothEnabled) 380L else 280L
-    fun switchBounceAmount(): Float = if (isSmoothEnabled) 0.15f else 0.08f
-    fun switchDampingFactor(): Float = if (isSmoothEnabled) 8.5f else 10.0f
+    fun switchDurationMs(): Long = 380L
+    fun switchBounceAmount(): Float = 0.15f
+    fun switchDampingFactor(): Float = 8.5f
 
-    fun searchExpandDurationMs(): Long = if (isSmoothEnabled) 250L else 200L
-    fun searchCollapseDurationMs(): Long = if (isSmoothEnabled) 230L else 190L
-    fun refreshSpinDurationMs(): Long = if (isSmoothEnabled) 450L else 400L
+    fun searchExpandDurationMs(): Long = 250L
+    fun searchCollapseDurationMs(): Long = 230L
+    fun refreshSpinDurationMs(): Long = 450L
 
     /**
      * Weighted fling displacement projection matching the physics formula:
@@ -469,7 +540,7 @@ object ZenMotion {
         if (count <= 0) return
         val offsetY = rv.computeVerticalScrollOffset()
         if (offsetY <= 0) return
-        if (isSmoothEnabled && !MobileScreenHelper.isTelevisionDevice(rv.context) && rv.height > 0) {
+        if (!MobileScreenHelper.isTelevisionDevice(rv.context) && rv.height > 0) {
             // Jump close first if very far down (1000s of channels) so smoothScroll takes <= 300ms cleanly
             val maxSmoothDist = (rv.height * 2.5f).toInt().coerceAtLeast(800)
             if (offsetY > maxSmoothDist) {
@@ -523,6 +594,7 @@ object ZenMotion {
             isOverPulling = false
             overPullDirection = 0
             accumulatedPull = 0f
+            cancelViewZeroScale(recyclerView)
             if (recyclerView.translationY != 0f) {
                 recyclerView.animate().cancel()
                 recyclerView.translationY = 0f
@@ -540,14 +612,32 @@ object ZenMotion {
                 val snapDurationMs = (120f + (dist / (h * 0.12f).coerceAtLeast(1f)) * 80f)
                     .toLong()
                     .coerceIn(120L, 200L)
-                recyclerView.animate()
-                    .translationY(0f)
-                    .setDuration(snapDurationMs)
-                    .setInterpolator(DECELERATE_INTERPOLATOR)
-                    .withEndAction {
-                        recyclerView.translationY = 0f
-                    }
-                    .start()
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    recyclerView.animate()
+                        .translationY(0f)
+                        .setDuration(snapDurationMs)
+                        .setInterpolator(DECELERATE_INTERPOLATOR)
+                        .withEndAction {
+                            recyclerView.translationY = 0f
+                        }
+                        .start()
+                } else {
+                    val startY = recyclerView.translationY
+                    var handleRef: ZeroScaleAnimHandle? = null
+                    val handle = animateZeroScale(
+                        durationMs = snapDurationMs,
+                        interpolator = DECELERATE_INTERPOLATOR,
+                        onUpdate = { _, interp ->
+                            recyclerView.translationY = startY * (1f - interp)
+                        },
+                        onEnd = {
+                            recyclerView.translationY = 0f
+                            handleRef?.let { clearViewZeroScaleIfSame(recyclerView, it) }
+                        }
+                    )
+                    handleRef = handle
+                    trackViewZeroScale(recyclerView, handle)
+                }
             }
         }
 
@@ -586,7 +676,7 @@ object ZenMotion {
         // Works seamlessly on long lists AND short lists (e.g. 2 rows on Matches tab) without zero-out cancel bugs
         rv.addOnItemTouchListener(object : RecyclerView.OnItemTouchListener {
             override fun onInterceptTouchEvent(recyclerView: RecyclerView, e: MotionEvent): Boolean {
-                if (!isSmoothEnabled || MobileScreenHelper.isTelevisionDevice(recyclerView.context)) {
+                if (MobileScreenHelper.isTelevisionDevice(recyclerView.context)) {
                     resetOverPullImmediate(recyclerView)
                     return false
                 }
@@ -600,6 +690,7 @@ object ZenMotion {
                         accumulatedPull = 0f
                         wasAtTopOnDown = !recyclerView.canScrollVertically(-1)
                         wasAtBottomOnDown = !recyclerView.canScrollVertically(1)
+                        cancelViewZeroScale(recyclerView)
                         if (recyclerView.translationY != 0f) {
                             recyclerView.animate().cancel()
                             recyclerView.translationY = 0f
@@ -646,7 +737,7 @@ object ZenMotion {
             }
 
             override fun onTouchEvent(recyclerView: RecyclerView, e: MotionEvent) {
-                if (!isSmoothEnabled || MobileScreenHelper.isTelevisionDevice(recyclerView.context)) {
+                if (MobileScreenHelper.isTelevisionDevice(recyclerView.context)) {
                     resetOverPullImmediate(recyclerView)
                     return
                 }
@@ -768,17 +859,35 @@ object ZenMotion {
                 val snapDurationMs = (120f + (dist / (h * 0.12f).coerceAtLeast(1f)) * 80f)
                     .toLong()
                     .coerceIn(120L, 200L)
-                view.animate()
-                    .translationY(0f)
-                    .setDuration(snapDurationMs)
-                    .setInterpolator(DECELERATE_INTERPOLATOR)
-                    .withEndAction { view.translationY = 0f }
-                    .start()
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    view.animate()
+                        .translationY(0f)
+                        .setDuration(snapDurationMs)
+                        .setInterpolator(DECELERATE_INTERPOLATOR)
+                        .withEndAction { view.translationY = 0f }
+                        .start()
+                } else {
+                    val startY = view.translationY
+                    var handleRef: ZeroScaleAnimHandle? = null
+                    val handle = animateZeroScale(
+                        durationMs = snapDurationMs,
+                        interpolator = DECELERATE_INTERPOLATOR,
+                        onUpdate = { _, interp ->
+                            view.translationY = startY * (1f - interp)
+                        },
+                        onEnd = {
+                            view.translationY = 0f
+                            handleRef?.let { clearViewZeroScaleIfSame(view, it) }
+                        }
+                    )
+                    handleRef = handle
+                    trackViewZeroScale(view, handle)
+                }
             }
         }
 
         view.setOnTouchListener { v, e ->
-            if (!isSmoothEnabled || MobileScreenHelper.isTelevisionDevice(v.context)) {
+            if (MobileScreenHelper.isTelevisionDevice(v.context)) {
                 return@setOnTouchListener false
             }
             when (e.actionMasked) {
@@ -788,6 +897,7 @@ object ZenMotion {
                     lastY = e.y
                     accumulatedPull = 0f
                     isOverPulling = false
+                    cancelViewZeroScale(v)
                     if (v.translationY != 0f) {
                         v.animate().cancel()
                         v.translationY = 0f
@@ -838,12 +948,14 @@ object ZenMotion {
 
     fun resetRecyclerStagger(rv: RecyclerView?) {
         if (rv == null) return
+        cancelViewZeroScale(rv)
         if (rv.translationY != 0f) {
             rv.animate().cancel()
             rv.translationY = 0f
         }
         for (i in 0 until rv.childCount) {
             val child = rv.getChildAt(i) ?: continue
+            cancelViewZeroScale(child)
             child.animate().cancel()
             if (child.alpha != 1f) child.alpha = 1f
             if (child.translationY != 0f) child.translationY = 0f
@@ -855,17 +967,19 @@ object ZenMotion {
      * purely alpha + tiny translationY. Strictly disabled on Android TV to eliminate GPU fill-rate thrashing.
      */
     fun applyLandscapeRowStagger(rv: RecyclerView?, density: Float) {
-        if (rv == null || !isSmoothEnabled || rv.childCount == 0 || MobileScreenHelper.isTelevisionDevice(rv.context)) return
+        if (rv == null || rv.childCount == 0 || MobileScreenHelper.isTelevisionDevice(rv.context)) return
         val maxShiftPx = 10f * density
         val minVisibleTop = rv.paddingTop
         val maxVisibleBottom = rv.height - rv.paddingBottom
         val checkViewportBounds = rv.height > 0
         var lastRowTop = Int.MIN_VALUE
         var rowIdx = -1
+        val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
 
         for (i in 0 until rv.childCount) {
             val child = rv.getChildAt(i) ?: continue
             if (checkViewportBounds && (child.bottom <= minVisibleTop || child.top >= maxVisibleBottom)) {
+                cancelViewZeroScale(child)
                 if (child.alpha != 1f || child.translationY != 0f) {
                     child.animate().cancel()
                     child.alpha = 1f
@@ -879,6 +993,7 @@ object ZenMotion {
                 lastRowTop = top
             }
             if (rowIdx >= LANDSCAPE_MAX_STAGGER_ROWS) {
+                cancelViewZeroScale(child)
                 if (child.alpha != 1f || child.translationY != 0f) {
                     child.animate().cancel()
                     child.alpha = 1f
@@ -886,43 +1001,47 @@ object ZenMotion {
                 }
                 continue
             }
+            cancelViewZeroScale(child)
             child.animate().cancel()
             val delayMs = rowIdx * LANDSCAPE_ROW_STAGGER_MS
             child.alpha = 0f
             child.translationY = maxShiftPx
-            child.animate()
-                .alpha(1f)
-                .translationY(0f)
-                .setStartDelay(delayMs)
-                .setDuration(LANDSCAPE_FADE_IN_MS)
-                .setInterpolator(DECELERATE_INTERPOLATOR)
-                .start()
+            if (animatorsEnabled) {
+                child.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setStartDelay(delayMs)
+                    .setDuration(LANDSCAPE_FADE_IN_MS)
+                    .setInterpolator(DECELERATE_INTERPOLATOR)
+                    .start()
+            } else {
+                var handleRef: ZeroScaleAnimHandle? = null
+                val handle = animateZeroScale(
+                    durationMs = LANDSCAPE_FADE_IN_MS,
+                    interpolator = DECELERATE_INTERPOLATOR,
+                    startDelayMs = delayMs,
+                    onUpdate = { _, interp ->
+                        child.alpha = interp
+                        child.translationY = maxShiftPx * (1f - interp)
+                    },
+                    onEnd = {
+                        child.alpha = 1f
+                        child.translationY = 0f
+                        handleRef?.let { clearViewZeroScaleIfSame(child, it) }
+                    }
+                )
+                handleRef = handle
+                trackViewZeroScale(child, handle)
+            }
         }
     }
 
     /**
-     * Lightweight alpha pulse for skeleton placeholder containers (no spinners, zero shaders).
-     */
-    fun startSkeletonPulse(container: View?): ObjectAnimator? {
-        if (container == null) return null
-        val anim = ObjectAnimator.ofFloat(container, View.ALPHA, 0.45f, 0.85f).apply {
-            duration = 650L
-            repeatMode = ValueAnimator.REVERSE
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = EASE_OUT_INTERPOLATOR
-        }
-        if (ValueAnimator.areAnimatorsEnabled()) {
-            anim.start()
-        }
-        return anim
-    }
-
-    /**
-     * Smooth lightweight fade+translate entrance for dialog windows when Smooth animations is ON.
+     * Smooth lightweight fade+translate entrance for dialog windows.
      * Strictly animates only alpha + translationY (no scale pop-in).
      */
     fun applyDialogEntrance(dialog: Dialog?) {
-        if (dialog == null || !isSmoothEnabled) return
+        if (dialog == null) return
         val decor = dialog.window?.decorView ?: return
         val isTv = MobileScreenHelper.isTelevisionDevice(decor.context)
         val target = if (isTv) {
@@ -930,37 +1049,82 @@ object ZenMotion {
         } else {
             decor
         }
+        cancelViewZeroScale(target)
         target.animate().cancel()
         val shiftPx = (if (isTv) 10f else 12f) * decor.resources.displayMetrics.density
         val durationMs = if (isTv) 190L else DURATION_TRANSITION_DEFAULT_MS
+        val interp = if (isTv) SPRING_APPLE_GLIDE_INTERPOLATOR else DECELERATE_INTERPOLATOR
         target.alpha = 0f
         target.translationY = shiftPx
         target.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        target.animate()
-            .alpha(1f)
-            .translationY(0f)
-            .setDuration(durationMs)
-            .setInterpolator(if (isTv) SPRING_APPLE_GLIDE_INTERPOLATOR else DECELERATE_INTERPOLATOR)
-            .withEndAction {
-                target.setLayerType(View.LAYER_TYPE_NONE, null)
-                target.alpha = 1f
-                target.translationY = 0f
-            }
-            .start()
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            target.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(durationMs)
+                .setInterpolator(interp)
+                .withEndAction {
+                    target.setLayerType(View.LAYER_TYPE_NONE, null)
+                    target.alpha = 1f
+                    target.translationY = 0f
+                }
+                .start()
+        } else {
+            var handleRef: ZeroScaleAnimHandle? = null
+            val handle = animateZeroScale(
+                durationMs = durationMs,
+                interpolator = interp,
+                onUpdate = { _, p ->
+                    target.alpha = p.coerceIn(0f, 1f)
+                    target.translationY = shiftPx * (1f - p)
+                },
+                onEnd = {
+                    target.setLayerType(View.LAYER_TYPE_NONE, null)
+                    target.alpha = 1f
+                    target.translationY = 0f
+                    handleRef?.let { clearViewZeroScaleIfSame(target, it) }
+                },
+                onCancel = {
+                    target.setLayerType(View.LAYER_TYPE_NONE, null)
+                    target.alpha = 1f
+                    target.translationY = 0f
+                }
+            )
+            handleRef = handle
+            trackViewZeroScale(target, handle)
+        }
     }
 
     /**
-     * Crossfades navigation chrome alpha on rotation when Smooth animations is ON.
+     * Crossfades navigation chrome alpha on rotation.
      */
     fun crossfadeChrome(view: View?) {
-        if (view == null || !isSmoothEnabled || view.visibility != View.VISIBLE) return
+        if (view == null || view.visibility != View.VISIBLE) return
+        cancelViewZeroScale(view)
         view.animate().cancel()
         view.alpha = 0f
-        view.animate()
-            .alpha(1f)
-            .setDuration(CHROME_ROTATE_CROSSFADE_MS)
-            .setInterpolator(EASE_OUT_INTERPOLATOR)
-            .start()
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            view.animate()
+                .alpha(1f)
+                .setDuration(CHROME_ROTATE_CROSSFADE_MS)
+                .setInterpolator(EASE_OUT_INTERPOLATOR)
+                .start()
+        } else {
+            var handleRef: ZeroScaleAnimHandle? = null
+            val handle = animateZeroScale(
+                durationMs = CHROME_ROTATE_CROSSFADE_MS,
+                interpolator = EASE_OUT_INTERPOLATOR,
+                onUpdate = { _, p ->
+                    view.alpha = p
+                },
+                onEnd = {
+                    view.alpha = 1f
+                    handleRef?.let { clearViewZeroScaleIfSame(view, it) }
+                }
+            )
+            handleRef = handle
+            trackViewZeroScale(view, handle)
+        }
     }
 
     /**

@@ -233,7 +233,7 @@ class ZeroStreamEngine(
             if (h == portalHostLower ||
                 (portalHostLower != null && com.example.data.stalker.StalkerPortalClient.sameRootDomain(h, portalHostLower))
             ) {
-                portalHostLower?.let { pHost ->
+                portalHostLower.let { pHost ->
                     com.example.data.stalker.StalkerPortalClient.getSessionCookiesForHost(pHost).forEach { (k, v) ->
                         runCatching {
                             Cookie.Builder().name(k).value(v).domain(h).path("/").build()
@@ -361,7 +361,7 @@ class ZeroStreamEngine(
             .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
 
         val liveLoadErrorPolicy = if (isVodContent) null else LiveLoadErrorHandlingPolicy(maxRetries = 2, hlsLiveResilient = false)
-        val hlsLiveErrorPolicy = if (isVodContent) null else LiveLoadErrorHandlingPolicy(maxRetries = 5, hlsLiveResilient = true)
+        val hlsLiveErrorPolicy = if (isVodContent) null else LiveLoadErrorHandlingPolicy(maxRetries = 10, hlsLiveResilient = true)
         val factory = DefaultMediaSourceFactory(progressiveUpstreamFactory, extractorsFactory)
         if (isVodContent) {
             val capturingSubFactory = CapturingSubtitleParserFactory(
@@ -521,7 +521,6 @@ class ZeroStreamEngine(
         ).also { it.start() }
 
         if (!isVodContent) {
-            val ultraFastFixerEnabled = com.example.data.settings.SettingsManager(context).isFastRecoveryModeEnabled()
             exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.NEXT_SYNC)
             exo.setVideoFrameMetadataListener { _, _, _, _ ->
                 streamFixingEngine?.onVideoFrameRendered()
@@ -538,16 +537,24 @@ class ZeroStreamEngine(
                         consecutiveFastRefreshCount = 0
                     }
                     lastFastRefreshElapsedMs = now
+                    val isProxied = StalkerHlsProxyManager.isLocalProxyUri(
+                        currentMediaItem?.localConfiguration?.uri ?: currentStreamUri
+                    )
                     triggerZeroMsRefresh(
                         forceImmediate = true,
-                        resolveFreshUrl = consecutiveFastRefreshCount >= 1
+                        resolveFreshUrl = isProxied || consecutiveFastRefreshCount >= 1
                     )
                 },
                 onRecoveryActionTaken = { actionElapsedMs ->
                     lastPlaybackAdvanceElapsedMs = actionElapsedMs
                     lastBufferAdvanceElapsedMs = actionElapsedMs
                 },
-                isUltraFastFixerEnabled = { ultraFastFixerEnabled }
+                isUltraFastFixerEnabled = { true },
+                isProxiedStream = {
+                    StalkerHlsProxyManager.isLocalProxyUri(
+                        currentMediaItem?.localConfiguration?.uri ?: currentStreamUri
+                    )
+                }
             )
         }
 
@@ -1035,7 +1042,10 @@ class ZeroStreamEngine(
                     consecutiveErrorCount = 0
                     lastPlaybackAdvanceElapsedMs = now
                     lastBufferAdvanceElapsedMs = now
-                    if (behindLiveWindowStreak >= 4 && onRefreshLiveSource != null && settings.zeroRefreshEngine) {
+                    val isProxied = StalkerHlsProxyManager.isLocalProxyUri(
+                        currentMediaItem?.localConfiguration?.uri ?: currentStreamUri
+                    )
+                    if (behindLiveWindowStreak >= 4 && (onRefreshLiveSource != null || isProxied) && settings.zeroRefreshEngine) {
                         Log.w(tag, "Repeated BEHIND_LIVE_WINDOW ($behindLiveWindowStreak) — refreshing live stream token")
                         behindLiveWindowStreak = 0
                         triggerZeroMsRefresh(forceImmediate = true, resolveFreshUrl = true)
@@ -1205,18 +1215,30 @@ class ZeroStreamEngine(
             pendingErrorRetryRunnable = null
         }
 
+        val activeUri = item.localConfiguration?.uri ?: currentStreamUri
+        val isProxiedLive = !isVodContent && StalkerHlsProxyManager.isLocalProxyUri(activeUri)
         val resolver = onRefreshLiveSource
         val scope = engineScope
-        if (resolveFreshUrl && !isVodContent && resolver != null && scope != null &&
-            asyncRefreshInFlight.compareAndSet(false, true)
-        ) {
-            scope.launch {
+        if (!isVodContent && (resolveFreshUrl || isProxiedLive) && (resolver != null || isProxiedLive)) {
+            if (!asyncRefreshInFlight.compareAndSet(false, true)) {
+                return
+            }
+            val ioScope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO).also {
+                engineScope = it
+            }
+            ioScope.launch {
                 val refreshed = try {
-                    resolver.invoke()
+                    resolver?.invoke()
                 } catch (_: Throwable) {
                     null
                 } finally {
                     asyncRefreshInFlight.set(false)
+                }
+                if (refreshed == null && isProxiedLive) {
+                    val sid = StalkerHlsProxyManager.extractSessionIdFromUri(activeUri)
+                    if (sid != null) {
+                        StalkerHlsProxyManager.restartLiveStreamUpstream(context, sid)
+                    }
                 }
                 withContext(Dispatchers.Main.immediate) {
                     if (engineReleased || player !== exo) return@withContext

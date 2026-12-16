@@ -1,5 +1,6 @@
 package com.example.player
 
+import android.animation.ValueAnimator
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
@@ -309,22 +310,41 @@ class VodPlayerUiController(
     fun showController(focusPlayPause: Boolean = true) {
         isHudVisible = true
         hudGroup.animate().cancel()
-        if (ZenMotion.isSmoothEnabled && hudGroup.isLaidOut) {
+        ZenMotion.cancelViewZeroScale(hudGroup)
+        if (hudGroup.isLaidOut) {
             if (hudGroup.visibility != View.VISIBLE) {
                 hudGroup.alpha = 0f
                 hudGroup.visibility = View.VISIBLE
             }
-            hudGroup.animate()
-                .alpha(1f)
-                .setDuration(200L)
-                .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
-                .withEndAction {
-                    hudGroup.alpha = 1f
-                    if (focusPlayPause && (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))) {
-                        btnPlayPause.requestFocus()
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                hudGroup.animate()
+                    .alpha(1f)
+                    .setDuration(200L)
+                    .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                    .withEndAction {
+                        hudGroup.alpha = 1f
+                        if (focusPlayPause && (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))) {
+                            btnPlayPause.requestFocus()
+                        }
                     }
-                }
-                .start()
+                    .start()
+            } else {
+                val startAlpha = hudGroup.alpha
+                val anim = ZenMotion.animateZeroScale(
+                    durationMs = 200L,
+                    interpolator = ZenMotion.EASE_OUT_INTERPOLATOR,
+                    onUpdate = { _, p ->
+                        hudGroup.alpha = startAlpha + (1f - startAlpha) * p
+                    },
+                    onEnd = {
+                        hudGroup.alpha = 1f
+                        if (focusPlayPause && (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))) {
+                            btnPlayPause.requestFocus()
+                        }
+                    }
+                )
+                ZenMotion.trackViewZeroScale(hudGroup, anim)
+            }
         } else {
             hudGroup.alpha = 1f
             hudGroup.visibility = View.VISIBLE
@@ -338,19 +358,38 @@ class VodPlayerUiController(
     fun hideController() {
         if (isDialogOpen || isScrubbing) return
         isHudVisible = false
+        ZenMotion.cancelViewZeroScale(hudGroup)
         hudGroup.animate().cancel()
-        if (ZenMotion.isSmoothEnabled && hudGroup.isLaidOut && hudGroup.visibility == View.VISIBLE) {
-            hudGroup.animate()
-                .alpha(0f)
-                .setDuration(180L)
-                .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
-                .withEndAction {
-                    if (!isHudVisible) {
-                        hudGroup.visibility = View.GONE
-                        hudGroup.alpha = 1f
+        if (hudGroup.isLaidOut && hudGroup.visibility == View.VISIBLE) {
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                hudGroup.animate()
+                    .alpha(0f)
+                    .setDuration(180L)
+                    .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                    .withEndAction {
+                        if (!isHudVisible) {
+                            hudGroup.visibility = View.GONE
+                            hudGroup.alpha = 1f
+                        }
                     }
-                }
-                .start()
+                    .start()
+            } else {
+                val startAlpha = hudGroup.alpha
+                val anim = ZenMotion.animateZeroScale(
+                    durationMs = 180L,
+                    interpolator = ZenMotion.EASE_OUT_INTERPOLATOR,
+                    onUpdate = { _, p ->
+                        hudGroup.alpha = startAlpha * (1f - p)
+                    },
+                    onEnd = {
+                        if (!isHudVisible) {
+                            hudGroup.visibility = View.GONE
+                            hudGroup.alpha = 1f
+                        }
+                    }
+                )
+                ZenMotion.trackViewZeroScale(hudGroup, anim)
+            }
         } else {
             hudGroup.visibility = View.GONE
             hudGroup.alpha = 1f

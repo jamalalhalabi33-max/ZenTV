@@ -2131,7 +2131,7 @@ class StalkerController(
                     streamUrl = effectiveUpstreamUrl,
                     includeLiveSessionAuth = !isVod
                 )
-                val proxied = if (!isVod && appSettings.isHlsProxyEnabled()) {
+                val proxied = if (!isVod) {
                     withContext(Dispatchers.IO) {
                         com.example.player.StalkerHlsProxyManager.prepareLiveStream(
                             context = activity.applicationContext,

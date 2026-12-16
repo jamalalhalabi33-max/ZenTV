@@ -222,6 +222,8 @@ struct UpdateLiveTarget {
     resolved_url: String,
     token: Option<String>,
     headers: Option<Map<String, String>>,
+    #[allow(dead_code)]
+    force_reset: Option<bool>,
 }
 
 impl Default for UpdateLiveTarget {
@@ -230,6 +232,7 @@ impl Default for UpdateLiveTarget {
             resolved_url: String::new(),
             token: None,
             headers: None,
+            force_reset: None,
         }
     }
 }

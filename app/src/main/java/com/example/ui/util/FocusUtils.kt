@@ -1,5 +1,6 @@
 package com.example.ui.util
 
+import android.animation.ValueAnimator
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -7,6 +8,36 @@ import android.view.ViewConfiguration
 import androidx.recyclerview.widget.RecyclerView
 
 object FocusUtils {
+
+    private fun animateScaleAndZZeroScale(
+        view: View,
+        targetScale: Float,
+        targetZ: Float,
+        durationMs: Long,
+        interpolator: android.view.animation.Interpolator
+    ) {
+        val startScaleX = view.scaleX
+        val startScaleY = view.scaleY
+        val startZ = view.translationZ
+        var handleRef: ZenMotion.ZeroScaleAnimHandle? = null
+        val handle = ZenMotion.animateZeroScale(
+            durationMs = durationMs,
+            interpolator = interpolator,
+            onUpdate = { _, p ->
+                view.scaleX = startScaleX + (targetScale - startScaleX) * p
+                view.scaleY = startScaleY + (targetScale - startScaleY) * p
+                view.translationZ = startZ + (targetZ - startZ) * p
+            },
+            onEnd = {
+                view.scaleX = targetScale
+                view.scaleY = targetScale
+                view.translationZ = targetZ
+                handleRef?.let { ZenMotion.clearViewZeroScaleIfSame(view, it) }
+            }
+        )
+        handleRef = handle
+        ZenMotion.trackViewZeroScale(view, handle)
+    }
 
     /**
      * Applies zero-allocation TV focus handling when scale == 1.0f (selector drawables handle the crisp gold highlight
@@ -27,27 +58,35 @@ object FocusUtils {
         val elevationPx = elevationDp * density
 
         view.setOnFocusChangeListener { v, hasFocus ->
-            val targetDur = if (ZenMotion.isSmoothEnabled) {
-                if (hasFocus) 220L else 160L
-            } else {
-                if (hasFocus) duration else 100L
-            }
-            if (hasFocus) {
-                val anim = v.animate().translationZ(elevationPx).setDuration(targetDur)
-                if (scale != 1.0f) {
-                    anim.scaleX(scale).scaleY(scale).setInterpolator(ZenMotion.snappyInterpolator())
+            val targetDur = if (hasFocus) 220L else 160L
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                if (hasFocus) {
+                    val anim = v.animate().translationZ(elevationPx).setDuration(targetDur)
+                    if (scale != 1.0f) {
+                        anim.scaleX(scale).scaleY(scale).setInterpolator(ZenMotion.snappyInterpolator())
+                    } else {
+                        anim.setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
+                    }
+                    anim.start()
                 } else {
-                    anim.setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
+                    v.animate()
+                        .scaleX(1.0f)
+                        .scaleY(1.0f)
+                        .translationZ(0f)
+                        .setDuration(targetDur)
+                        .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = false))
+                        .start()
                 }
-                anim.start()
             } else {
-                v.animate()
-                    .scaleX(1.0f)
-                    .scaleY(1.0f)
-                    .translationZ(0f)
-                    .setDuration(targetDur)
-                    .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = false))
-                    .start()
+                v.animate().cancel()
+                val targetScale = if (hasFocus) scale else 1.0f
+                val targetZ = if (hasFocus) elevationPx else 0f
+                val interp = when {
+                    hasFocus && scale != 1.0f -> ZenMotion.snappyInterpolator()
+                    hasFocus -> ZenMotion.uiInterpolator(preferDecelerate = true)
+                    else -> ZenMotion.uiInterpolator(preferDecelerate = false)
+                }
+                animateScaleAndZZeroScale(v, targetScale, targetZ, targetDur, interp)
             }
         }
     }
@@ -88,12 +127,18 @@ object FocusUtils {
                     downX = event.x
                     downY = event.y
                     pressedScaled = true
-                    v.animate()
-                        .scaleX(0.98f)
-                        .scaleY(0.98f)
-                        .setDuration(if (ZenMotion.isSmoothEnabled) 80L else 60L)
-                        .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = false))
-                        .start()
+                    val downInterp = ZenMotion.uiInterpolator(preferDecelerate = false)
+                    if (ValueAnimator.areAnimatorsEnabled()) {
+                        v.animate()
+                            .scaleX(0.98f)
+                            .scaleY(0.98f)
+                            .setDuration(80L)
+                            .setInterpolator(downInterp)
+                            .start()
+                    } else {
+                        v.animate().cancel()
+                        animateScaleAndZZeroScale(v, 0.98f, v.translationZ, 80L, downInterp)
+                    }
                 }
                 MotionEvent.ACTION_MOVE -> {
                     if (pressedScaled) {
@@ -101,6 +146,7 @@ object FocusUtils {
                         val dy = kotlin.math.abs(event.y - downY)
                         if (dx > touchSlop || dy > touchSlop) {
                             pressedScaled = false
+                            ZenMotion.cancelViewZeroScale(v)
                             v.animate().cancel()
                             v.scaleX = 1.0f
                             v.scaleY = 1.0f
@@ -110,13 +156,20 @@ object FocusUtils {
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     if (pressedScaled) {
                         pressedScaled = false
-                        v.animate()
-                            .scaleX(1.0f)
-                            .scaleY(1.0f)
-                            .setDuration(if (ZenMotion.isSmoothEnabled) 180L else 90L)
-                            .setInterpolator(ZenMotion.snappyInterpolator())
-                            .start()
+                        val upInterp = ZenMotion.snappyInterpolator()
+                        if (ValueAnimator.areAnimatorsEnabled()) {
+                            v.animate()
+                                .scaleX(1.0f)
+                                .scaleY(1.0f)
+                                .setDuration(180L)
+                                .setInterpolator(upInterp)
+                                .start()
+                        } else {
+                            v.animate().cancel()
+                            animateScaleAndZZeroScale(v, 1.0f, v.translationZ, 180L, upInterp)
+                        }
                     } else if (v.scaleX != 1.0f || v.scaleY != 1.0f) {
+                        ZenMotion.cancelViewZeroScale(v)
                         v.animate().cancel()
                         v.scaleX = 1.0f
                         v.scaleY = 1.0f
@@ -132,20 +185,32 @@ object FocusUtils {
             if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
                 when (event.action) {
                     KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0 && v.isClickable) {
-                        v.animate()
-                            .scaleX(0.98f)
-                            .scaleY(0.98f)
-                            .setDuration(if (ZenMotion.isSmoothEnabled) 80L else 60L)
-                            .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = false))
-                            .start()
+                        val downInterp = ZenMotion.uiInterpolator(preferDecelerate = false)
+                        if (ValueAnimator.areAnimatorsEnabled()) {
+                            v.animate()
+                                .scaleX(0.98f)
+                                .scaleY(0.98f)
+                                .setDuration(80L)
+                                .setInterpolator(downInterp)
+                                .start()
+                        } else {
+                            v.animate().cancel()
+                            animateScaleAndZZeroScale(v, 0.98f, v.translationZ, 80L, downInterp)
+                        }
                     }
                     KeyEvent.ACTION_UP -> {
-                        v.animate()
-                            .scaleX(1.0f)
-                            .scaleY(1.0f)
-                            .setDuration(if (ZenMotion.isSmoothEnabled) 180L else 90L)
-                            .setInterpolator(ZenMotion.snappyInterpolator())
-                            .start()
+                        val upInterp = ZenMotion.snappyInterpolator()
+                        if (ValueAnimator.areAnimatorsEnabled()) {
+                            v.animate()
+                                .scaleX(1.0f)
+                                .scaleY(1.0f)
+                                .setDuration(180L)
+                                .setInterpolator(upInterp)
+                                .start()
+                        } else {
+                            v.animate().cancel()
+                            animateScaleAndZZeroScale(v, 1.0f, v.translationZ, 180L, upInterp)
+                        }
                     }
                 }
             }
@@ -155,6 +220,7 @@ object FocusUtils {
 
     fun clearAnimations(view: View?) {
         if (view == null) return
+        ZenMotion.cancelViewZeroScale(view)
         view.animate().cancel()
         if (view.alpha != 1.0f) view.alpha = 1.0f
         if (view.translationY != 0f) view.translationY = 0f
@@ -168,27 +234,66 @@ object FocusUtils {
      * Joyful spring burst animation when a channel or category is starred/favorited.
      */
     fun animateFavoriteStar(view: View) {
+        ZenMotion.cancelViewZeroScale(view)
         view.animate().cancel()
         view.scaleX = 0.4f
         view.scaleY = 0.4f
         view.rotation = -30f
-        val riseMs = if (ZenMotion.isSmoothEnabled) 160L else 150L
-        val settleMs = if (ZenMotion.isSmoothEnabled) 260L else 160L
-        view.animate()
-            .scaleX(1.4f)
-            .scaleY(1.4f)
-            .rotation(12f)
-            .setDuration(riseMs)
-            .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
-            .withEndAction {
-                view.animate()
-                    .scaleX(1.0f)
-                    .scaleY(1.0f)
-                    .rotation(0f)
-                    .setDuration(settleMs)
-                    .setInterpolator(ZenMotion.bouncyInterpolator())
-                    .start()
-            }
-            .start()
+        val riseMs = 160L
+        val settleMs = 260L
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            view.animate()
+                .scaleX(1.4f)
+                .scaleY(1.4f)
+                .rotation(12f)
+                .setDuration(riseMs)
+                .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
+                .withEndAction {
+                    view.animate()
+                        .scaleX(1.0f)
+                        .scaleY(1.0f)
+                        .rotation(0f)
+                        .setDuration(settleMs)
+                        .setInterpolator(ZenMotion.bouncyInterpolator())
+                        .start()
+                }
+                .start()
+        } else {
+            var riseHandleRef: ZenMotion.ZeroScaleAnimHandle? = null
+            val riseHandle = ZenMotion.animateZeroScale(
+                durationMs = riseMs,
+                interpolator = ZenMotion.uiInterpolator(preferDecelerate = true),
+                onUpdate = { _, p ->
+                    val s = 0.4f + (1.4f - 0.4f) * p
+                    view.scaleX = s
+                    view.scaleY = s
+                    view.rotation = -30f + (12f - (-30f)) * p
+                },
+                onEnd = {
+                    riseHandleRef?.let { ZenMotion.clearViewZeroScaleIfSame(view, it) }
+                    var settleRef: ZenMotion.ZeroScaleAnimHandle? = null
+                    val settleHandle = ZenMotion.animateZeroScale(
+                        durationMs = settleMs,
+                        interpolator = ZenMotion.bouncyInterpolator(),
+                        onUpdate = { _, p ->
+                            val s = 1.4f + (1.0f - 1.4f) * p
+                            view.scaleX = s
+                            view.scaleY = s
+                            view.rotation = 12f * (1f - p)
+                        },
+                        onEnd = {
+                            view.scaleX = 1.0f
+                            view.scaleY = 1.0f
+                            view.rotation = 0f
+                            settleRef?.let { ZenMotion.clearViewZeroScaleIfSame(view, it) }
+                        }
+                    )
+                    settleRef = settleHandle
+                    ZenMotion.trackViewZeroScale(view, settleHandle)
+                }
+            )
+            riseHandleRef = riseHandle
+            ZenMotion.trackViewZeroScale(view, riseHandle)
+        }
     }
 }

@@ -3,16 +3,12 @@ package com.example.ui.view
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.View
-import android.view.animation.LinearInterpolator
 import androidx.core.content.ContextCompat
 import com.example.R
-import kotlin.math.cos
-import kotlin.math.exp
 
 /**
  * Tactile Material-3-inspired toggle switch with physical underdamped spring motion
@@ -30,6 +26,7 @@ class ZenSpringSwitch @JvmOverloads constructor(
     private var progress: Float = 0f
     private var stretchFactor: Float = 0f
     private var springAnimator: ValueAnimator? = null
+    private var zeroScaleAnimator: com.example.ui.util.ZenMotion.ZeroScaleAnimHandle? = null
 
     private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
@@ -66,6 +63,10 @@ class ZenSpringSwitch @JvmOverloads constructor(
     }
 
     private fun cancelActiveAnimator() {
+        zeroScaleAnimator?.let {
+            zeroScaleAnimator = null
+            it.cancel()
+        }
         val active = springAnimator ?: return
         springAnimator = null
         active.removeAllUpdateListeners()
@@ -74,7 +75,7 @@ class ZenSpringSwitch @JvmOverloads constructor(
     }
 
     fun setChecked(checked: Boolean, animate: Boolean) {
-        if (isChecked == checked && springAnimator == null) {
+        if (isChecked == checked && springAnimator == null && zeroScaleAnimator == null) {
             progress = if (checked) 1f else 0f
             stretchFactor = 0f
             invalidate()
@@ -84,7 +85,7 @@ class ZenSpringSwitch @JvmOverloads constructor(
         cancelActiveAnimator()
 
         val target = if (checked) 1f else 0f
-        if (!animate || !isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled()) {
+        if (!animate || !isAttachedToWindow) {
             progress = target
             stretchFactor = 0f
             invalidate()
@@ -99,32 +100,56 @@ class ZenSpringSwitch @JvmOverloads constructor(
         } else {
             com.example.ui.util.ZenMotion.SPRING_SNAPPY_INTERPOLATOR
         }
-        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = dur
-            interpolator = interp
-            addUpdateListener { anim ->
-                val f = anim.animatedValue as Float
-                val rawFrac = anim.animatedFraction
-                progress = (start + delta * f).coerceIn(-0.08f, 1.08f)
-                stretchFactor = (4f * rawFrac * (1f - rawFrac)).coerceAtLeast(0f) * 0.12f
-                invalidate()
-            }
-            doOnEndOrCancel {
-                progress = target
-                stretchFactor = 0f
-                if (springAnimator === this) {
-                    springAnimator = null
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = dur
+                interpolator = interp
+                addUpdateListener { anim ->
+                    val f = anim.animatedValue as Float
+                    val rawFrac = anim.animatedFraction
+                    progress = (start + delta * f).coerceIn(-0.08f, 1.08f)
+                    stretchFactor = (4f * rawFrac * (1f - rawFrac)).coerceAtLeast(0f) * 0.12f
+                    invalidate()
                 }
-                invalidate()
+                doOnEndOrCancel {
+                    progress = target
+                    stretchFactor = 0f
+                    if (springAnimator === this) {
+                        springAnimator = null
+                    }
+                    invalidate()
+                }
             }
+            springAnimator = animator
+            animator.start()
+        } else {
+            zeroScaleAnimator = com.example.ui.util.ZenMotion.animateZeroScale(
+                durationMs = dur,
+                interpolator = interp,
+                onUpdate = { rawFrac, f ->
+                    progress = (start + delta * f).coerceIn(-0.08f, 1.08f)
+                    stretchFactor = (4f * rawFrac * (1f - rawFrac)).coerceAtLeast(0f) * 0.12f
+                    invalidate()
+                },
+                onEnd = {
+                    progress = target
+                    stretchFactor = 0f
+                    zeroScaleAnimator = null
+                    invalidate()
+                },
+                onCancel = {
+                    progress = target
+                    stretchFactor = 0f
+                    zeroScaleAnimator = null
+                    invalidate()
+                }
+            )
         }
-        springAnimator = animator
-        animator.start()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        if (springAnimator == null) {
+        if (springAnimator == null && zeroScaleAnimator == null) {
             progress = if (isChecked) 1f else 0f
             stretchFactor = 0f
         }

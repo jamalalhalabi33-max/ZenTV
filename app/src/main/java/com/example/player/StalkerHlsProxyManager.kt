@@ -9,6 +9,7 @@ import com.example.data.stalker.StalkerPortal
 import com.example.data.stalker.StalkerPortalClient
 import com.example.data.stalker.StbDeviceProfile
 import com.stalkerhek.tv.engine.RustEngineBridge
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -29,6 +30,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Manages the local continuous HLS proxy for Stalker Live TV streams.
@@ -212,6 +214,29 @@ object StalkerHlsProxyManager {
         return kotlinFallbackServer.updateSessionTarget(sid, cleanUrl, token, headers)
     }
 
+    fun restartLiveStreamUpstream(context: Context, sessionId: String? = null): Boolean {
+        val sid = sessionId?.takeIf { it.isNotBlank() } ?: activeSessionId ?: return false
+        ensureInitialized(context.applicationContext)
+        var ok = false
+        if (RustEngineBridge.isNativeLoaded) {
+            val raw = RustEngineBridge.safeUpdateLiveStream(sid, """{"forceReset":true}""")
+            ok = runCatching { !raw.isNullOrBlank() && JSONObject(raw).optBoolean("ok", false) }
+                .getOrDefault(false)
+        }
+        if (kotlinFallbackServer.forceRestartUpstream(sid)) {
+            ok = true
+        }
+        return ok
+    }
+
+    fun extractSessionIdFromUri(uri: Uri?): String? {
+        if (uri == null) return null
+        val path = uri.path.orEmpty()
+        if (!path.startsWith("/live/")) return null
+        val sid = path.removePrefix("/live/").substringBefore('/')
+        return sid.takeIf { it.isNotBlank() }
+    }
+
     fun stopSession(sessionId: String?) {
         val sid = sessionId?.takeIf { it.isNotBlank() } ?: return
         if (activeSessionId == sid) {
@@ -283,6 +308,8 @@ object StalkerHlsProxyManager {
             @Volatile var stopped: Boolean = false
             @Volatile var lastAccessMs: Long = System.currentTimeMillis()
             @Volatile var pumpRunning: Boolean = false
+            val upstreamGeneration = AtomicInteger(0)
+            val activePumpCall = AtomicReference<Call?>(null)
             val ringLock = Any()
             val segments = ArrayDeque<TsSegment>()
             var nextSeq = 0
@@ -290,12 +317,19 @@ object StalkerHlsProxyManager {
             var lastEmittedSeq = 0
             var injectDiscontinuityOnce = false
             var lastValidPlaylist: String? = null
+            var staleReplayCount = 0
             var initialProbedPlaylist: Pair<String, String>? = null
             val refreshLock = Any()
             val portalClient = StalkerPortalClient()
 
             fun touch() {
                 lastAccessMs = System.currentTimeMillis()
+            }
+
+            fun cancelActiveUpstreamCall() {
+                activePumpCall.getAndSet(null)?.let { call ->
+                    runCatching { call.cancel() }
+                }
             }
         }
 
@@ -311,7 +345,7 @@ object StalkerHlsProxyManager {
         private val httpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
                 .connectTimeout(7, TimeUnit.SECONDS)
-                .readTimeout(12, TimeUnit.SECONDS)
+                .readTimeout(7, TimeUnit.SECONDS)
                 .writeTimeout(7, TimeUnit.SECONDS)
                 .followRedirects(false)
                 .followSslRedirects(false)
@@ -356,8 +390,11 @@ object StalkerHlsProxyManager {
             if (sessions.size >= 4) {
                 val now = System.currentTimeMillis()
                 sessions.entries.removeIf { (k, s) ->
-                    k != sessionId && (s.stopped || now - s.lastAccessMs > 25_000L).also { remove ->
-                        if (remove) s.stopped = true
+                    k != sessionId && (s.stopped || now - s.lastAccessMs > 120_000L).also { remove ->
+                        if (remove) {
+                            s.stopped = true
+                            s.cancelActiveUpstreamCall()
+                        }
                     }
                 }
             }
@@ -367,7 +404,10 @@ object StalkerHlsProxyManager {
                 currentUrl = resolvedUrl,
                 headers = headers
             )
-            sessions.put(sessionId, session)?.let { old -> old.stopped = true }
+            sessions.put(sessionId, session)?.let { old ->
+                old.stopped = true
+                old.cancelActiveUpstreamCall()
+            }
             return "http://127.0.0.1:$port/live/$sessionId/index.m3u8"
         }
 
@@ -386,19 +426,43 @@ object StalkerHlsProxyManager {
             if (newHeaders.isNotEmpty()) {
                 sess.headers = newHeaders
             }
-            synchronized(sess.ringLock) {
-                sess.injectDiscontinuityOnce = true
-            }
+            resetSessionUpstreamState(sess)
             val port = boundPort
             return if (port > 0) "http://127.0.0.1:$port/live/$sessionId/index.m3u8" else null
         }
 
+        fun forceRestartUpstream(sessionId: String): Boolean {
+            val sess = sessions[sessionId] ?: return false
+            sess.touch()
+            resetSessionUpstreamState(sess)
+            return true
+        }
+
+        private fun resetSessionUpstreamState(sess: SessionState) {
+            sess.upstreamGeneration.incrementAndGet()
+            sess.cancelActiveUpstreamCall()
+            sess.mode = Mode.UNKNOWN
+            synchronized(sess.ringLock) {
+                sess.injectDiscontinuityOnce = true
+                sess.initialProbedPlaylist = null
+                sess.lastValidPlaylist = null
+                sess.staleReplayCount = 0
+                sess.segments.clear()
+            }
+        }
+
         fun stopSession(sessionId: String) {
-            sessions.remove(sessionId)?.let { it.stopped = true }
+            sessions.remove(sessionId)?.let {
+                it.stopped = true
+                it.cancelActiveUpstreamCall()
+            }
         }
 
         fun stopAll() {
-            sessions.values.forEach { it.stopped = true }
+            sessions.values.forEach {
+                it.stopped = true
+                it.cancelActiveUpstreamCall()
+            }
             sessions.clear()
             synchronized(serverLock) {
                 runCatching { serverSocket?.close() }
@@ -495,6 +559,7 @@ object StalkerHlsProxyManager {
         }
 
         private fun handleSegmentFetch(sess: SessionState, seq: Int, out: OutputStream) {
+            sess.touch()
             val data = synchronized(sess.ringLock) {
                 sess.segments.firstOrNull { it.seq == seq }?.data
             }
@@ -519,7 +584,7 @@ object StalkerHlsProxyManager {
                     if (!r.isSuccessful) {
                         if (r.code in setOf(401, 403, 410, 458)) {
                             executor.execute { refreshStalkerUpstream(sess, forceRefresh = true) }
-                            writeSimpleStatus(out, r.code)
+                            writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
                             return
                         }
                         if (attempt == 0 && r.code >= 500) {
@@ -545,6 +610,7 @@ object StalkerHlsProxyManager {
                     while (true) {
                         val read = bodyStream.read(buf)
                         if (read <= 0) break
+                        sess.touch()
                         out.write(buf, 0, read)
                     }
                     out.flush()
@@ -607,13 +673,24 @@ object StalkerHlsProxyManager {
         private fun runTsPumpLoop(sess: SessionState) {
             val assembler = TsAssembler()
             var failures = 0
+            val buf = ByteArray(16 * 1024)
             try {
-                while (!sess.stopped && System.currentTimeMillis() - sess.lastAccessMs <= 30_000L) {
-                    val opened = runCatching { openUpstreamWithRedirects(sess, sess.currentUrl) }.getOrNull()
+                while (!sess.stopped &&
+                    sess.mode == Mode.RAW_TS &&
+                    System.currentTimeMillis() - sess.lastAccessMs <= 120_000L
+                ) {
+                    val myGen = sess.upstreamGeneration.get()
+                    val opened = runCatching {
+                        openUpstreamWithRedirects(sess, sess.currentUrl, trackAsPumpCall = true)
+                    }.getOrNull()
+                    if (sess.stopped || myGen != sess.upstreamGeneration.get() || sess.mode != Mode.RAW_TS) {
+                        assembler.markDiscontinuity()
+                        continue
+                    }
                     if (opened == null) {
                         failures++
                         refreshStalkerUpstream(sess, forceRefresh = failures >= 2)
-                        Thread.sleep((250L * failures.coerceAtMost(5)))
+                        Thread.sleep((200L * failures.coerceAtMost(5)))
                         continue
                     }
                     val (resp, finalUrl) = opened
@@ -623,7 +700,7 @@ object StalkerHlsProxyManager {
                         if (!r.isSuccessful) {
                             failures++
                             refreshStalkerUpstream(sess, r.code in setOf(401, 403, 410, 458) || failures >= 2)
-                            Thread.sleep((250L * failures.coerceAtMost(5)))
+                            Thread.sleep((200L * failures.coerceAtMost(5)))
                             return@use
                         }
                         val ct = r.header("Content-Type").orEmpty().lowercase(Locale.US)
@@ -635,14 +712,18 @@ object StalkerHlsProxyManager {
                         }
                         failures = 0
                         val stream = r.body?.byteStream() ?: return@use
-                        val buf = ByteArray(16 * 1024)
-                        while (!sess.stopped && System.currentTimeMillis() - sess.lastAccessMs <= 30_000L) {
+                        while (!sess.stopped &&
+                            myGen == sess.upstreamGeneration.get() &&
+                            sess.mode == Mode.RAW_TS &&
+                            System.currentTimeMillis() - sess.lastAccessMs <= 120_000L
+                        ) {
                             val n = try {
                                 stream.read(buf)
                             } catch (_: Throwable) {
                                 -1
                             }
                             if (n <= 0) break
+                            if (myGen != sess.upstreamGeneration.get() || sess.stopped) break
                             if (bytesReadConn == 0L && n >= 7) {
                                 val head = String(buf, 0, minOf(n, 32), Charsets.UTF_8).trimStart()
                                 if (head.startsWith("#EXTM3U")) {
@@ -655,10 +736,18 @@ object StalkerHlsProxyManager {
                             bytesReadConn += n
                             val ready = assembler.push(buf, n)
                             if (ready.isNotEmpty()) {
+                                sess.touch()
                                 synchronized(sess.ringLock) {
-                                    for (seg in ready) {
+                                    val discOnce = sess.injectDiscontinuityOnce
+                                    if (discOnce) sess.injectDiscontinuityOnce = false
+                                    for (idx in ready.indices) {
+                                        val seg = ready[idx]
                                         val seq = sess.nextSeq++
-                                        sess.segments.addLast(seg.copy(seq = seq))
+                                        val markDisc = seg.discontinuity || (idx == 0 && discOnce)
+                                        sess.segments.addLast(
+                                            if (markDisc == seg.discontinuity) seg.copy(seq = seq)
+                                            else TsSegment(seq, seg.durationSec, true, seg.data)
+                                        )
                                         while (sess.segments.size > 6) {
                                             sess.segments.removeFirst()
                                         }
@@ -668,24 +757,32 @@ object StalkerHlsProxyManager {
                         }
                     }
 
-                    assembler.flushReady()?.let { flushed ->
-                        synchronized(sess.ringLock) {
-                            val seq = sess.nextSeq++
-                            sess.segments.addLast(flushed.copy(seq = seq))
-                            while (sess.segments.size > 6) {
-                                sess.segments.removeFirst()
+                    sess.activePumpCall.set(null)
+                    if (myGen == sess.upstreamGeneration.get()) {
+                        assembler.flushReady()?.let { flushed ->
+                            synchronized(sess.ringLock) {
+                                val seq = sess.nextSeq++
+                                sess.segments.addLast(flushed.copy(seq = seq))
+                                while (sess.segments.size > 6) {
+                                    sess.segments.removeFirst()
+                                }
                             }
                         }
                     }
                     assembler.markDiscontinuity()
-                    if (switchedToHls || sess.stopped) break
+                    if (switchedToHls || sess.stopped || sess.mode != Mode.RAW_TS) break
+                    if (myGen != sess.upstreamGeneration.get()) {
+                        failures = 0
+                        continue
+                    }
                     if (bytesReadConn < 32 * 1024) {
                         failures++
                     }
                     refreshStalkerUpstream(sess, forceRefresh = failures >= 2)
-                    Thread.sleep(150L)
+                    Thread.sleep(120L)
                 }
             } finally {
+                sess.activePumpCall.set(null)
                 synchronized(sess.ringLock) {
                     sess.pumpRunning = false
                 }
@@ -696,6 +793,19 @@ object StalkerHlsProxyManager {
             ensureTsPumpStarted(sess)
             val deadline = System.currentTimeMillis() + 6_000L
             while (!sess.stopped) {
+                if (sess.mode != Mode.RAW_TS) {
+                    when (sess.mode) {
+                        Mode.UPSTREAM_HLS -> {
+                            serveUpstreamPlaylist(sess, null, host, out)
+                            return
+                        }
+                        Mode.UNKNOWN -> {
+                            writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
+                            return
+                        }
+                        Mode.RAW_TS -> {}
+                    }
+                }
                 val snap = synchronized(sess.ringLock) { sess.segments.toList() }
                 if (snap.isNotEmpty()) {
                     val firstSeq = snap[0].seq
@@ -750,6 +860,10 @@ object StalkerHlsProxyManager {
             }
             var target = explicitUrl ?: sess.currentUrl
             for (attempt in 0..2) {
+                if (sess.stopped) {
+                    writeSimpleStatus(out, 410)
+                    return
+                }
                 val opened = runCatching { openUpstreamWithRedirects(sess, target) }.getOrNull()
                 if (opened == null) {
                     if (refreshStalkerUpstream(sess, attempt >= 1) && explicitUrl == null) {
@@ -797,10 +911,25 @@ object StalkerHlsProxyManager {
                     }
                 }
             }
-            val cached = synchronized(sess.ringLock) { sess.lastValidPlaylist }
+            // Cap cached stale fallback to at most 1 replay so ExoPlayer never hits PlaylistStuckException
+            val cached = synchronized(sess.ringLock) {
+                if (explicitUrl == null && sess.staleReplayCount == 0 && sess.lastValidPlaylist != null) {
+                    sess.staleReplayCount = 1
+                    sess.lastValidPlaylist
+                } else {
+                    sess.lastValidPlaylist = null
+                    sess.staleReplayCount = 0
+                    null
+                }
+            }
             if (cached != null) {
                 writeResponse(out, 200, "application/vnd.apple.mpegurl; charset=utf-8", cached.toByteArray(Charsets.UTF_8))
             } else {
+                executor.execute {
+                    if (!sess.stopped) {
+                        refreshStalkerUpstream(sess, forceRefresh = true)
+                    }
+                }
                 writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
             }
         }
@@ -831,6 +960,7 @@ object StalkerHlsProxyManager {
                 val d = sess.injectDiscontinuityOnce
                 sess.injectDiscontinuityOnce = false
                 sess.lastEmittedSeq = eff
+                sess.staleReplayCount = 0
                 eff to d
             }
             val rewritten = rewritePlaylistRaw(content, baseUrl, sess.id, host, disc, adjSeq)
@@ -840,7 +970,11 @@ object StalkerHlsProxyManager {
             return rewritten
         }
 
-        private fun openUpstreamWithRedirects(sess: SessionState, startUrl: String): Pair<Response, String> {
+        private fun openUpstreamWithRedirects(
+            sess: SessionState,
+            startUrl: String,
+            trackAsPumpCall: Boolean = false
+        ): Pair<Response, String> {
             val ctx = sess.playbackCtx
             val portalHost = runCatching {
                 URI(ctx.endpointUrl ?: ctx.portalUrl).host?.lowercase(Locale.US)
@@ -865,10 +999,25 @@ object StalkerHlsProxyManager {
                     reqBuilder.header("User-Agent", sess.headers["User-Agent"] ?: "Lavf/58.76.100")
                     reqBuilder.header("Accept", "*/*")
                 }
-                val resp = httpClient.newCall(reqBuilder.build()).execute()
+                val call = httpClient.newCall(reqBuilder.build())
+                if (trackAsPumpCall) {
+                    sess.activePumpCall.set(call)
+                    if (sess.stopped) {
+                        call.cancel()
+                        sess.activePumpCall.compareAndSet(call, null)
+                        throw IllegalStateException("Session stopped")
+                    }
+                }
+                val resp = try {
+                    call.execute()
+                } catch (t: Throwable) {
+                    if (trackAsPumpCall) sess.activePumpCall.compareAndSet(call, null)
+                    throw t
+                }
                 if (resp.isRedirect) {
                     val loc = resp.header("Location")
                     resp.close()
+                    if (trackAsPumpCall) sess.activePumpCall.compareAndSet(call, null)
                     if (!loc.isNullOrBlank()) {
                         current = runCatching { URI(current).resolve(loc).toString() }.getOrDefault(loc)
                         continue
@@ -912,8 +1061,10 @@ object StalkerHlsProxyManager {
         }
 
         private class TsAssembler {
-            private val carry = ByteArrayOutputStream(4096)
-            private val currentSeg = ByteArrayOutputStream(512 * 1024)
+            private var carryBuf = ByteArray(32 * 1024)
+            private var carryLen = 0
+            private val pktScratch = ByteArray(188)
+            private val currentSeg = ByteArrayOutputStream(256 * 1024)
             private var segStartedMs = System.currentTimeMillis()
             private var waitKeyStartedMs = System.currentTimeMillis()
             private var nextDiscontinuity = false
@@ -930,36 +1081,48 @@ object StalkerHlsProxyManager {
                 nextDiscontinuity = true
                 hasStartedKeyframe = false
                 waitKeyStartedMs = System.currentTimeMillis()
-                carry.reset()
+                carryLen = 0
+                currentSeg.reset()
+                hasPatInCurrent = false
+                hasPmtInCurrent = false
             }
 
             fun push(bytes: ByteArray, len: Int): List<TsSegment> {
-                val out = ArrayList<TsSegment>()
-                carry.write(bytes, 0, len)
-                val data = carry.toByteArray()
+                val out = ArrayList<TsSegment>(2)
+                if (len <= 0) return out
+                val needed = carryLen + len
+                if (needed > carryBuf.size) {
+                    carryBuf = carryBuf.copyOf(maxOf(needed, carryBuf.size * 2))
+                }
+                System.arraycopy(bytes, 0, carryBuf, carryLen, len)
+                carryLen = needed
+
+                val data = carryBuf
+                val total = carryLen
                 var offset = 0
-                while (data.size - offset >= 188) {
+                while (total - offset >= 188) {
                     if (data[offset] != 0x47.toByte()) {
-                        val sync = findSync(data, offset)
+                        val sync = findSync(data, offset, total)
                         if (sync < 0) {
-                            offset = data.size
+                            offset = total
                             break
                         }
                         offset = sync
-                        if (data.size - offset < 188) break
+                        if (total - offset < 188) break
                     }
-                    if (data.size - offset >= 189 && data[offset + 188] != 0x47.toByte()) {
+                    if (total - offset >= 189 && data[offset + 188] != 0x47.toByte()) {
                         offset++
                         continue
                     }
-                    val pkt = data.copyOfRange(offset, offset + 188)
+                    System.arraycopy(data, offset, pktScratch, 0, 188)
                     offset += 188
-                    processPacket(pkt, out)
+                    processPacket(pktScratch, out)
                 }
-                carry.reset()
-                if (offset < data.size) {
-                    carry.write(data, offset, data.size - offset)
+                val remaining = total - offset
+                if (remaining > 0 && offset > 0) {
+                    System.arraycopy(data, offset, data, 0, remaining)
                 }
+                carryLen = remaining.coerceAtLeast(0)
                 return out
             }
 
@@ -979,10 +1142,12 @@ object StalkerHlsProxyManager {
                 }
 
                 if (pid == 0x0000) {
-                    lastPat = pkt
+                    val pat = lastPat ?: ByteArray(188).also { lastPat = it }
+                    System.arraycopy(pkt, 0, pat, 0, 188)
                     parsePatPmtPid(pkt, pusi, payloadOffset)?.let { pmtPid = it }
                 } else if (pid == pmtPid) {
-                    lastPmt = pkt
+                    val pmt = lastPmt ?: ByteArray(188).also { lastPmt = it }
+                    System.arraycopy(pkt, 0, pmt, 0, 188)
                     parsePmtVideoStream(pkt, pusi, payloadOffset)?.let { (vPid, vType) ->
                         videoPid = vPid
                         videoStreamType = vType
@@ -1050,25 +1215,42 @@ object StalkerHlsProxyManager {
             }
 
             private fun finalizeSegment(): TsSegment? {
-                if (currentSeg.size() == 0) return null
+                val curSize = currentSeg.size()
+                if (curSize == 0) return null
                 val dur = ((System.currentTimeMillis() - segStartedMs).coerceAtLeast(500L) / 1000f).coerceIn(0.5f, 6.0f)
                 val disc = nextDiscontinuity
                 nextDiscontinuity = false
-                val out = ByteArrayOutputStream(currentSeg.size() + 376)
-                if (!hasPatInCurrent) lastPat?.let { out.write(it) }
-                if (!hasPmtInCurrent) lastPmt?.let { out.write(it) }
-                out.write(currentSeg.toByteArray())
+                val payload = if (hasPatInCurrent && hasPmtInCurrent) {
+                    currentSeg.toByteArray()
+                } else {
+                    val prefixPat = if (!hasPatInCurrent) lastPat else null
+                    val prefixPmt = if (!hasPmtInCurrent) lastPmt else null
+                    val prefixSize = (if (prefixPat != null) 188 else 0) + (if (prefixPmt != null) 188 else 0)
+                    val raw = currentSeg.toByteArray()
+                    val combined = ByteArray(prefixSize + raw.size)
+                    var pos = 0
+                    if (prefixPat != null) {
+                        System.arraycopy(prefixPat, 0, combined, pos, 188)
+                        pos += 188
+                    }
+                    if (prefixPmt != null) {
+                        System.arraycopy(prefixPmt, 0, combined, pos, 188)
+                        pos += 188
+                    }
+                    System.arraycopy(raw, 0, combined, pos, raw.size)
+                    combined
+                }
                 currentSeg.reset()
                 hasPatInCurrent = false
                 hasPmtInCurrent = false
                 segStartedMs = System.currentTimeMillis()
-                return TsSegment(0, dur, disc, out.toByteArray())
+                return TsSegment(0, dur, disc, payload)
             }
 
-            private fun findSync(data: ByteArray, start: Int): Int {
-                for (i in start until data.size) {
+            private fun findSync(data: ByteArray, start: Int, end: Int): Int {
+                for (i in start until end) {
                     if (data[i] == 0x47.toByte()) {
-                        if (i + 188 >= data.size || data[i + 188] == 0x47.toByte()) return i
+                        if (i + 188 >= end || data[i + 188] == 0x47.toByte()) return i
                     }
                 }
                 return -1

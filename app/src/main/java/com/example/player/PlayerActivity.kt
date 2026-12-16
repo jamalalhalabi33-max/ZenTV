@@ -696,26 +696,21 @@ class PlayerActivity : AppCompatActivity() {
                                     includeLiveSessionAuth = true
                                 )
                                 activeUpstreamUrl = finalUrl
-                                val useProxy = activeProxySessionId != null || settingsMgr.isHlsProxyEnabled()
-                                val refreshedProxyUrl = if (useProxy) {
-                                    StalkerHlsProxyManager.updateLiveStream(
-                                        context = applicationContext,
-                                        sessionId = activeProxySessionId,
-                                        freshUrl = finalUrl,
-                                        token = updatedPortal.lastToken,
-                                        headers = freshHeaders
-                                    ) ?: StalkerHlsProxyManager.prepareLiveStream(
-                                        context = applicationContext,
-                                        portal = updatedPortal,
-                                        item = item,
-                                        resolvedUrl = finalUrl,
-                                        headers = freshHeaders
-                                    )?.also { created ->
-                                        activeProxySessionId = created.sessionId
-                                    }?.proxyUrl
-                                } else {
-                                    null
-                                }
+                                val refreshedProxyUrl = StalkerHlsProxyManager.updateLiveStream(
+                                    context = applicationContext,
+                                    sessionId = activeProxySessionId,
+                                    freshUrl = finalUrl,
+                                    token = updatedPortal.lastToken,
+                                    headers = freshHeaders
+                                ) ?: StalkerHlsProxyManager.prepareLiveStream(
+                                    context = applicationContext,
+                                    portal = updatedPortal,
+                                    item = item,
+                                    resolvedUrl = finalUrl,
+                                    headers = freshHeaders
+                                )?.also { created ->
+                                    activeProxySessionId = created.sessionId
+                                }?.proxyUrl
                                 val updatedCtx = currentCtx.copy(
                                     endpointUrl = updatedPortal.endpointUrl,
                                     lastToken = updatedPortal.lastToken,

@@ -11,7 +11,6 @@ class ZenTvApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        com.example.ui.util.ZenMotion.syncFromSettings(this)
         FootballTeamLogoResolver.init(this)
         BeinArabicEpgRepository.init(this)
         Thread {

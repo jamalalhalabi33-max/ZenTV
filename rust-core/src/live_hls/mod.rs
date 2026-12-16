@@ -11,11 +11,11 @@ use futures_util::{StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     Arc, Mutex as StdMutex,
 };
 use std::time::{Duration, Instant};
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock};
 use url::Url;
 
 use crate::stalker;
@@ -25,8 +25,8 @@ const MAX_SEGMENT_BYTES: usize = 1_400_000;
 const TARGET_SEGMENT_MS: u128 = 2_000;
 const MIN_KEYFRAME_SEGMENT_MS: u128 = 1_400;
 const HARD_CUT_SEGMENT_MS: u128 = 3_200;
-const SESSION_IDLE_TIMEOUT_SECS: u64 = 30;
-const UPSTREAM_READ_STALL_SECS: u64 = 9;
+const SESSION_IDLE_TIMEOUT_SECS: u64 = 120;
+const UPSTREAM_READ_STALL_SECS: u64 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -74,6 +74,7 @@ pub struct HlsPlaylistContinuity {
     pub last_seg_count: usize,
     pub inject_discontinuity_once: bool,
     pub last_valid_playlist: Option<String>,
+    pub stale_replay_count: usize,
 }
 
 pub struct LiveSession {
@@ -85,6 +86,8 @@ pub struct LiveSession {
     pub continuity: Mutex<HlsPlaylistContinuity>,
     pub initial_probed_playlist: Mutex<Option<(String, String)>>,
     pub stopped: AtomicBool,
+    pub pump_generation: AtomicU64,
+    pub pump_wakeup: Notify,
     pub last_access: StdMutex<Instant>,
     pub refresh_lock: Mutex<()>,
 }
@@ -198,6 +201,8 @@ impl LiveHlsState {
             continuity: Mutex::new(HlsPlaylistContinuity::default()),
             initial_probed_playlist: Mutex::new(None),
             stopped: AtomicBool::new(false),
+            pump_generation: AtomicU64::new(0),
+            pump_wakeup: Notify::new(),
             last_access: StdMutex::new(Instant::now()),
             refresh_lock: Mutex::new(()),
         });
@@ -208,17 +213,19 @@ impl LiveHlsState {
             if map.len() >= 4 {
                 let stale_keys: Vec<String> = map
                     .iter()
-                    .filter(|(k, v)| *k != &sid && (v.is_stopped() || v.idle_secs() > 20))
+                    .filter(|(k, v)| *k != &sid && (v.is_stopped() || v.idle_secs() > SESSION_IDLE_TIMEOUT_SECS))
                     .map(|(k, _)| k.clone())
                     .collect();
                 for k in stale_keys {
                     if let Some(old) = map.remove(&k) {
                         old.stopped.store(true, Ordering::Relaxed);
+                        old.pump_wakeup.notify_waiters();
                     }
                 }
             }
             if let Some(prev) = map.insert(sid.clone(), Arc::clone(&session)) {
                 prev.stopped.store(true, Ordering::Relaxed);
+                prev.pump_wakeup.notify_waiters();
             }
         }
 
@@ -248,9 +255,10 @@ impl LiveHlsState {
             return false;
         };
         sess.touch();
-        {
+        let clean_new_url = new_url.trim();
+        if !clean_new_url.is_empty() {
             let mut cfg = sess.config.write().await;
-            cfg.resolved_url = new_url.to_string();
+            cfg.resolved_url = clean_new_url.to_string();
             if let Some(tok) = new_token {
                 if !tok.is_empty() {
                     cfg.token = tok;
@@ -261,11 +269,21 @@ impl LiveHlsState {
                     cfg.headers = hdrs;
                 }
             }
+            *sess.current_url.write().await = clean_new_url.to_string();
         }
-        *sess.current_url.write().await = new_url.to_string();
+        sess.pump_generation.fetch_add(1, Ordering::Release);
+        sess.pump_wakeup.notify_waiters();
+        *sess.mode.write().await = SessionMode::Unknown;
+        *sess.initial_probed_playlist.lock().await = None;
+        {
+            let mut ring = sess.ts_ring.lock().await;
+            ring.segments.clear();
+        }
         {
             let mut cont = sess.continuity.lock().await;
             cont.inject_discontinuity_once = true;
+            cont.last_valid_playlist = None;
+            cont.stale_replay_count = 0;
         }
         true
     }
@@ -274,6 +292,7 @@ impl LiveHlsState {
         let mut map = self.sessions.write().await;
         if let Some(sess) = map.remove(session_id) {
             sess.stopped.store(true, Ordering::Relaxed);
+            sess.pump_wakeup.notify_waiters();
             true
         } else {
             false
@@ -480,7 +499,7 @@ async fn resource_handler(
                     tokio::spawn(async move {
                         let _ = refresh_stalker_link(&sess_clone, true).await;
                     });
-                    return StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY).into_response();
+                    return service_unavailable_retry();
                 }
                 if attempt == 0 && code >= 500 {
                     tokio::time::sleep(Duration::from_millis(120)).await;
@@ -590,27 +609,40 @@ async fn run_ts_segmenter_pump(st: Arc<LiveHlsState>, sess: Arc<LiveSession>) {
     let mut ts_assembler = TsSegmentAssembler::new();
     let mut consecutive_failures: usize = 0;
 
-    while !sess.is_stopped() {
+    while !sess.is_stopped() && *sess.mode.read().await == SessionMode::RawTsSegmenter {
         if sess.idle_secs() > SESSION_IDLE_TIMEOUT_SECS {
             tracing::info!("[LiveHLS] Stopping idle TS pump for session {}", sess.id);
             break;
         }
 
+        let my_gen = sess.pump_generation.load(Ordering::Acquire);
         let target_url = sess.current_url.read().await.clone();
         let cfg = sess.config.read().await.clone();
         if target_url.is_empty() {
             let _ = refresh_stalker_link(&sess, true).await;
-            tokio::time::sleep(Duration::from_millis(400)).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
             continue;
         }
 
-        let open_res = open_upstream_with_redirects(
-            &st.stream_client,
-            &target_url,
-            &cfg,
-            Duration::from_secs(12),
-        )
-        .await;
+        let open_res = tokio::select! {
+            _ = sess.pump_wakeup.notified() => {
+                ts_assembler.mark_discontinuity();
+                consecutive_failures = 0;
+                continue;
+            }
+            res = open_upstream_with_redirects(
+                &st.stream_client,
+                &target_url,
+                &cfg,
+                Duration::from_secs(10),
+            ) => res,
+        };
+
+        if sess.is_stopped() || my_gen != sess.pump_generation.load(Ordering::Acquire) {
+            ts_assembler.mark_discontinuity();
+            consecutive_failures = 0;
+            continue;
+        }
 
         match open_res {
             Ok((resp, final_url)) => {
@@ -620,7 +652,7 @@ async fn run_ts_segmenter_pump(st: Arc<LiveHlsState>, sess: Arc<LiveSession>) {
                     consecutive_failures += 1;
                     tracing::warn!("[LiveHLS] TS pump HTTP {} for {} (failures={})", code, sess.id, consecutive_failures);
                     let _ = refresh_stalker_link(&sess, force_reauth).await;
-                    let backoff = (250 * consecutive_failures.min(6)) as u64;
+                    let backoff = (200 * consecutive_failures.min(5)) as u64;
                     tokio::time::sleep(Duration::from_millis(backoff)).await;
                     continue;
                 }
@@ -643,17 +675,28 @@ async fn run_ts_segmenter_pump(st: Arc<LiveHlsState>, sess: Arc<LiveSession>) {
                 let mut total_bytes_this_conn: usize = 0;
 
                 loop {
-                    if sess.is_stopped() || sess.idle_secs() > SESSION_IDLE_TIMEOUT_SECS {
+                    if sess.is_stopped()
+                        || sess.idle_secs() > SESSION_IDLE_TIMEOUT_SECS
+                        || my_gen != sess.pump_generation.load(Ordering::Acquire)
+                        || *sess.mode.read().await != SessionMode::RawTsSegmenter
+                    {
                         break;
                     }
-                    let next = tokio::time::timeout(
-                        Duration::from_secs(UPSTREAM_READ_STALL_SECS),
-                        stream.next(),
-                    )
-                    .await;
+                    let next = tokio::select! {
+                        _ = sess.pump_wakeup.notified() => {
+                            break;
+                        }
+                        res = tokio::time::timeout(
+                            Duration::from_secs(UPSTREAM_READ_STALL_SECS),
+                            stream.next(),
+                        ) => res,
+                    };
 
                     match next {
                         Ok(Some(Ok(chunk))) => {
+                            if my_gen != sess.pump_generation.load(Ordering::Acquire) {
+                                break;
+                            }
                             let bytes = chunk.as_ref();
                             if bytes.is_empty() {
                                 continue;
@@ -669,6 +712,7 @@ async fn run_ts_segmenter_pump(st: Arc<LiveHlsState>, sess: Arc<LiveSession>) {
                             total_bytes_this_conn = total_bytes_this_conn.saturating_add(bytes.len());
                             let ready_segments = ts_assembler.push_bytes(bytes);
                             if !ready_segments.is_empty() {
+                                sess.touch();
                                 let mut ring = sess.ts_ring.lock().await;
                                 for mut seg in ready_segments {
                                     let seq = ring.next_seq;
@@ -696,15 +740,17 @@ async fn run_ts_segmenter_pump(st: Arc<LiveHlsState>, sess: Arc<LiveSession>) {
                     }
                 }
 
-                // Flush partial TS data cleanly and mark discontinuity for seamless ExoPlayer splice
-                if let Some(mut flushed) = ts_assembler.flush_if_ready() {
-                    let mut ring = sess.ts_ring.lock().await;
-                    let seq = ring.next_seq;
-                    ring.next_seq += 1;
-                    flushed.seq = seq;
-                    ring.segments.push_back(flushed);
-                    while ring.segments.len() > MAX_SEGMENTS_IN_RING {
-                        ring.segments.pop_front();
+                // Flush partial TS data cleanly and mark discontinuity only when not aborted by forced restart
+                if my_gen == sess.pump_generation.load(Ordering::Acquire) {
+                    if let Some(mut flushed) = ts_assembler.flush_if_ready() {
+                        let mut ring = sess.ts_ring.lock().await;
+                        let seq = ring.next_seq;
+                        ring.next_seq += 1;
+                        flushed.seq = seq;
+                        ring.segments.push_back(flushed);
+                        while ring.segments.len() > MAX_SEGMENTS_IN_RING {
+                            ring.segments.pop_front();
+                        }
                     }
                 }
                 ts_assembler.mark_discontinuity();
@@ -712,16 +758,19 @@ async fn run_ts_segmenter_pump(st: Arc<LiveHlsState>, sess: Arc<LiveSession>) {
                 if *sess.mode.read().await != SessionMode::RawTsSegmenter {
                     break;
                 }
+                if my_gen != sess.pump_generation.load(Ordering::Acquire) {
+                    consecutive_failures = 0;
+                    continue;
+                }
 
                 // Re-resolve link if EOF/stall happened quickly or connection dropped
                 if total_bytes_this_conn < 32 * 1024 {
                     consecutive_failures += 1;
                     let _ = refresh_stalker_link(&sess, consecutive_failures >= 2).await;
                 } else {
-                    // Healthy stream ended/stalled: try fresh create_link in case play_token expired!
                     let _ = refresh_stalker_link(&sess, false).await;
                 }
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                tokio::time::sleep(Duration::from_millis(120)).await;
             }
             Err(e) => {
                 consecutive_failures += 1;
@@ -731,7 +780,7 @@ async fn run_ts_segmenter_pump(st: Arc<LiveHlsState>, sess: Arc<LiveSession>) {
                     ring.last_error = Some(e);
                 }
                 let _ = refresh_stalker_link(&sess, consecutive_failures >= 2).await;
-                let backoff = (300 * consecutive_failures.min(5)) as u64;
+                let backoff = (200 * consecutive_failures.min(5)) as u64;
                 tokio::time::sleep(Duration::from_millis(backoff)).await;
             }
         }
@@ -899,8 +948,15 @@ async fn serve_upstream_hls_playlist(
 
 async fn fallback_cached_playlist_or_503(sess: &Arc<LiveSession>) -> Response {
     let cached = {
-        let cont = sess.continuity.lock().await;
-        cont.last_valid_playlist.clone()
+        let mut cont = sess.continuity.lock().await;
+        if cont.stale_replay_count == 0 && cont.last_valid_playlist.is_some() {
+            cont.stale_replay_count = 1;
+            cont.last_valid_playlist.clone()
+        } else {
+            cont.last_valid_playlist = None;
+            cont.stale_replay_count = 0;
+            None
+        }
     };
     if let Some(m3u8) = cached {
         return Response::builder()
@@ -911,6 +967,7 @@ async fn fallback_cached_playlist_or_503(sess: &Arc<LiveSession>) -> Response {
             .body(Body::from(m3u8))
             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
     }
+    let _ = refresh_stalker_link(sess, true).await;
     service_unavailable_retry()
 }
 
@@ -941,6 +998,7 @@ async fn rewrite_hls_playlist_continuous(
         cont.inject_discontinuity_once = false;
         cont.last_emitted_seq = effective_seq;
         cont.last_seg_count = seg_count.max(1);
+        cont.stale_replay_count = 0;
         (effective_seq, disc)
     };
 

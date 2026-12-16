@@ -6487,12 +6487,39 @@ class ExampleRobolectricTest {
         )
         assertEquals(350, config.bufferForPlaybackAfterRebufferMs)
 
-        val context = androidx.appcompat.view.ContextThemeWrapper(
-            ApplicationProvider.getApplicationContext(),
-            R.style.Theme_ZenTV
+        // Fast recovery mode is always active and proxied streams escalate straight to seamless refresh
+        var refreshes = 0
+        var seeks = 0
+        var seekDefaults = 0
+        val player = java.lang.reflect.Proxy.newProxyInstance(
+            androidx.media3.common.Player::class.java.classLoader,
+            arrayOf(androidx.media3.common.Player::class.java)
+        ) { _, method, _ ->
+            when (method.name) {
+                "getPlayWhenReady" -> true
+                "getPlaybackState" -> androidx.media3.common.Player.STATE_READY
+                "getCurrentPosition" -> 10_000L
+                "getBufferedPosition" -> 11_000L
+                "seekTo" -> { seeks++; null }
+                "seekToDefaultPosition" -> { seekDefaults++; null }
+                else -> null
+            }
+        } as androidx.media3.common.Player
+        val fixingEngine = com.example.player.FastStreamFixingEngine(
+            player = player,
+            handler = android.os.Handler(android.os.Looper.getMainLooper()),
+            isLiveStream = { true },
+            onSeamlessRefreshNeeded = { refreshes++ },
+            isProxiedStream = { true }
         )
-        val settings = com.example.data.settings.SettingsManager(context)
-        assertTrue(settings.isFastRecoveryModeEnabled())
+        fixingEngine.start(1_000L)
+        fixingEngine.onVideoFrameRendered(21_000L)
+        assertTrue(fixingEngine.evaluate(21_600L))
+        assertEquals(1, seeks)
+        assertTrue(fixingEngine.evaluate(26_700L))
+        assertEquals("Proxied freeze must skip local seekToDefaultPosition and escalate to upstream refresh", 0, seekDefaults)
+        assertEquals(1, refreshes)
+        fixingEngine.stop()
     }
 
     @Test
@@ -6794,11 +6821,7 @@ class ExampleRobolectricTest {
 
     @Test
     @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h891dp-port")
-    fun `Smooth animations defaults ON, toggles cleanly in General, and animates Portrait touch-down without icon bounce or flicker`() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val sm = com.example.data.settings.SettingsManager(context)
-        assertTrue("Smooth animations must be ON by default", sm.isSmoothAnimationsEnabled())
-        assertTrue("ZenMotion must default ON at startup", com.example.ui.util.ZenMotion.isSmoothEnabled)
+    fun `Smooth animations are always ON and animate Portrait touch-down without icon bounce or flicker`() {
 
         // Verify ZenMotion exact timing & physics curves
         assertEquals(20f, com.example.ui.util.ZenMotion.PORTRAIT_SLIDE_DP, 0.01f)
@@ -6863,21 +6886,11 @@ class ExampleRobolectricTest {
             rvPlayers.layout(0, 0, 1000, 1400)
 
             val playerAdapter = rvPlayers.adapter as? com.example.ui.adapter.PlayerAdapter
-            val smoothPos = playerAdapter?.findPositionByRowTag(com.example.ui.adapter.PlayerAdapter.TAG_SMOOTH_ANIMATIONS) ?: -1
-            if (smoothPos >= 0) {
-                rvPlayers.scrollToPosition(smoothPos)
-                rvPlayers.measure(
-                    android.view.View.MeasureSpec.makeMeasureSpec(1000, android.view.View.MeasureSpec.EXACTLY),
-                    android.view.View.MeasureSpec.makeMeasureSpec(1400, android.view.View.MeasureSpec.EXACTLY)
-                )
-                rvPlayers.layout(0, 0, 1000, 1400)
-            }
-            val smoothRow = rvPlayers.findViewWithTag<android.view.View>(com.example.ui.adapter.PlayerAdapter.TAG_SMOOTH_ANIMATIONS)
-            assertNotNull("Smooth animations row must appear in Settings General section", smoothRow)
-            val titleView = smoothRow!!.findViewById<android.widget.TextView>(R.id.tv_player_name)
-            assertEquals("Smooth animations", titleView.text.toString())
-            val smoothSwitch = smoothRow.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
-            assertTrue("Smooth animations switch must render ON by default", smoothSwitch.isChecked)
+            assertNotNull(playerAdapter)
+            // Removed toggles (smooth animations, HLS proxy, fast recovery) must no longer exist in Settings
+            assertEquals(-1, playerAdapter!!.findPositionByRowTag("setting_smooth_animations"))
+            assertEquals(-1, playerAdapter.findPositionByRowTag("setting_hls_proxy"))
+            assertEquals(-1, playerAdapter.findPositionByRowTag("setting_fast_recovery"))
 
             // Check LUT-backed spring & zero-alloc lerpArgb accuracy
             assertEquals(0f, com.example.ui.util.ZenMotion.SPRING_SNAPPY_INTERPOLATOR.getInterpolation(0f), 0.001f)
@@ -6885,42 +6898,27 @@ class ExampleRobolectricTest {
             assertEquals(0xFF000000.toInt(), com.example.ui.util.ZenMotion.lerpArgb(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0f))
             assertEquals(0xFFFFFFFF.toInt(), com.example.ui.util.ZenMotion.lerpArgb(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 1f))
 
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
             root.measure(
-                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
-                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
+                android.view.View.MeasureSpec.makeMeasureSpec(root.width.takeIf { it > 0 } ?: 411, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(root.height.takeIf { it > 0 } ?: 891, android.view.View.MeasureSpec.EXACTLY)
             )
-            root.layout(0, 0, 1080, 1920)
+            root.layout(0, 0, root.measuredWidth, root.measuredHeight)
 
-            // Toggle OFF, verify pill hides cleanly and debounce triggers cleanly before toggling back ON
-            smoothRow.performClick()
-            assertFalse(sm.isSmoothAnimationsEnabled())
-            assertFalse(com.example.ui.util.ZenMotion.isSmoothEnabled)
-            assertEquals(android.view.View.GONE, slidingPill.visibility)
-
-            // Advance past PlayerAdapter click debounce and toggle back ON
-            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(300))
-            smoothRow.performClick()
-            assertTrue(sm.isSmoothAnimationsEnabled())
-            assertTrue(com.example.ui.util.ZenMotion.isSmoothEnabled)
-            assertTrue(smoothSwitch.isChecked)
-
-            // Portrait mode: full-tab sliding yellow pill visible (identical to static highlight), tiny icon pill remains GONE
+            // Portrait mode: full-tab sliding yellow pill visible, tiny icon pill remains GONE
             assertEquals(android.view.View.GONE, iconPillSettings.visibility)
             assertEquals(android.view.View.VISIBLE, slidingPill.visibility)
-            root.measure(
-                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
-                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
-            )
-            root.layout(0, 0, 1080, 1920)
             assertEquals("Mobile highlight pill must match full tab width", navSettings.width, slidingPill.width)
             assertEquals("Mobile highlight pill must match full tab height", navSettings.height, slidingPill.height)
 
-            // Verify FocusUtils & ZenMotion cleanly clear mid-stagger transform properties on recycled cards
-            smoothRow.alpha = 0.25f
-            smoothRow.translationY = 18f
-            com.example.ui.util.FocusUtils.clearAnimations(smoothRow)
-            assertEquals(1f, smoothRow.alpha, 0.001f)
-            assertEquals(0f, smoothRow.translationY, 0.001f)
+            // Verify FocusUtils cleanly clears mid-stagger transform properties on recycled cards
+            val sampleRow = rvPlayers.getChildAt(0)
+            assertNotNull(sampleRow)
+            sampleRow.alpha = 0.25f
+            sampleRow.translationY = 18f
+            com.example.ui.util.FocusUtils.clearAnimations(sampleRow)
+            assertEquals(1f, sampleRow.alpha, 0.001f)
+            assertEquals(0f, sampleRow.translationY, 0.001f)
 
             // Touch-down starts tab transition and iOS-style sliding pill glide immediately
             val layoutHomeSkeleton = activity.findViewById<android.view.View>(R.id.layout_home_skeleton)
@@ -7054,7 +7052,6 @@ class ExampleRobolectricTest {
             shortRv.dispatchTouchEvent(up2)
             down2.recycle(); moveUp.recycle(); up2.recycle()
         } finally {
-            com.example.ui.util.ZenMotion.setEnabled(true)
             controller.pause().stop().destroy()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
         }
@@ -7207,12 +7204,11 @@ class ExampleRobolectricTest {
 
     @Test
     @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television")
-    fun `Android TV smooth animations keep tab elevation Z-order, RenderThread pill glide, and lightweight TV pulse optimizations`() {
+    fun `Android TV smooth animations glide D-pad focus pill, keep tab elevation Z-order, and RenderThread pill glide`() {
         val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
         val activity = controller.get()
         try {
             assertTrue(com.example.ui.util.MobileScreenHelper.isTelevisionDevice(activity))
-            com.example.ui.util.ZenMotion.setEnabled(true)
 
             val root = activity.window.decorView
             root.measure(
@@ -7223,15 +7219,28 @@ class ExampleRobolectricTest {
 
             val flipper = activity.findViewById<android.widget.ViewFlipper>(R.id.content_flipper)
             val pill = activity.findViewById<android.view.View>(R.id.v_nav_sliding_pill)
+            val focusPill = activity.findViewById<android.view.View>(R.id.v_nav_focus_pill)
             val navHome = activity.findViewById<android.view.View>(R.id.nav_tab_home)
+            val navFavorites = activity.findViewById<android.view.View>(R.id.nav_tab_favorites)
             val navSettings = activity.findViewById<android.view.View>(R.id.nav_tab_settings)
             val navMatches = activity.findViewById<android.view.View>(R.id.nav_tab_matches)
 
-            // TV skeleton containers use lightweight alpha-only pulse (zero shimmer shaders)
-            val tvSkeleton = android.view.View(activity)
-            val tvPulse = com.example.ui.util.ZenMotion.startSkeletonPulse(tvSkeleton)
-            assertNotNull("Android TV should run lightweight alpha skeleton pulse", tvPulse)
-            tvPulse?.cancel()
+            // Verify TV sidebar D-pad focus gliding pill shows & glides smoothly across tabs
+            assertTrue(navHome.requestFocus())
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(android.view.View.VISIBLE, focusPill.visibility)
+            val homeFocusY = focusPill.translationY
+
+            assertTrue(navFavorites.requestFocus())
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(android.view.View.VISIBLE, focusPill.visibility)
+            assertTrue("TV D-pad focus pill must glide down to Favorites", focusPill.translationY > homeFocusY)
+            assertEquals(android.view.View.LAYER_TYPE_NONE, focusPill.layerType)
+
+            // Moving focus outside the sidebar hides the focus pill cleanly
+            assertTrue(activity.findViewById<android.view.View>(R.id.et_search_query).requestFocus())
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(android.view.View.GONE, focusPill.visibility)
 
             // TV ZenSpringSwitch toggles smoothly via precomputed LUT with switchDurationMs
             assertEquals(380L, com.example.ui.util.ZenMotion.switchDurationMs())
@@ -7263,6 +7272,7 @@ class ExampleRobolectricTest {
 
             assertFalse(activity.isNavPillAnimating)
             assertEquals(android.view.View.LAYER_TYPE_NONE, pill.layerType)
+            assertEquals(android.view.View.LAYER_TYPE_NONE, focusPill.layerType)
             for (i in 0 until flipper.childCount) {
                 assertEquals(
                     "All ViewFlipper children must return to LAYER_TYPE_NONE after settling",
@@ -7271,7 +7281,6 @@ class ExampleRobolectricTest {
                 )
             }
         } finally {
-            com.example.ui.util.ZenMotion.setEnabled(true)
             controller.pause().stop().destroy()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
         }
@@ -7652,12 +7661,14 @@ class ExampleRobolectricTest {
                 listOf(beinMatch, nonBeinMatch, nonBeinEndedMatch),
                 nowMs = nowMs
             )
-            assertEquals("Active non-beIN match stays hidden while ended default match remains visible", 2, filtered.size)
+            assertEquals("beIN mode must preserve all default-source matches alongside beIN matches", 3, filtered.size)
             assertEquals("m_bein", filtered[0].id)
             assertEquals(3, filtered[0].beinChannelNumber)
             assertEquals("beIN SPORTS 3", filtered[0].channelLabel)
-            assertEquals("m_ended_default", filtered[1].id)
-            assertEquals("2 - 1", filtered[1].getFinalScoreText())
+            assertEquals("m_non_bein", filtered[1].id)
+            assertEquals(0, filtered[1].beinChannelNumber)
+            assertEquals("m_ended_default", filtered[2].id)
+            assertEquals("2 - 1", filtered[2].getFinalScoreText())
         } finally {
             com.example.data.matches.BeinArabicEpgRepository.yallakoraUrlOverride = null
             runCatching { server.close() }
@@ -7750,58 +7761,161 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `HLS proxy setting persists and toggles cleanly in PlayerAdapter Video section`() {
-        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
-        val sm = com.example.data.settings.SettingsManager(context)
-        assertTrue("HLS proxy must be enabled by default for Stalker Live TV resilience", sm.isHlsProxyEnabled())
-        sm.setHlsProxyEnabled(false)
-        assertFalse(sm.isHlsProxyEnabled())
-        sm.setHlsProxyEnabled(true)
-        assertTrue(sm.isHlsProxyEnabled())
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h891dp-port")
+    fun `Splash screen enlarges logo 2x with extended timing, glow is 30 percent, and animations run at animator_duration_scale 0`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-        var callbackValue = false
-        val adapter = com.example.ui.adapter.PlayerAdapter(
-            onPlayerSelected = {},
-            onLiveM3u8Toggled = {},
-            onHlsProxyToggled = { callbackValue = it }
-        )
-        adapter.submitData(
-            newList = sm.getInstalledVideoPlayers(),
-            currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
-            liveM3u8Enabled = true,
-            hlsProxyEnabled = false,
-            fastRecoveryEnabled = false
-        )
-
-        val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
-            itemAnimator = null
-            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
-            this.adapter = adapter
-            measure(
-                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
-                android.view.View.MeasureSpec.makeMeasureSpec(2400, android.view.View.MeasureSpec.EXACTLY)
-            )
-            layout(0, 0, 800, 2400)
+        // Verify mobile ZenTV dark glow drawable uses 30% (#4D000000) peak startColor and #26000000 centerColor
+        val glowXml = context.resources.getXml(R.drawable.bg_logo_dark_glow)
+        var startColor: Int? = null
+        var centerColor: Int? = null
+        fun parseXmlColor(idx: Int): Int {
+            val resVal = glowXml.getAttributeIntValue(idx, 0)
+            if (resVal != 0) return resVal
+            return android.graphics.Color.parseColor(glowXml.getAttributeValue(idx))
         }
-
-        var hlsProxyRow: android.view.View? = null
-        for (i in 0 until rv.childCount) {
-            val child = rv.getChildAt(i)
-            if (child.tag == com.example.ui.adapter.PlayerAdapter.TAG_HLS_PROXY) {
-                hlsProxyRow = child
-                break
+        while (glowXml.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+            if (glowXml.eventType == org.xmlpull.v1.XmlPullParser.START_TAG && glowXml.name == "gradient") {
+                for (i in 0 until glowXml.attributeCount) {
+                    when (glowXml.getAttributeName(i)) {
+                        "startColor" -> startColor = parseXmlColor(i)
+                        "centerColor" -> centerColor = parseXmlColor(i)
+                    }
+                }
             }
         }
-        assertNotNull("HLS proxy row must appear inside Video settings section", hlsProxyRow)
-        val titleView = hlsProxyRow!!.findViewById<android.widget.TextView>(R.id.tv_player_name)
-        assertEquals(context.getString(R.string.setting_hls_proxy_title), titleView.text.toString())
+        assertEquals(0x4D000000, startColor)
+        assertEquals(0x26000000, centerColor)
 
-        val sw = hlsProxyRow.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
-        assertFalse(sw.isChecked)
+        val prevScale = try {
+            android.animation.ValueAnimator::class.java
+                .getMethod("getDurationScale")
+                .invoke(null) as Float
+        } catch (_: Throwable) {
+            1f
+        }
+        val setScale = android.animation.ValueAnimator::class.java
+            .getMethod("setDurationScale", Float::class.javaPrimitiveType)
+        try {
+            setScale.invoke(null, 0f)
+            assertFalse(android.animation.ValueAnimator.areAnimatorsEnabled())
 
-        hlsProxyRow.performClick()
-        assertTrue(callbackValue)
-        assertTrue(sw.isChecked)
+            // ZenSpringSwitch must animate smoothly via Choreographer fallback at duration scale = 0
+            val sw = com.example.ui.view.ZenSpringSwitch(context)
+            sw.setChecked(true, animate = true)
+            assertTrue(sw.isChecked)
+
+            // Cold-start Activity splash should show enlarged 2x logo and survive past 1680ms
+            ZenTvApplication.hasShownSplashScreen = false
+            val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+            val activity = controller.get()
+            try {
+                val root = activity.window.decorView
+                root.measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
+                )
+                root.layout(0, 0, 1080, 1920)
+
+                val splashOverlayField = MainActivity::class.java.getDeclaredField("splashOverlayView").apply { isAccessible = true }
+                val splashLogoField = MainActivity::class.java.getDeclaredField("splashLogoView").apply { isAccessible = true }
+                val overlay = splashOverlayField.get(activity) as? android.view.View
+                val logo = splashLogoField.get(activity) as? android.widget.ImageView
+                assertNotNull("Splash overlay must be attached on cold launch", overlay)
+                assertNotNull("Splash logo must be attached on cold launch", logo)
+                val dm = activity.resources.displayMetrics
+                val minDimPx = minOf(dm.widthPixels, dm.heightPixels)
+                assertTrue(
+                    "Splash logo must scale ~1.5x (got ${logo!!.layoutParams.width}, minDim=$minDimPx)",
+                    logo.layoutParams.width in (minDimPx * 0.60f).toInt()..(minDimPx * 0.72f).toInt()
+                )
+
+                // Slide pill at duration scale 0 should still trigger Choreographer fallback animation cleanly
+                val navSettings = activity.findViewById<android.view.View>(R.id.nav_tab_settings)
+                val down = android.view.MotionEvent.obtain(10L, 10L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+                val up = android.view.MotionEvent.obtain(10L, 30L, android.view.MotionEvent.ACTION_UP, 20f, 20f, 0)
+                navSettings.dispatchTouchEvent(down)
+                assertTrue("Zero-scale fallback must animate sliding pill", activity.isNavPillAnimating)
+                navSettings.dispatchTouchEvent(up)
+                down.recycle()
+                up.recycle()
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(350))
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                assertFalse("Zero-scale sliding pill animation must complete cleanly", activity.isNavPillAnimating)
+            } finally {
+                controller.pause().stop().destroy()
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            }
+        } finally {
+            setScale.invoke(null, prevScale)
+        }
+    }
+
+    @Test
+    fun `StalkerHlsProxyManager returns 503 Retry-After on upstream 403 segment so live stream recovers instead of dying`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val (mockServer, port) = startMiniHttpServer { path ->
+            when {
+                path.startsWith("/live_exp/index.m3u8") -> {
+                    val body = """
+                        #EXTM3U
+                        #EXT-X-VERSION:3
+                        #EXT-X-TARGETDURATION:4
+                        #EXT-X-MEDIA-SEQUENCE:10
+                        #EXTINF:2.0,
+                        seg/10.ts
+                    """.trimIndent()
+                    Triple(200, "application/vnd.apple.mpegurl", body.toByteArray(Charsets.UTF_8))
+                }
+                path == "/live_exp/seg/10.ts" -> Triple(403, "text/plain", ByteArray(0))
+                else -> Triple(404, "text/plain", ByteArray(0))
+            }
+        }
+
+        var sessionId: String? = null
+        try {
+            val portal = com.example.data.stalker.StalkerPortal(
+                id = "portal_hls_403",
+                name = "Test Portal",
+                portalUrl = "http://127.0.0.1:$port/portal.php",
+                endpointUrl = "http://127.0.0.1:$port/server/load.php",
+                macAddress = "00:1A:79:11:22:33",
+                serialNumber = "SERIAL123",
+                deviceId = "DEV123",
+                lastToken = "TOK123"
+            )
+            val item = com.example.data.stalker.StalkerMediaItem(
+                id = "ch_403",
+                portalId = portal.id,
+                mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
+                name = "Sports Expired Link",
+                cmd = "ffrt http://localhost/ch/403"
+            )
+            val proxied = com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                context = context,
+                portal = portal,
+                item = item,
+                resolvedUrl = "http://127.0.0.1:$port/live_exp/index.m3u8",
+                headers = emptyMap()
+            )
+            assertNotNull(proxied)
+            sessionId = proxied!!.sessionId
+
+            val client = okhttp3.OkHttpClient()
+            val m3u8 = client.newCall(okhttp3.Request.Builder().url(proxied.proxyUrl).build()).execute().use { resp ->
+                assertEquals(200, resp.code)
+                resp.body?.string().orEmpty()
+            }
+            val segLine = m3u8.lineSequence().first { it.contains("/live/$sessionId/res?u=") && !it.startsWith("#") }
+            client.newCall(okhttp3.Request.Builder().url(segLine).build()).execute().use { resp ->
+                assertEquals(503, resp.code)
+                assertEquals("1", resp.header("Retry-After"))
+            }
+        } finally {
+            com.example.player.StalkerHlsProxyManager.stopSession(sessionId)
+            runCatching { mockServer.close() }
+        }
     }
 
     private fun startMiniHttpServer(

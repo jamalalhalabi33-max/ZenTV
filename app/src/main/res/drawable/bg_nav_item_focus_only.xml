@@ -1,22 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Focused & Selected: soft focus halo on top of sliding gold pill -->
-    <item android:state_focused="true" android:state_selected="true">
-        <shape android:shape="rectangle">
-            <solid android:color="#14D4AF37" />
-            <corners android:radius="12dp" />
-            <stroke android:width="2dp" android:color="@color/zen_gold" />
-        </shape>
-    </item>
-    <!-- Focused -->
-    <item android:state_focused="true">
-        <shape android:shape="rectangle">
-            <solid android:color="@color/zen_bg_card_focused" />
-            <corners android:radius="12dp" />
-            <stroke android:width="2dp" android:color="@color/zen_gold" />
-        </shape>
-    </item>
-    <!-- Transparent otherwise (sliding gold pill handles active fill & border) -->
+    <!-- Gliding v_nav_focus_pill & v_nav_sliding_pill render focus/selection cleanly on TV -->
     <item>
         <shape android:shape="rectangle">
             <solid android:color="@android:color/transparent" />

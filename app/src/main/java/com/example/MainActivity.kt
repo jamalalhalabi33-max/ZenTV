@@ -31,8 +31,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
-import android.view.animation.LinearInterpolator
-import android.view.animation.PathInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
@@ -143,6 +141,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var flMobileSearchSlot: FrameLayout
     private lateinit var btnMobileSearchToggle: View
     private lateinit var flNavTabsWrapper: FrameLayout
+    private lateinit var vNavFocusPill: View
     private lateinit var vNavSlidingPill: View
     private lateinit var llNavTabsContainer: LinearLayout
     private lateinit var vNavSpacer: View
@@ -289,27 +288,34 @@ class MainActivity : FragmentActivity() {
     private var mobileSearchUiShowingExpanded = false
     @androidx.annotation.VisibleForTesting
     internal var mobileSearchAnimator: Animator? = null
+    private var mobileSearchZeroScaleAnim: ZenMotion.ZeroScaleAnimHandle? = null
     @androidx.annotation.VisibleForTesting
     internal var refreshSpinAnimator: ObjectAnimator? = null
+    private var refreshSpinZeroScaleAnim: ZenMotion.ZeroScaleAnimHandle? = null
     @androidx.annotation.VisibleForTesting
     internal var isNavPillAnimating: Boolean = false
     @androidx.annotation.VisibleForTesting
     internal var pillSpringDurationMs: Long = 0L
     private var pillSpringAnimator: ValueAnimator? = null
+    private var pillZeroScaleAnim: ZenMotion.ZeroScaleAnimHandle? = null
     private var pillSpringTargetX: Float = 0f
     private var pillSpringTargetY: Float = 0f
     private var pillStartX: Float = 0f
     private var pillStartY: Float = 0f
     private var pillPendingTargetW: Int = 0
     private var pillPendingTargetH: Int = 0
+    private var navFocusPillAnimator: ValueAnimator? = null
+    private var navFocusPillZeroScaleAnim: ZenMotion.ZeroScaleAnimHandle? = null
+    private var navFocusPillPendingHideRunnable: Runnable? = null
+    private var navFocusStartX: Float = 0f
+    private var navFocusStartY: Float = 0f
     private val navTabLitWeights = floatArrayOf(0f, 1f, 0f, 0f)
     private val navTabStartLits = FloatArray(4)
     private var tabLoadDebounceJob: Job? = null
-    private val activeTabAnimators = ArrayList<Animator>(4)
     private var pendingStaggerPreDrawTarget: ViewTreeObserver? = null
     private var pendingStaggerPreDrawListener: ViewTreeObserver.OnPreDrawListener? = null
-    private val skeletonPulseAnimators = ArrayList<ObjectAnimator>(3)
     private var matchesBallAnimator: ObjectAnimator? = null
+    private var matchesBallZeroScaleAnim: ZenMotion.ZeroScaleAnimHandle? = null
     private var matchesBallSpinActive = false
     private var matchesBallPendingReveal: (() -> Unit)? = null
     private var matchesLoadEpoch = 0L
@@ -318,8 +324,6 @@ class MainActivity : FragmentActivity() {
     private val savedScrollStateByTabKey = HashMap<String, Parcelable>(8)
     private val savedFocusPosByTabKey = HashMap<String, Int>(8)
     private var lastConfigRotationScrollPending = false
-    private val appleFluidInterpolator = PathInterpolator(0.22f, 1.0f, 0.36f, 1.0f)
-    private val appleExitInterpolator = PathInterpolator(0.4f, 0.0f, 1.0f, 1.0f)
     private var tabTransitionEpoch = 0
     private var activeOutgoingTabChild: View? = null
     private var lastVisualTabIndex = -1
@@ -333,6 +337,7 @@ class MainActivity : FragmentActivity() {
     private var splashOverlayView: FrameLayout? = null
     private var splashLogoView: ImageView? = null
     private var splashDismissRunnable: Runnable? = null
+    private var splashFadeZeroScaleAnim: ZenMotion.ZeroScaleAnimHandle? = null
     private val unboundedRegular by lazy { ResourcesCompat.getFont(this, R.font.unbounded) }
     private val russoOne by lazy { ResourcesCompat.getFont(this, R.font.russo_one) }
 
@@ -381,7 +386,6 @@ class MainActivity : FragmentActivity() {
 
         db = ZenDatabaseHelper.getInstance(this)
         settingsManager = SettingsManager(this)
-        ZenMotion.setEnabled(settingsManager.isSmoothAnimationsEnabled())
 
         initViews()
         setupAdapters()
@@ -428,8 +432,9 @@ class MainActivity : FragmentActivity() {
         val minDimPx = minOf(dm.widthPixels, dm.heightPixels)
         val isTv = MobileScreenHelper.isTelevisionDevice(this)
         val logoSizePx = minOf(
-            (minDimPx * if (isTv) 0.34f else 0.44f),
-            220f * dm.density
+            (minDimPx * if (isTv) 0.51f else 0.66f),
+            330f * dm.density,
+            minDimPx * 0.92f
         ).toInt().coerceAtLeast(dpToPx(96f))
 
         val overlay = FrameLayout(this).apply {
@@ -462,31 +467,56 @@ class MainActivity : FragmentActivity() {
         val startFadeOut = Runnable {
             if (isFinishing || isDestroyed || splashOverlayView !== overlay) return@Runnable
             splashDismissRunnable = null
+            splashFadeZeroScaleAnim?.cancel()
+            splashFadeZeroScaleAnim = null
             overlay.animate().cancel()
             overlay.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            overlay.animate()
-                .alpha(0f)
-                .setDuration(360L)
-                .setInterpolator(ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR)
-                .withEndAction {
-                    if (splashOverlayView === overlay) {
-                        cleanupSplashOverlayImmediately()
-                        if (!isFinishing && !isDestroyed) {
-                            MobileScreenHelper.applyImmersiveFullscreen(window, this@MainActivity)
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                overlay.animate()
+                    .alpha(0f)
+                    .setDuration(720L)
+                    .setInterpolator(ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR)
+                    .withEndAction {
+                        if (splashOverlayView === overlay) {
+                            cleanupSplashOverlayImmediately()
+                            if (!isFinishing && !isDestroyed) {
+                                MobileScreenHelper.applyImmersiveFullscreen(window, this@MainActivity)
+                            }
                         }
                     }
-                }
-                .start()
+                    .start()
+            } else {
+                splashFadeZeroScaleAnim = ZenMotion.animateZeroScale(
+                    durationMs = 720L,
+                    interpolator = ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR,
+                    onUpdate = { _, p ->
+                        if (splashOverlayView === overlay) {
+                            overlay.alpha = (1f - p).coerceIn(0f, 1f)
+                        }
+                    },
+                    onEnd = {
+                        splashFadeZeroScaleAnim = null
+                        if (splashOverlayView === overlay) {
+                            cleanupSplashOverlayImmediately()
+                            if (!isFinishing && !isDestroyed) {
+                                MobileScreenHelper.applyImmersiveFullscreen(window, this@MainActivity)
+                            }
+                        }
+                    }
+                )
+            }
         }
         splashDismissRunnable = startFadeOut
         overlay.post {
             if (!isFinishing && !isDestroyed && splashOverlayView === overlay) {
-                overlay.postDelayed(startFadeOut, 180L)
+                overlay.postDelayed(startFadeOut, 1680L)
             }
         }
     }
 
     private fun cleanupSplashOverlayImmediately() {
+        splashFadeZeroScaleAnim?.cancel()
+        splashFadeZeroScaleAnim = null
         val overlay = splashOverlayView
         splashOverlayView = null
         val runnable = splashDismissRunnable
@@ -556,11 +586,16 @@ class MainActivity : FragmentActivity() {
         tabLoadDebounceJob = null
         cancelAllTabAnimations()
         stopAllSkeletons()
+        mobileSearchZeroScaleAnim?.cancel()
+        mobileSearchZeroScaleAnim = null
         mobileSearchAnimator?.cancel()
         mobileSearchAnimator = null
+        refreshSpinZeroScaleAnim?.cancel()
+        refreshSpinZeroScaleAnim = null
         refreshSpinAnimator?.cancel()
         refreshSpinAnimator = null
         cancelPillSpring()
+        cancelNavFocusPill()
         activeSettingsDialog?.takeIf { it.isShowing }?.dismiss()
         activeSettingsDialog = null
         isOpeningMatchesSourceDialog = false
@@ -617,11 +652,9 @@ class MainActivity : FragmentActivity() {
             if (isPortraitNow) {
                 ZenMotion.crossfadeChrome(mobileTopChrome)
             }
-            if (ZenMotion.isSmoothEnabled) {
-                flNavTabsWrapper.post {
-                    if (!isFinishing && !isDestroyed) {
-                        updateSlidingPill(activeTabBeforeRotate, animate = false, isPortrait = isPortraitNow)
-                    }
+            flNavTabsWrapper.post {
+                if (!isFinishing && !isDestroyed) {
+                    updateSlidingPill(activeTabBeforeRotate, animate = false, isPortrait = isPortraitNow)
                 }
             }
 
@@ -875,7 +908,7 @@ class MainActivity : FragmentActivity() {
             )
             llNavHeader.gravity = Gravity.START or Gravity.CENTER_VERTICAL
             llNavHeader.setPadding(0, 0, 0, 0)
-            val mobileLogoHeightPx = dpToPx(if (screenWidthDp < 340) 40f else 46f)
+            val mobileLogoHeightPx = dpToPx(if (screenWidthDp < 340) 42f else 46f)
             val mobileLogoWidthPx = kotlin.math.round(mobileLogoHeightPx * (16f / 9f)).toInt()
             flLogoGlowHost.layoutParams = LinearLayout.LayoutParams(mobileLogoWidthPx, mobileLogoHeightPx)
             vLogoDarkGlow.visibility = View.VISIBLE
@@ -1298,6 +1331,8 @@ class MainActivity : FragmentActivity() {
                 slotW > togglePx
 
             if (!canAnimate) {
+                mobileSearchZeroScaleAnim?.cancel()
+                mobileSearchZeroScaleAnim = null
                 mobileSearchAnimator?.cancel()
                 mobileSearchAnimator = null
                 mobileSearchUiShowingExpanded = expanded
@@ -1341,14 +1376,12 @@ class MainActivity : FragmentActivity() {
                 return
             }
 
+            mobileSearchZeroScaleAnim?.cancel()
+            mobileSearchZeroScaleAnim = null
             mobileSearchAnimator?.cancel()
             mobileSearchAnimator = null
             mobileSearchUiShowingExpanded = expanded
-            val interpolator = if (ZenMotion.isSmoothEnabled) {
-                ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR
-            } else {
-                PathInterpolator(0.22f, 1f, 0.36f, 1f)
-            }
+            val interpolator = ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR
 
             if (expanded) {
                 val hadAddVisible = btnAddPlaylist.visibility == View.VISIBLE
@@ -1369,34 +1402,76 @@ class MainActivity : FragmentActivity() {
                 etSearchQuery.alpha = 0f
                 btnClearSearch.visibility = View.VISIBLE
 
-                val anim = ValueAnimator.ofInt(togglePx, slotW).apply {
-                    duration = ZenMotion.searchExpandDurationMs()
-                    this.interpolator = interpolator
-                    var cancelled = false
-                    addUpdateListener { va ->
-                        val w = va.animatedValue as Int
-                        val f = va.animatedFraction
-                        (llRailSearch.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-                            lp.width = w
-                            llRailSearch.layoutParams = lp
-                        }
-                        llRailSearch.alpha = 0.25f + 0.75f * f
-                        etSearchQuery.alpha = ((f - 0.22f) / 0.78f).coerceIn(0f, 1f)
-                        val iconAlpha = (1f - f * 1.8f).coerceIn(0f, 1f)
-                        btnMobileSearchToggle.alpha = iconAlpha
-                        if (hadAddVisible) {
-                            btnAddPlaylist.alpha = iconAlpha
-                        }
-                    }
-                    addListener(object : AnimatorListenerAdapter() {
-                        override fun onAnimationCancel(animation: Animator) {
-                            cancelled = true
-                        }
-                        override fun onAnimationEnd(animation: Animator) {
-                            if (mobileSearchAnimator === animation) {
-                                mobileSearchAnimator = null
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    val anim = ValueAnimator.ofInt(togglePx, slotW).apply {
+                        duration = ZenMotion.searchExpandDurationMs()
+                        this.interpolator = interpolator
+                        var cancelled = false
+                        addUpdateListener { va ->
+                            val w = va.animatedValue as Int
+                            val f = va.animatedFraction
+                            (llRailSearch.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                                lp.width = w
+                                llRailSearch.layoutParams = lp
                             }
-                            if (!cancelled && isMobileSearchExpanded) {
+                            llRailSearch.alpha = 0.25f + 0.75f * f
+                            etSearchQuery.alpha = ((f - 0.22f) / 0.78f).coerceIn(0f, 1f)
+                            val iconAlpha = (1f - f * 1.8f).coerceIn(0f, 1f)
+                            btnMobileSearchToggle.alpha = iconAlpha
+                            if (hadAddVisible) {
+                                btnAddPlaylist.alpha = iconAlpha
+                            }
+                        }
+                        addListener(object : AnimatorListenerAdapter() {
+                            override fun onAnimationCancel(animation: Animator) {
+                                cancelled = true
+                            }
+                            override fun onAnimationEnd(animation: Animator) {
+                                if (mobileSearchAnimator === animation) {
+                                    mobileSearchAnimator = null
+                                }
+                                if (!cancelled && isMobileSearchExpanded) {
+                                    llRailSearch.layoutParams = FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        togglePx,
+                                        Gravity.END or Gravity.CENTER_VERTICAL
+                                    )
+                                    llRailSearch.alpha = 1f
+                                    etSearchQuery.alpha = 1f
+                                    btnMobileSearchToggle.visibility = View.GONE
+                                    btnMobileSearchToggle.alpha = 1f
+                                    btnMobileSearchToggle.isClickable = true
+                                    btnAddPlaylist.visibility = View.GONE
+                                    btnAddPlaylist.alpha = 1f
+                                    btnAddPlaylist.isClickable = true
+                                    onExpandComplete?.invoke()
+                                }
+                            }
+                        })
+                    }
+                    mobileSearchAnimator = anim
+                    anim.start()
+                } else {
+                    mobileSearchZeroScaleAnim = ZenMotion.animateZeroScale(
+                        durationMs = ZenMotion.searchExpandDurationMs(),
+                        interpolator = interpolator,
+                        onUpdate = { rawF, p ->
+                            val w = (togglePx + (slotW - togglePx) * p).toInt()
+                            (llRailSearch.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                                lp.width = w
+                                llRailSearch.layoutParams = lp
+                            }
+                            llRailSearch.alpha = 0.25f + 0.75f * rawF
+                            etSearchQuery.alpha = ((rawF - 0.22f) / 0.78f).coerceIn(0f, 1f)
+                            val iconAlpha = (1f - rawF * 1.8f).coerceIn(0f, 1f)
+                            btnMobileSearchToggle.alpha = iconAlpha
+                            if (hadAddVisible) {
+                                btnAddPlaylist.alpha = iconAlpha
+                            }
+                        },
+                        onEnd = {
+                            mobileSearchZeroScaleAnim = null
+                            if (isMobileSearchExpanded) {
                                 llRailSearch.layoutParams = FrameLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                     togglePx,
@@ -1412,11 +1487,12 @@ class MainActivity : FragmentActivity() {
                                 btnAddPlaylist.isClickable = true
                                 onExpandComplete?.invoke()
                             }
+                        },
+                        onCancel = {
+                            mobileSearchZeroScaleAnim = null
                         }
-                    })
+                    )
                 }
-                mobileSearchAnimator = anim
-                anim.start()
             } else {
                 val startW = llRailSearch.width.takeIf { it > togglePx } ?: slotW
                 btnMobileSearchToggle.visibility = View.VISIBLE
@@ -1435,33 +1511,74 @@ class MainActivity : FragmentActivity() {
                     Gravity.END or Gravity.CENTER_VERTICAL
                 )
 
-                val anim = ValueAnimator.ofInt(startW, togglePx).apply {
-                    duration = ZenMotion.searchCollapseDurationMs()
-                    this.interpolator = interpolator
-                    var cancelled = false
-                    addUpdateListener { va ->
-                        val w = va.animatedValue as Int
-                        val f = va.animatedFraction
-                        (llRailSearch.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-                            lp.width = w
-                            llRailSearch.layoutParams = lp
-                        }
-                        etSearchQuery.alpha = (1f - f * 2f).coerceIn(0f, 1f)
-                        llRailSearch.alpha = (1f - f * 0.75f).coerceIn(0f, 1f)
-                        btnMobileSearchToggle.alpha = f
-                        if (shouldRevealAdd) {
-                            btnAddPlaylist.alpha = f
-                        }
-                    }
-                    addListener(object : AnimatorListenerAdapter() {
-                        override fun onAnimationCancel(animation: Animator) {
-                            cancelled = true
-                        }
-                        override fun onAnimationEnd(animation: Animator) {
-                            if (mobileSearchAnimator === animation) {
-                                mobileSearchAnimator = null
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    val anim = ValueAnimator.ofInt(startW, togglePx).apply {
+                        duration = ZenMotion.searchCollapseDurationMs()
+                        this.interpolator = interpolator
+                        var cancelled = false
+                        addUpdateListener { va ->
+                            val w = va.animatedValue as Int
+                            val f = va.animatedFraction
+                            (llRailSearch.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                                lp.width = w
+                                llRailSearch.layoutParams = lp
                             }
-                            if (!cancelled && !isMobileSearchExpanded) {
+                            etSearchQuery.alpha = (1f - f * 2f).coerceIn(0f, 1f)
+                            llRailSearch.alpha = (1f - f * 0.75f).coerceIn(0f, 1f)
+                            btnMobileSearchToggle.alpha = f
+                            if (shouldRevealAdd) {
+                                btnAddPlaylist.alpha = f
+                            }
+                        }
+                        addListener(object : AnimatorListenerAdapter() {
+                            override fun onAnimationCancel(animation: Animator) {
+                                cancelled = true
+                            }
+                            override fun onAnimationEnd(animation: Animator) {
+                                if (mobileSearchAnimator === animation) {
+                                    mobileSearchAnimator = null
+                                }
+                                if (!cancelled && !isMobileSearchExpanded) {
+                                    llRailSearch.visibility = View.GONE
+                                    llRailSearch.layoutParams = FrameLayout.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        togglePx,
+                                        Gravity.END or Gravity.CENTER_VERTICAL
+                                    )
+                                    llRailSearch.alpha = 1f
+                                    etSearchQuery.alpha = 1f
+                                    btnMobileSearchToggle.visibility = View.VISIBLE
+                                    btnMobileSearchToggle.alpha = 1f
+                                    btnMobileSearchToggle.isClickable = true
+                                    btnAddPlaylist.visibility = if (canShowPortraitHomeAdd()) View.VISIBLE else View.GONE
+                                    btnAddPlaylist.alpha = 1f
+                                    btnAddPlaylist.isClickable = true
+                                }
+                            }
+                        })
+                    }
+                    mobileSearchAnimator = anim
+                    anim.start()
+                } else {
+                    mobileSearchZeroScaleAnim = ZenMotion.animateZeroScale(
+                        durationMs = ZenMotion.searchCollapseDurationMs(),
+                        interpolator = interpolator,
+                        onUpdate = { rawF, p ->
+                            val w = (startW + (togglePx - startW) * p).toInt()
+                            (llRailSearch.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+                                lp.width = w
+                                llRailSearch.layoutParams = lp
+                            }
+                            etSearchQuery.alpha = (1f - rawF * 2f).coerceIn(0f, 1f)
+                            llRailSearch.alpha = (1f - rawF * 0.75f).coerceIn(0f, 1f)
+                            btnMobileSearchToggle.alpha = rawF
+                            if (shouldRevealAdd) {
+                                btnAddPlaylist.alpha = rawF
+                            }
+                        },
+                        onEnd = {
+                            mobileSearchZeroScaleAnim = null
+                            if (!isMobileSearchExpanded) {
                                 llRailSearch.visibility = View.GONE
                                 llRailSearch.layoutParams = FrameLayout.LayoutParams(
                                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1477,13 +1594,16 @@ class MainActivity : FragmentActivity() {
                                 btnAddPlaylist.alpha = 1f
                                 btnAddPlaylist.isClickable = true
                             }
+                        },
+                        onCancel = {
+                            mobileSearchZeroScaleAnim = null
                         }
-                    })
+                    )
                 }
-                mobileSearchAnimator = anim
-                anim.start()
             }
         } else {
+            mobileSearchZeroScaleAnim?.cancel()
+            mobileSearchZeroScaleAnim = null
             mobileSearchAnimator?.cancel()
             mobileSearchAnimator = null
             mobileSearchUiShowingExpanded = false
@@ -1500,8 +1620,291 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun cancelNavFocusPill() {
+        navFocusPillPendingHideRunnable?.let { r ->
+            if (::flNavTabsWrapper.isInitialized) flNavTabsWrapper.removeCallbacks(r)
+        }
+        navFocusPillPendingHideRunnable = null
+        navFocusPillZeroScaleAnim?.let { anim ->
+            navFocusPillZeroScaleAnim = null
+            anim.cancel()
+        }
+        navFocusPillAnimator?.let { anim ->
+            navFocusPillAnimator = null
+            anim.cancel()
+        }
+        if (::vNavFocusPill.isInitialized) {
+            vNavFocusPill.animate().cancel()
+            if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+            }
+        }
+    }
+
+    private fun updateNavFocusPill(focusedTab: View?, animate: Boolean) {
+        if (!::vNavFocusPill.isInitialized || !::flNavTabsWrapper.isInitialized) return
+        val isPortraitNow = !MobileScreenHelper.isTelevisionDevice(this) &&
+            MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
+        if (isPortraitNow) {
+            cancelNavFocusPill()
+            vNavFocusPill.visibility = View.GONE
+            return
+        }
+
+        if (focusedTab == null) {
+            if (vNavFocusPill.visibility != View.VISIBLE) return
+            cancelNavFocusPill()
+            if (!animate || isRestoringUi) {
+                vNavFocusPill.visibility = View.GONE
+                vNavFocusPill.alpha = 1f
+                return
+            }
+            if (vNavFocusPill.layerType != View.LAYER_TYPE_HARDWARE) {
+                vNavFocusPill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            }
+            val startAlpha = vNavFocusPill.alpha
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                val fadeAnim = ValueAnimator.ofFloat(startAlpha, 0f).apply {
+                    duration = 140L
+                    interpolator = ZenMotion.EASE_OUT_INTERPOLATOR
+                    addUpdateListener { va ->
+                        vNavFocusPill.alpha = va.animatedValue as Float
+                    }
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                                vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                            }
+                            if (navFocusPillAnimator === animation) {
+                                navFocusPillAnimator = null
+                                vNavFocusPill.visibility = View.GONE
+                                vNavFocusPill.alpha = 1f
+                            }
+                        }
+                        override fun onAnimationCancel(animation: Animator) {
+                            if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                                vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                            }
+                            if (navFocusPillAnimator === animation) {
+                                navFocusPillAnimator = null
+                            }
+                        }
+                    })
+                }
+                navFocusPillAnimator = fadeAnim
+                fadeAnim.start()
+            } else {
+                navFocusPillZeroScaleAnim = ZenMotion.animateZeroScale(
+                    durationMs = 140L,
+                    interpolator = ZenMotion.EASE_OUT_INTERPOLATOR,
+                    onUpdate = { _, p ->
+                        vNavFocusPill.alpha = startAlpha * (1f - p)
+                    },
+                    onEnd = {
+                        if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                            vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
+                        navFocusPillZeroScaleAnim = null
+                        vNavFocusPill.visibility = View.GONE
+                        vNavFocusPill.alpha = 1f
+                    },
+                    onCancel = {
+                        if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                            vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
+                        navFocusPillZeroScaleAnim = null
+                    }
+                )
+            }
+            return
+        }
+
+        if (!flNavTabsWrapper.isLaidOut || focusedTab.width <= 0 || focusedTab.height <= 0) {
+            flNavTabsWrapper.post {
+                if (!isFinishing && !isDestroyed && focusedTab.hasFocus()) {
+                    updateNavFocusPill(focusedTab, animate = false)
+                }
+            }
+            return
+        }
+
+        val targetX = llNavTabsContainer.x + focusedTab.left
+        val targetY = llNavTabsContainer.y + focusedTab.top
+        val targetW = focusedTab.width
+        val targetH = focusedTab.height
+
+        val lp = vNavFocusPill.layoutParams
+        if (lp.width != targetW || lp.height != targetH) {
+            lp.width = targetW
+            lp.height = targetH
+            vNavFocusPill.layoutParams = lp
+        }
+
+        val wasVisible = vNavFocusPill.visibility == View.VISIBLE && vNavFocusPill.width > 0
+        cancelNavFocusPill()
+        vNavFocusPill.visibility = View.VISIBLE
+        vNavFocusPill.scaleX = 1f
+        vNavFocusPill.scaleY = 1f
+
+        if (!wasVisible || !animate || isRestoringUi) {
+            vNavFocusPill.translationX = targetX
+            vNavFocusPill.translationY = targetY
+            if (!wasVisible && animate && !isRestoringUi) {
+                vNavFocusPill.alpha = 0f
+                if (vNavFocusPill.layerType != View.LAYER_TYPE_HARDWARE) {
+                    vNavFocusPill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                }
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    val fadeIn = ValueAnimator.ofFloat(0f, 1f).apply {
+                        duration = 150L
+                        interpolator = ZenMotion.DECELERATE_INTERPOLATOR
+                        addUpdateListener { va ->
+                            vNavFocusPill.alpha = va.animatedValue as Float
+                        }
+                        addListener(object : AnimatorListenerAdapter() {
+                            override fun onAnimationEnd(animation: Animator) {
+                                if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                                    vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                                }
+                                if (navFocusPillAnimator === animation) {
+                                    navFocusPillAnimator = null
+                                }
+                                vNavFocusPill.alpha = 1f
+                            }
+                            override fun onAnimationCancel(animation: Animator) {
+                                if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                                    vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                                }
+                                if (navFocusPillAnimator === animation) {
+                                    navFocusPillAnimator = null
+                                }
+                            }
+                        })
+                    }
+                    navFocusPillAnimator = fadeIn
+                    fadeIn.start()
+                } else {
+                    navFocusPillZeroScaleAnim = ZenMotion.animateZeroScale(
+                        durationMs = 150L,
+                        interpolator = ZenMotion.DECELERATE_INTERPOLATOR,
+                        onUpdate = { _, p ->
+                            vNavFocusPill.alpha = p
+                        },
+                        onEnd = {
+                            if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                                vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                            }
+                            navFocusPillZeroScaleAnim = null
+                            vNavFocusPill.alpha = 1f
+                        },
+                        onCancel = {
+                            if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                                vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                            }
+                            navFocusPillZeroScaleAnim = null
+                        }
+                    )
+                }
+            } else {
+                vNavFocusPill.alpha = 1f
+            }
+            return
+        }
+
+        val startX = vNavFocusPill.translationX
+        val startY = vNavFocusPill.translationY
+        val distPx = kotlin.math.hypot(targetX - startX, targetY - startY)
+        if (distPx <= 0.5f && vNavFocusPill.alpha >= 0.99f) {
+            vNavFocusPill.translationX = targetX
+            vNavFocusPill.translationY = targetY
+            vNavFocusPill.alpha = 1f
+            return
+        }
+
+        val startAlpha = vNavFocusPill.alpha
+        navFocusStartX = startX
+        navFocusStartY = startY
+        val deltaX = targetX - startX
+        val deltaY = targetY - startY
+        val durMs = (210f + ((distPx / targetH.toFloat().coerceAtLeast(1f)) - 1f).coerceAtLeast(0f) * 35f)
+            .toLong().coerceIn(190L, 280L)
+
+        if (vNavFocusPill.layerType != View.LAYER_TYPE_HARDWARE) {
+            vNavFocusPill.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        }
+
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = durMs
+                interpolator = ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR
+                addUpdateListener { va ->
+                    val p = va.animatedValue as Float
+                    vNavFocusPill.translationX = navFocusStartX + deltaX * p
+                    vNavFocusPill.translationY = navFocusStartY + deltaY * p
+                    if (startAlpha < 0.99f) {
+                        vNavFocusPill.alpha = startAlpha + (1f - startAlpha) * p
+                    }
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                            vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
+                        if (navFocusPillAnimator === animation) {
+                            navFocusPillAnimator = null
+                            vNavFocusPill.translationX = targetX
+                            vNavFocusPill.translationY = targetY
+                            vNavFocusPill.alpha = 1f
+                        }
+                    }
+                    override fun onAnimationCancel(animation: Animator) {
+                        if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                            vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
+                        if (navFocusPillAnimator === animation) {
+                            navFocusPillAnimator = null
+                        }
+                    }
+                })
+            }
+            navFocusPillAnimator = anim
+            anim.start()
+        } else {
+            navFocusPillZeroScaleAnim = ZenMotion.animateZeroScale(
+                durationMs = durMs,
+                interpolator = ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR,
+                onUpdate = { _, p ->
+                    vNavFocusPill.translationX = navFocusStartX + deltaX * p
+                    vNavFocusPill.translationY = navFocusStartY + deltaY * p
+                    if (startAlpha < 0.99f) {
+                        vNavFocusPill.alpha = startAlpha + (1f - startAlpha) * p
+                    }
+                },
+                onEnd = {
+                    if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                        vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
+                    navFocusPillZeroScaleAnim = null
+                    vNavFocusPill.translationX = targetX
+                    vNavFocusPill.translationY = targetY
+                    vNavFocusPill.alpha = 1f
+                },
+                onCancel = {
+                    if (vNavFocusPill.layerType != View.LAYER_TYPE_NONE) {
+                        vNavFocusPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
+                    navFocusPillZeroScaleAnim = null
+                }
+            )
+        }
+    }
+
     private fun cancelPillSpring() {
         isNavPillAnimating = false
+        pillZeroScaleAnim?.let { anim ->
+            pillZeroScaleAnim = null
+            anim.cancel()
+        }
         pillSpringAnimator?.let { anim ->
             pillSpringAnimator = null
             anim.cancel()
@@ -1516,7 +1919,6 @@ class MainActivity : FragmentActivity() {
 
     private fun applyNavigationPillMode(isPortrait: Boolean, selectedTabIndex: Int) {
         if (!::vNavSlidingPill.isInitialized) return
-        val smooth = ZenMotion.isSmoothEnabled
         for (entry in navTabUiList) {
             if (entry.iconPill.visibility != View.GONE) {
                 entry.iconPill.animate().cancel()
@@ -1525,29 +1927,24 @@ class MainActivity : FragmentActivity() {
             entry.icon.scaleX = 1f
             entry.icon.scaleY = 1f
             if (isPortrait) {
-                if (smooth) {
-                    entry.tab.background = null
-                } else {
-                    entry.tab.setBackgroundResource(R.drawable.bg_mobile_nav_pill)
-                }
+                entry.tab.background = null
             } else {
-                entry.tab.setBackgroundResource(
-                    if (smooth) R.drawable.bg_nav_item_focus_only else R.drawable.bg_nav_item
-                )
+                entry.tab.setBackgroundResource(R.drawable.bg_nav_item_focus_only)
             }
         }
-        if (smooth) {
-            vNavSlidingPill.setBackgroundResource(
-                if (isPortrait) R.drawable.bg_mobile_nav_pill_active else R.drawable.bg_nav_sliding_pill
-            )
-            vNavSlidingPill.visibility = View.VISIBLE
-            updateSlidingPill(selectedTabIndex, animate = false, isPortrait = isPortrait)
+        vNavSlidingPill.setBackgroundResource(
+            if (isPortrait) R.drawable.bg_mobile_nav_pill_active else R.drawable.bg_nav_sliding_pill
+        )
+        vNavSlidingPill.visibility = View.VISIBLE
+        updateSlidingPill(selectedTabIndex, animate = false, isPortrait = isPortrait)
+        if (isPortrait) {
+            cancelNavFocusPill()
+            if (::vNavFocusPill.isInitialized) vNavFocusPill.visibility = View.GONE
         } else {
-            cancelPillSpring()
-            if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
-                vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
+            val focusedTab = navTabUiList.firstOrNull { it.tab.hasFocus() }?.tab
+            if (focusedTab != null) {
+                updateNavFocusPill(focusedTab, animate = false)
             }
-            vNavSlidingPill.visibility = View.GONE
         }
     }
 
@@ -1574,7 +1971,7 @@ class MainActivity : FragmentActivity() {
      *   and instantaneous position capture on rapid re-taps (zero exp() math, zero snap glitches).
      */
     private fun updateSlidingPill(selectedTabIndex: Int, animate: Boolean, isPortrait: Boolean) {
-        if (!::vNavSlidingPill.isInitialized || !ZenMotion.isSmoothEnabled) return
+        if (!::vNavSlidingPill.isInitialized) return
         val targetEntry = navTabUiList.firstOrNull { it.index == selectedTabIndex } ?: return
         val targetView = targetEntry.tab
         if (!flNavTabsWrapper.isLaidOut || targetView.height <= 0 || targetView.width <= 0) {
@@ -1582,7 +1979,7 @@ class MainActivity : FragmentActivity() {
                 syncPortraitNavTabColorsImmediate(selectedTabIndex)
             }
             flNavTabsWrapper.post {
-                if (!isFinishing && !isDestroyed && currentTab == selectedTabIndex && ZenMotion.isSmoothEnabled) {
+                if (!isFinishing && !isDestroyed && currentTab == selectedTabIndex) {
                     val portraitNow = !MobileScreenHelper.isTelevisionDevice(this) &&
                         MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
                     updateSlidingPill(selectedTabIndex, animate = false, isPortrait = portraitNow)
@@ -1605,6 +2002,7 @@ class MainActivity : FragmentActivity() {
         val prevH = vNavSlidingPill.height
 
         val runningAnim = pillSpringAnimator
+        val runningZeroScale = pillZeroScaleAnim
         val curX = vNavSlidingPill.translationX
         val curY = vNavSlidingPill.translationY
 
@@ -1647,8 +2045,8 @@ class MainActivity : FragmentActivity() {
         val tabsCrossed = (distPx / tabPitch).coerceIn(0.4f, 3.2f)
         val durMs = when {
             isPortrait -> (215f + (tabsCrossed - 1f).coerceAtLeast(0f) * 50f).toLong().coerceIn(200L, 330L)
-            isTv -> (ZenMotion.TV_PILL_GLIDE_MS.toFloat() + (tabsCrossed - 1f).coerceAtLeast(0f) * 45f)
-                .toLong().coerceIn(190L, 310L)
+            isTv -> (ZenMotion.TV_PILL_GLIDE_MS.toFloat() + (tabsCrossed - 1f).coerceAtLeast(0f) * 50f)
+                .toLong().coerceIn(220L, 360L)
             else -> (220f + (tabsCrossed - 1f).coerceAtLeast(0f) * 45f).toLong().coerceIn(200L, 320L)
         }
 
@@ -1659,6 +2057,10 @@ class MainActivity : FragmentActivity() {
         pillSpringDurationMs = durMs
         isNavPillAnimating = true
 
+        if (runningZeroScale != null) {
+            pillZeroScaleAnim = null
+            runningZeroScale.cancel()
+        }
         if (runningAnim != null) {
             pillSpringAnimator = null
             runningAnim.cancel()
@@ -1683,108 +2085,140 @@ class MainActivity : FragmentActivity() {
                 navTabStartLits[i] = navTabLitWeights[i]
             }
         }
-
-        val anim = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = durMs
-            interpolator = if (isPortrait) {
-                ZenMotion.MOBILE_NAV_GLIDE_INTERPOLATOR
-            } else {
-                ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR
-            }
-            addUpdateListener { va ->
-                if (!isNavPillAnimating) return@addUpdateListener
-                val p = va.animatedValue as Float
-                val curPillX = pillStartX + deltaX * p
-                vNavSlidingPill.translationX = curPillX
-                vNavSlidingPill.translationY = pillStartY + deltaY * p
-
-                if (isPortrait) {
-                    val pillCenterX = curPillX + halfPillW
-                    val distToTarget = kotlin.math.abs(pillCenterX - targetCenterX)
-                    val rawArrive = (1f - distToTarget / arrivalZonePx).coerceIn(0f, 1f)
-                    val smoothArrive = rawArrive * rawArrive * (3f - 2f * rawArrive)
-                    val rawDepart = (p / 0.45f).coerceIn(0f, 1f)
-                    val departDecay = 1f - rawDepart * rawDepart * (3f - 2f * rawDepart)
-
-                    for (entry in navTabUiList) {
-                        val idx = entry.index
-                        if (idx !in navTabLitWeights.indices) continue
-                        val targetLit = if (idx == selectedTabIndex) {
-                            maxOf(navTabStartLits[idx] * (1f - p), smoothArrive)
-                        } else {
-                            navTabStartLits[idx] * departDecay
-                        }
-                        if (kotlin.math.abs(targetLit - navTabLitWeights[idx]) > 0.004f) {
-                            navTabLitWeights[idx] = targetLit
-                            entry.icon.setColorFilter(ZenMotion.lerpArgb(mutedColor, goldColor, targetLit))
-                            entry.label.setTextColor(ZenMotion.lerpArgb(mutedColor, primaryColor, targetLit))
-                        }
-                    }
-                }
-            }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
-                    if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
-                        vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
-                    }
-                    if (pillSpringAnimator === animation && isNavPillAnimating) {
-                        isNavPillAnimating = false
-                        pillSpringAnimator = null
-                        val liveTarget = navTabUiList.firstOrNull { it.index == currentTab }?.tab
-                        val endX = if (liveTarget != null && liveTarget.width > 0) {
-                            llNavTabsContainer.x + liveTarget.left
-                        } else {
-                            pillSpringTargetX
-                        }
-                        val endY = if (liveTarget != null && liveTarget.height > 0) {
-                            llNavTabsContainer.y + liveTarget.top
-                        } else {
-                            pillSpringTargetY
-                        }
-                        val endW = liveTarget?.width?.takeIf { it > 0 } ?: pillPendingTargetW
-                        val endH = liveTarget?.height?.takeIf { it > 0 } ?: pillPendingTargetH
-                        vNavSlidingPill.translationX = endX
-                        vNavSlidingPill.translationY = endY
-                        vNavSlidingPill.scaleX = 1f
-                        vNavSlidingPill.scaleY = 1f
-                        val endLp = vNavSlidingPill.layoutParams
-                        if (endW > 0 && endH > 0 && (endLp.width != endW || endLp.height != endH)) {
-                            endLp.width = endW
-                            endLp.height = endH
-                            vNavSlidingPill.layoutParams = endLp
-                        }
-                        if (isPortrait) {
-                            syncPortraitNavTabColorsImmediate(currentTab)
-                        }
-                    }
-                }
-                override fun onAnimationCancel(animation: Animator) {
-                    if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
-                        vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
-                    }
-                    if (pillSpringAnimator === animation) {
-                        pillSpringAnimator = null
-                        isNavPillAnimating = false
-                    }
-                }
-            })
+        val interp = if (isPortrait) {
+            ZenMotion.MOBILE_NAV_GLIDE_INTERPOLATOR
+        } else {
+            ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR
         }
-        pillSpringAnimator = anim
-        anim.start()
+
+        val applyStep: (Float) -> Unit = { p ->
+            val curPillX = pillStartX + deltaX * p
+            vNavSlidingPill.translationX = curPillX
+            vNavSlidingPill.translationY = pillStartY + deltaY * p
+
+            if (isPortrait) {
+                val pillCenterX = curPillX + halfPillW
+                val distToTarget = kotlin.math.abs(pillCenterX - targetCenterX)
+                val rawArrive = (1f - distToTarget / arrivalZonePx).coerceIn(0f, 1f)
+                val smoothArrive = rawArrive * rawArrive * (3f - 2f * rawArrive)
+                val rawDepart = (p / 0.45f).coerceIn(0f, 1f)
+                val departDecay = 1f - rawDepart * rawDepart * (3f - 2f * rawDepart)
+
+                for (entry in navTabUiList) {
+                    val idx = entry.index
+                    if (idx !in navTabLitWeights.indices) continue
+                    val targetLit = if (idx == selectedTabIndex) {
+                        maxOf(navTabStartLits[idx] * (1f - p), smoothArrive)
+                    } else {
+                        navTabStartLits[idx] * departDecay
+                    }
+                    if (kotlin.math.abs(targetLit - navTabLitWeights[idx]) > 0.004f) {
+                        navTabLitWeights[idx] = targetLit
+                        entry.icon.setColorFilter(ZenMotion.lerpArgb(mutedColor, goldColor, targetLit))
+                        entry.label.setTextColor(ZenMotion.lerpArgb(mutedColor, primaryColor, targetLit))
+                    }
+                }
+            }
+        }
+
+        val snapToFinalTarget: () -> Unit = {
+            val liveTarget = navTabUiList.firstOrNull { it.index == currentTab }?.tab
+            val endX = if (liveTarget != null && liveTarget.width > 0) {
+                llNavTabsContainer.x + liveTarget.left
+            } else {
+                pillSpringTargetX
+            }
+            val endY = if (liveTarget != null && liveTarget.height > 0) {
+                llNavTabsContainer.y + liveTarget.top
+            } else {
+                pillSpringTargetY
+            }
+            val endW = liveTarget?.width?.takeIf { it > 0 } ?: pillPendingTargetW
+            val endH = liveTarget?.height?.takeIf { it > 0 } ?: pillPendingTargetH
+            vNavSlidingPill.translationX = endX
+            vNavSlidingPill.translationY = endY
+            vNavSlidingPill.scaleX = 1f
+            vNavSlidingPill.scaleY = 1f
+            val endLp = vNavSlidingPill.layoutParams
+            if (endW > 0 && endH > 0 && (endLp.width != endW || endLp.height != endH)) {
+                endLp.width = endW
+                endLp.height = endH
+                vNavSlidingPill.layoutParams = endLp
+            }
+            if (isPortrait) {
+                syncPortraitNavTabColorsImmediate(currentTab)
+            }
+        }
+
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = durMs
+                interpolator = interp
+                addUpdateListener { va ->
+                    if (!isNavPillAnimating) return@addUpdateListener
+                    applyStep(va.animatedValue as Float)
+                }
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
+                            vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
+                        if (pillSpringAnimator === animation && isNavPillAnimating) {
+                            isNavPillAnimating = false
+                            pillSpringAnimator = null
+                            snapToFinalTarget()
+                        }
+                    }
+                    override fun onAnimationCancel(animation: Animator) {
+                        if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
+                            vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
+                        if (pillSpringAnimator === animation) {
+                            pillSpringAnimator = null
+                            isNavPillAnimating = false
+                        }
+                    }
+                })
+            }
+            pillSpringAnimator = anim
+            anim.start()
+        } else {
+            pillZeroScaleAnim = ZenMotion.animateZeroScale(
+                durationMs = durMs,
+                interpolator = interp,
+                onUpdate = { _, p ->
+                    if (isNavPillAnimating) applyStep(p)
+                },
+                onEnd = {
+                    if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
+                        vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
+                    pillZeroScaleAnim = null
+                    if (isNavPillAnimating) {
+                        isNavPillAnimating = false
+                        snapToFinalTarget()
+                    }
+                },
+                onCancel = {
+                    if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
+                        vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
+                    pillZeroScaleAnim = null
+                    isNavPillAnimating = false
+                }
+            )
+        }
     }
 
     private fun updateMobileTabVisuals(selectedTabIndex: Int, animateSelection: Boolean = false) {
         val prevVisualTab = lastVisualTabIndex
         val changed = prevVisualTab != selectedTabIndex
         lastVisualTabIndex = selectedTabIndex
-        val smooth = ZenMotion.isSmoothEnabled
         val isTv = MobileScreenHelper.isTelevisionDevice(this)
         val isPortrait = !isTv && MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
 
         if (isTv) {
-            if (!isPortrait && smooth) {
-                updateSlidingPill(selectedTabIndex, animate = animateSelection && changed, isPortrait = false)
-            }
+            updateSlidingPill(selectedTabIndex, animate = animateSelection && changed, isPortrait = false)
             return
         }
 
@@ -1792,7 +2226,7 @@ class MainActivity : FragmentActivity() {
         val primaryColor = ContextCompat.getColor(this, R.color.zen_text_primary)
         val mutedColor = ContextCompat.getColor(this, R.color.zen_text_secondary)
 
-        if (isPortrait && smooth) {
+        if (isPortrait) {
             updateSlidingPill(selectedTabIndex, animate = animateSelection && changed, isPortrait = true)
             for (entry in navTabUiList) {
                 entry.icon.animate().cancel()
@@ -1810,33 +2244,20 @@ class MainActivity : FragmentActivity() {
             return
         }
 
-        // Default Portrait (Smooth OFF) or Mobile Landscape
+        // Mobile Landscape
         for (entry in navTabUiList) {
             val active = entry.index == selectedTabIndex
             val iconColor = if (active) goldColor else mutedColor
-            val labelColor = if (active) (if (isPortrait) primaryColor else goldColor) else mutedColor
+            val labelColor = if (active) goldColor else mutedColor
             entry.label.setTextColor(labelColor)
             entry.icon.setColorFilter(iconColor)
             if (changed) {
                 entry.icon.animate().cancel()
-                if (!smooth && active && animateSelection && !isRestoringUi && entry.icon.isLaidOut) {
-                    entry.icon.scaleX = 0.88f
-                    entry.icon.scaleY = 0.88f
-                    entry.icon.animate()
-                        .scaleX(1.0f)
-                        .scaleY(1.0f)
-                        .setDuration(190L)
-                        .setInterpolator(appleFluidInterpolator)
-                        .start()
-                } else {
-                    entry.icon.scaleX = 1.0f
-                    entry.icon.scaleY = 1.0f
-                }
+                entry.icon.scaleX = 1.0f
+                entry.icon.scaleY = 1.0f
             }
         }
-        if (!isPortrait && smooth) {
-            updateSlidingPill(selectedTabIndex, animate = animateSelection && changed, isPortrait = false)
-        }
+        updateSlidingPill(selectedTabIndex, animate = animateSelection && changed, isPortrait = false)
     }
 
     private fun updateAdaptiveGridSpans(config: Configuration = resources.configuration) {
@@ -1903,6 +2324,7 @@ class MainActivity : FragmentActivity() {
         mainContentContainer = findViewById(R.id.main_content_container)
         llRailSearch = findViewById(R.id.ll_rail_search)
         flNavTabsWrapper = findViewById(R.id.fl_nav_tabs_wrapper)
+        vNavFocusPill = findViewById(R.id.v_nav_focus_pill)
         vNavSlidingPill = findViewById(R.id.v_nav_sliding_pill)
         navTabHome = findViewById(R.id.nav_tab_home)
         navTabFavorites = findViewById(R.id.nav_tab_favorites)
@@ -1931,7 +2353,7 @@ class MainActivity : FragmentActivity() {
             NavTabUi(TAB_SETTINGS, navTabSettings, flNavIconSettings, vNavIconPillSettings, ivNavSettings, tvNavSettings)
         )
         llNavTabsContainer.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            if (!ZenMotion.isSmoothEnabled || currentTab < 0 || isNavPillAnimating) return@addOnLayoutChangeListener
+            if (currentTab < 0 || isNavPillAnimating) return@addOnLayoutChangeListener
             val sizeChanged = (right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)
             val targetView = navTabUiList.firstOrNull { it.index == currentTab }?.tab ?: return@addOnLayoutChangeListener
             val expectedX = llNavTabsContainer.x + targetView.left
@@ -1943,12 +2365,16 @@ class MainActivity : FragmentActivity() {
                 kotlin.math.abs(vNavSlidingPill.translationY - expectedY) > 1f
             if (mismatch && targetView.width > 0 && targetView.height > 0) {
                 flNavTabsWrapper.post {
-                    if (!isFinishing && !isDestroyed && ZenMotion.isSmoothEnabled &&
-                        currentTab >= 0 && !isNavPillAnimating
-                    ) {
+                    if (!isFinishing && !isDestroyed && currentTab >= 0 && !isNavPillAnimating) {
                         val portraitNow = !MobileScreenHelper.isTelevisionDevice(this) &&
                             MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
                         updateSlidingPill(currentTab, animate = false, isPortrait = portraitNow)
+                        if (!portraitNow) {
+                            val focusedTab = navTabUiList.firstOrNull { it.tab.hasFocus() }?.tab
+                            if (focusedTab != null) {
+                                updateNavFocusPill(focusedTab, animate = false)
+                            }
+                        }
                     }
                 }
             }
@@ -2225,11 +2651,44 @@ class MainActivity : FragmentActivity() {
         )
 
         // Apply focus highlights with scale = 1.0f to guarantee zero overflow;
-        // nav tab touch-down/press behavior is managed in setupNavigation().
+        // TV/Landscape sidebar focus glides vNavFocusPill smoothly on D-pad navigation.
         FocusUtils.applyFocusHighlight(navTabHome, scale = 1.0f)
         FocusUtils.applyFocusHighlight(navTabFavorites, scale = 1.0f)
         FocusUtils.applyFocusHighlight(navTabMatches, scale = 1.0f)
         FocusUtils.applyFocusHighlight(navTabSettings, scale = 1.0f)
+
+        val onNavTabFocusChanged = View.OnFocusChangeListener { v, hasFocus ->
+            if (!::flNavTabsWrapper.isInitialized || isFinishing || isDestroyed) return@OnFocusChangeListener
+            navFocusPillPendingHideRunnable?.let { flNavTabsWrapper.removeCallbacks(it) }
+            navFocusPillPendingHideRunnable = null
+            val isPortraitNow = !MobileScreenHelper.isTelevisionDevice(this) &&
+                MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
+            if (isPortraitNow) {
+                cancelNavFocusPill()
+                if (::vNavFocusPill.isInitialized) vNavFocusPill.visibility = View.GONE
+                return@OnFocusChangeListener
+            }
+            if (hasFocus) {
+                updateNavFocusPill(v, animate = !isRestoringUi)
+            } else {
+                val hideRunnable = Runnable {
+                    navFocusPillPendingHideRunnable = null
+                    val stillOnNav = navTabHome.hasFocus() ||
+                        navTabFavorites.hasFocus() ||
+                        navTabMatches.hasFocus() ||
+                        navTabSettings.hasFocus()
+                    if (!stillOnNav) {
+                        updateNavFocusPill(null, animate = true)
+                    }
+                }
+                navFocusPillPendingHideRunnable = hideRunnable
+                flNavTabsWrapper.post(hideRunnable)
+            }
+        }
+        navTabHome.onFocusChangeListener = onNavTabFocusChanged
+        navTabFavorites.onFocusChangeListener = onNavTabFocusChanged
+        navTabMatches.onFocusChangeListener = onNavTabFocusChanged
+        navTabSettings.onFocusChangeListener = onNavTabFocusChanged
 
         FocusUtils.applyFocusHighlight(btnAddPlaylist, scale = 1.0f)
         FocusUtils.applyPressFeedback(btnAddPlaylist)
@@ -2241,7 +2700,9 @@ class MainActivity : FragmentActivity() {
         FocusUtils.applyPressFeedback(btnRefreshMatches)
 
         btnRefreshMatches.setOnClickListener {
-            if (refreshSpinAnimator?.isRunning == true) return@setOnClickListener
+            if (refreshSpinAnimator?.isRunning == true || refreshSpinZeroScaleAnim?.isRunning == true) {
+                return@setOnClickListener
+            }
             triggerMatchesRefreshSpin()
             lastMatchesFetchElapsedMs = 0L
             lastRenderedMatchesKey = null
@@ -2250,35 +2711,56 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun triggerMatchesRefreshSpin() {
+        refreshSpinZeroScaleAnim?.cancel()
+        refreshSpinZeroScaleAnim = null
         refreshSpinAnimator?.cancel()
+        refreshSpinAnimator = null
         ivRefreshMatchesIcon.rotation = 0f
         ivRefreshMatchesIcon.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        val spin = ObjectAnimator.ofFloat(ivRefreshMatchesIcon, View.ROTATION, 0f, 360f).apply {
-            duration = ZenMotion.refreshSpinDurationMs()
-            interpolator = if (ZenMotion.isSmoothEnabled) {
-                ZenMotion.uiInterpolator(preferDecelerate = true)
-            } else {
-                PathInterpolator(0.22f, 1f, 0.36f, 1f)
+        val spinDur = ZenMotion.refreshSpinDurationMs()
+        val spinInterp = ZenMotion.uiInterpolator(preferDecelerate = true)
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            val spin = ObjectAnimator.ofFloat(ivRefreshMatchesIcon, View.ROTATION, 0f, 360f).apply {
+                duration = spinDur
+                interpolator = spinInterp
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: Animator) {
+                        ivRefreshMatchesIcon.setLayerType(View.LAYER_TYPE_NONE, null)
+                        ivRefreshMatchesIcon.rotation = 0f
+                        if (refreshSpinAnimator === animation) {
+                            refreshSpinAnimator = null
+                        }
+                    }
+                    override fun onAnimationCancel(animation: Animator) {
+                        ivRefreshMatchesIcon.setLayerType(View.LAYER_TYPE_NONE, null)
+                        ivRefreshMatchesIcon.rotation = 0f
+                        if (refreshSpinAnimator === animation) {
+                            refreshSpinAnimator = null
+                        }
+                    }
+                })
             }
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: Animator) {
+            refreshSpinAnimator = spin
+            spin.start()
+        } else {
+            refreshSpinZeroScaleAnim = ZenMotion.animateZeroScale(
+                durationMs = spinDur,
+                interpolator = spinInterp,
+                onUpdate = { _, p ->
+                    ivRefreshMatchesIcon.rotation = 360f * p
+                },
+                onEnd = {
                     ivRefreshMatchesIcon.setLayerType(View.LAYER_TYPE_NONE, null)
                     ivRefreshMatchesIcon.rotation = 0f
-                    if (refreshSpinAnimator === animation) {
-                        refreshSpinAnimator = null
-                    }
-                }
-                override fun onAnimationCancel(animation: Animator) {
+                    refreshSpinZeroScaleAnim = null
+                },
+                onCancel = {
                     ivRefreshMatchesIcon.setLayerType(View.LAYER_TYPE_NONE, null)
                     ivRefreshMatchesIcon.rotation = 0f
-                    if (refreshSpinAnimator === animation) {
-                        refreshSpinAnimator = null
-                    }
+                    refreshSpinZeroScaleAnim = null
                 }
-            })
+            )
         }
-        refreshSpinAnimator = spin
-        spin.start()
     }
 
     private fun setupAdapters() {
@@ -2430,37 +2912,6 @@ class MainActivity : FragmentActivity() {
                 settingsManager.setLiveM3u8Enabled(enabled)
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
-            onHlsProxyToggled = { enabled ->
-                settingsManager.setHlsProxyEnabled(enabled)
-                lastRenderedSettingsKey = buildCurrentSettingsKey()
-            },
-            onFastRecoveryToggled = { enabled ->
-                settingsManager.setFastRecoveryModeEnabled(enabled)
-                lastRenderedSettingsKey = buildCurrentSettingsKey()
-            },
-            onSmoothAnimationsToggled = { enabled ->
-                settingsManager.setSmoothAnimationsEnabled(enabled)
-                ZenMotion.setEnabled(enabled)
-                if (!enabled) {
-                    cancelAllTabAnimations()
-                    stopAllSkeletons()
-                    tabLoadDebounceJob?.cancel()
-                    tabLoadDebounceJob = null
-                    ZenMotion.resetRecyclerStagger(rvPlaylists)
-                    ZenMotion.resetRecyclerStagger(rvCategories)
-                    ZenMotion.resetRecyclerStagger(rvChannels)
-                    ZenMotion.resetRecyclerStagger(rvStalker)
-                    ZenMotion.resetRecyclerStagger(rvFavorites)
-                    ZenMotion.resetRecyclerStagger(rvMatches)
-                    ZenMotion.resetRecyclerStagger(rvPlayers)
-                }
-                val isPortraitNow = !MobileScreenHelper.isTelevisionDevice(this) &&
-                    MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
-                val activeTab = if (currentTab >= 0) currentTab else TAB_SETTINGS
-                applyNavigationPillMode(isPortrait = isPortraitNow, selectedTabIndex = activeTab)
-                updateMobileTabVisuals(activeTab, animateSelection = false)
-                lastRenderedSettingsKey = buildCurrentSettingsKey()
-            },
             onStarterTabClick = { showStarterTabPickerDialog() },
             onMatchSourceClick = { showMatchesSourcePickerDialog() }
         )
@@ -2478,13 +2929,13 @@ class MainActivity : FragmentActivity() {
         if (currentTab == targetTab) {
             if (targetTab == TAB_HOME && (homeMode != HomeMode.ROOT || browseLevel > 0 || stalkerController.level > 0)) {
                 exitToHomeRoot(focusGrid = false)
-            } else if (ZenMotion.isSmoothEnabled) {
+            } else {
                 ZenMotion.smoothScrollToTop(activeRecyclerViewForTab(targetTab))
             }
             return
         }
 
-        if (ZenMotion.isSmoothEnabled && isPortraitMobile) {
+        if (isPortraitMobile) {
             ZenMotion.performLightTabHaptic(sourceView)
         }
         selectTab(targetTab, focusTarget = false)
@@ -2503,7 +2954,7 @@ class MainActivity : FragmentActivity() {
             tabView.setOnTouchListener { v, event ->
                 val isPortraitMobile = !MobileScreenHelper.isTelevisionDevice(this) &&
                     MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
-                if (ZenMotion.isSmoothEnabled && isPortraitMobile) {
+                if (isPortraitMobile) {
                     if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                         lastTouchDownMsByTab[tabIndex] = SystemClock.uptimeMillis()
                         activateNavTab(tabIndex, v)
@@ -2512,17 +2963,63 @@ class MainActivity : FragmentActivity() {
                     }
                     return@setOnTouchListener false
                 }
-                // Landscape/TV or Smooth OFF: crisp press feedback without interfering with click
+                // Landscape/TV: crisp press feedback without interfering with click
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        v.animate().scaleX(0.98f).scaleY(0.98f).setDuration(90L)
-                            .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
-                            .start()
+                        val interp = ZenMotion.uiInterpolator(preferDecelerate = true)
+                        if (ValueAnimator.areAnimatorsEnabled()) {
+                            v.animate().scaleX(0.98f).scaleY(0.98f).setDuration(90L)
+                                .setInterpolator(interp)
+                                .start()
+                        } else {
+                            v.animate().cancel()
+                            val sx = v.scaleX
+                            val sy = v.scaleY
+                            var hRef: ZenMotion.ZeroScaleAnimHandle? = null
+                            val h = ZenMotion.animateZeroScale(
+                                durationMs = 90L,
+                                interpolator = interp,
+                                onUpdate = { _, p ->
+                                    v.scaleX = sx + (0.98f - sx) * p
+                                    v.scaleY = sy + (0.98f - sy) * p
+                                },
+                                onEnd = {
+                                    v.scaleX = 0.98f
+                                    v.scaleY = 0.98f
+                                    hRef?.let { ZenMotion.clearViewZeroScaleIfSame(v, it) }
+                                }
+                            )
+                            hRef = h
+                            ZenMotion.trackViewZeroScale(v, h)
+                        }
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(140L)
-                            .setInterpolator(ZenMotion.snappyInterpolator())
-                            .start()
+                        val interp = ZenMotion.snappyInterpolator()
+                        if (ValueAnimator.areAnimatorsEnabled()) {
+                            v.animate().scaleX(1.0f).scaleY(1.0f).setDuration(140L)
+                                .setInterpolator(interp)
+                                .start()
+                        } else {
+                            v.animate().cancel()
+                            val sx = v.scaleX
+                            val sy = v.scaleY
+                            var hRef: ZenMotion.ZeroScaleAnimHandle? = null
+                            val h = ZenMotion.animateZeroScale(
+                                durationMs = 140L,
+                                interpolator = interp,
+                                onUpdate = { _, p ->
+                                    v.scaleX = sx + (1.0f - sx) * p
+                                    v.scaleY = sy + (1.0f - sy) * p
+                                },
+                                onEnd = {
+                                    v.scaleX = 1.0f
+                                    v.scaleY = 1.0f
+                                    hRef?.let { ZenMotion.clearViewZeroScaleIfSame(v, it) }
+                                }
+                            )
+                            hRef = h
+                            ZenMotion.trackViewZeroScale(v, h)
+                        }
                     }
                 }
                 false
@@ -2533,8 +3030,7 @@ class MainActivity : FragmentActivity() {
                     MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
                 val downMs = lastTouchDownMsByTab[tabIndex]
                 lastTouchDownMsByTab[tabIndex] = 0L
-                if (ZenMotion.isSmoothEnabled &&
-                    isPortraitMobile &&
+                if (isPortraitMobile &&
                     downMs > 0L &&
                     (SystemClock.uptimeMillis() - downMs) < 900L
                 ) {
@@ -2916,16 +3412,10 @@ class MainActivity : FragmentActivity() {
             pendingStaggerPreDrawTarget = null
             pendingStaggerPreDrawListener = null
         }
-        if (activeTabAnimators.isNotEmpty()) {
-            val copy = ArrayList(activeTabAnimators)
-            activeTabAnimators.clear()
-            for (anim in copy) {
-                anim.cancel()
-            }
-        }
         if (::contentFlipper.isInitialized) {
             for (i in 0 until contentFlipper.childCount) {
                 val child = contentFlipper.getChildAt(i) ?: continue
+                ZenMotion.cancelViewZeroScale(child)
                 child.animate().cancel()
                 if (child.translationZ != 0f) child.translationZ = 0f
                 if (child.layerType != View.LAYER_TYPE_NONE) {
@@ -2976,66 +3466,100 @@ class MainActivity : FragmentActivity() {
 
     private fun startMatchesBallSpin() {
         if (!::ivMatchesLoadingBall.isInitialized) return
-        if (matchesBallSpinActive && matchesBallAnimator?.isRunning == true) return
+        if (matchesBallSpinActive &&
+            (matchesBallAnimator?.isRunning == true || matchesBallZeroScaleAnim?.isRunning == true)
+        ) {
+            return
+        }
+        matchesBallZeroScaleAnim?.cancel()
+        matchesBallZeroScaleAnim = null
         matchesBallAnimator?.cancel()
         matchesBallAnimator = null
         matchesBallPendingReveal = null
         ivMatchesLoadingBall.rotation = 0f
 
-        if (!ValueAnimator.areAnimatorsEnabled()) {
-            matchesBallSpinActive = false
-            return
-        }
-
         matchesBallSpinActive = true
         ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        val spin = ObjectAnimator.ofFloat(ivMatchesLoadingBall, View.ROTATION, 0f, 360f).apply {
-            duration = 1000L
-            repeatCount = ValueAnimator.INFINITE
-            repeatMode = ValueAnimator.RESTART
-            interpolator = ZenMotion.MATCHES_BALL_SPIN_INTERPOLATOR
-            addListener(object : AnimatorListenerAdapter() {
-                override fun onAnimationRepeat(animation: Animator) {
-                    val pending = matchesBallPendingReveal ?: return
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            val spin = ObjectAnimator.ofFloat(ivMatchesLoadingBall, View.ROTATION, 0f, 360f).apply {
+                duration = 1000L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.RESTART
+                interpolator = ZenMotion.MATCHES_BALL_SPIN_INTERPOLATOR
+                addListener(object : AnimatorListenerAdapter() {
+                    override fun onAnimationRepeat(animation: Animator) {
+                        val pending = matchesBallPendingReveal ?: return
+                        matchesBallPendingReveal = null
+                        matchesBallSpinActive = false
+                        if (matchesBallAnimator === animation) {
+                            matchesBallAnimator = null
+                        }
+                        animation.cancel()
+                        ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_NONE, null)
+                        ivMatchesLoadingBall.rotation = 0f
+                        if (::layoutMatchesSkeleton.isInitialized) {
+                            layoutMatchesSkeleton.visibility = View.GONE
+                        }
+                        pending.invoke()
+                    }
+
+                    override fun onAnimationCancel(animation: Animator) {
+                        if (matchesBallAnimator === animation) {
+                            matchesBallAnimator = null
+                        }
+                        matchesBallSpinActive = false
+                        ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_NONE, null)
+                        ivMatchesLoadingBall.rotation = 0f
+                    }
+
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (matchesBallAnimator === animation) {
+                            matchesBallAnimator = null
+                        }
+                        matchesBallSpinActive = false
+                        ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
+                })
+            }
+            matchesBallAnimator = spin
+            spin.start()
+        } else {
+            matchesBallZeroScaleAnim = ZenMotion.animateZeroScale(
+                durationMs = 1000L,
+                interpolator = ZenMotion.MATCHES_BALL_SPIN_INTERPOLATOR,
+                repeatInfinite = true,
+                onUpdate = { _, p ->
+                    ivMatchesLoadingBall.rotation = 360f * p
+                },
+                onRepeat = {
+                    val pending = matchesBallPendingReveal ?: return@animateZeroScale false
                     matchesBallPendingReveal = null
                     matchesBallSpinActive = false
-                    if (matchesBallAnimator === animation) {
-                        matchesBallAnimator = null
-                    }
-                    animation.cancel()
+                    matchesBallZeroScaleAnim = null
                     ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_NONE, null)
                     ivMatchesLoadingBall.rotation = 0f
                     if (::layoutMatchesSkeleton.isInitialized) {
                         layoutMatchesSkeleton.visibility = View.GONE
                     }
                     pending.invoke()
-                }
-
-                override fun onAnimationCancel(animation: Animator) {
-                    if (matchesBallAnimator === animation) {
-                        matchesBallAnimator = null
-                    }
+                    true
+                },
+                onCancel = {
+                    matchesBallZeroScaleAnim = null
                     matchesBallSpinActive = false
                     ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_NONE, null)
                     ivMatchesLoadingBall.rotation = 0f
                 }
-
-                override fun onAnimationEnd(animation: Animator) {
-                    if (matchesBallAnimator === animation) {
-                        matchesBallAnimator = null
-                    }
-                    matchesBallSpinActive = false
-                    ivMatchesLoadingBall.setLayerType(View.LAYER_TYPE_NONE, null)
-                }
-            })
+            )
         }
-        matchesBallAnimator = spin
-        spin.start()
     }
 
     private fun stopMatchesBallSpin() {
         matchesBallPendingReveal = null
         matchesBallSpinActive = false
+        val zeroAnim = matchesBallZeroScaleAnim
+        matchesBallZeroScaleAnim = null
+        zeroAnim?.cancel()
         val anim = matchesBallAnimator
         matchesBallAnimator = null
         anim?.cancel()
@@ -3048,10 +3572,9 @@ class MainActivity : FragmentActivity() {
     private fun runAfterCurrentMatchesSpinCycle(epoch: Long, revealAction: () -> Unit) {
         if (epoch != matchesLoadEpoch || currentTab != TAB_MATCHES || isFinishing || isDestroyed) return
         val animRunning = matchesBallSpinActive &&
-            matchesBallAnimator?.isRunning == true &&
+            (matchesBallAnimator?.isRunning == true || matchesBallZeroScaleAnim?.isRunning == true) &&
             ::layoutMatchesSkeleton.isInitialized &&
-            layoutMatchesSkeleton.visibility == View.VISIBLE &&
-            ValueAnimator.areAnimatorsEnabled()
+            layoutMatchesSkeleton.visibility == View.VISIBLE
         if (animRunning) {
             matchesBallPendingReveal = {
                 if (epoch == matchesLoadEpoch && currentTab == TAB_MATCHES && !isFinishing && !isDestroyed) {
@@ -3067,13 +3590,6 @@ class MainActivity : FragmentActivity() {
 
     private fun stopAllSkeletons() {
         stopMatchesBallSpin()
-        if (skeletonPulseAnimators.isNotEmpty()) {
-            val copy = ArrayList(skeletonPulseAnimators)
-            skeletonPulseAnimators.clear()
-            for (anim in copy) {
-                anim.cancel()
-            }
-        }
         if (::layoutHomeSkeleton.isInitialized) {
             layoutHomeSkeleton.visibility = View.GONE
             layoutHomeSkeleton.alpha = 1f
@@ -3283,162 +3799,31 @@ class MainActivity : FragmentActivity() {
         val isTv = MobileScreenHelper.isTelevisionDevice(this)
         val isPortraitMobile = !isTv &&
             MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
-        val smooth = ZenMotion.isSmoothEnabled
+        val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
 
-        if (smooth) {
-            val slideDp = when {
-                isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_DP
-                isTv -> ZenMotion.TV_SLIDE_DP
-                else -> ZenMotion.LANDSCAPE_SLIDE_DP
-            }
-            val fadeOutMs = when {
-                isPortraitMobile -> ZenMotion.PORTRAIT_FADE_OUT_MS
-                isTv -> ZenMotion.TV_FADE_OUT_MS
-                else -> ZenMotion.LANDSCAPE_FADE_OUT_MS
-            }
-            val slideMs = when {
-                isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_MS
-                isTv -> ZenMotion.TV_SLIDE_MS
-                else -> ZenMotion.LANDSCAPE_SLIDE_MS
-            }
-            val shiftPx = dpToPx(slideDp).toFloat() * (if (forward) 1f else -1f)
-            if (isTv) {
-                TvImageLoader.get(this).setPreloadsPaused(true)
-            }
-
-            val hasVisibleOutgoing = outgoing != null && startOutAlpha > 0.08f
-
-            if (hasVisibleOutgoing) {
-                activeOutgoingTabChild = outgoing
-                outgoing.visibility = View.VISIBLE
-                outgoing.alpha = startOutAlpha
-                outgoing.translationX = startOutTransX
-                outgoing.translationY = 0f
-                outgoing.translationZ = 0f
-                outgoing.scaleX = 1f
-                outgoing.scaleY = 1f
-                if (outgoing.layerType != View.LAYER_TYPE_HARDWARE) {
-                    outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                }
-                (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                val outDurMs = (fadeOutMs * startOutAlpha).toLong().coerceAtLeast(32L)
-                outgoing.animate()
-                    .alpha(0f)
-                    .translationX(startOutTransX - shiftPx * (if (isTv) 0.22f else 0.30f) * startOutAlpha)
-                    .setDuration(outDurMs)
-                    .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
-                    .withEndAction {
-                        if (outgoing.layerType != View.LAYER_TYPE_NONE) {
-                            outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
-                        }
-                        if (tabTransitionEpoch == epoch || activeOutgoingTabChild === outgoing) {
-                            (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-                            outgoing.visibility = View.GONE
-                            outgoing.alpha = 1f
-                            outgoing.translationX = 0f
-                            outgoing.translationY = 0f
-                            outgoing.translationZ = 0f
-                            outgoing.scaleX = 1f
-                            outgoing.scaleY = 1f
-                            if (activeOutgoingTabChild === outgoing) {
-                                activeOutgoingTabChild = null
-                            }
-                        }
-                    }
-                    .start()
-            } else if (outgoing != null && outgoing.visibility != View.GONE) {
-                outgoing.visibility = View.GONE
-            }
-
-            incoming.visibility = View.VISIBLE
-            // Keep entering view Z-sorted above outgoing regardless of ViewFlipper index; skip shadow outline work on TV
-            if (isTv && incoming.outlineProvider != null) {
-                incoming.outlineProvider = null
-            }
-            incoming.translationZ = 1f
-            incoming.alpha = if (isTv) 0.15f else 0f
-            incoming.scaleX = 1f
-            incoming.scaleY = 1f
-            incoming.translationX = shiftPx
-            incoming.translationY = 0f
-            if (incoming.layerType != View.LAYER_TYPE_HARDWARE) {
-                incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            }
-
-            var fadeNotified = false
-            incoming.animate()
-                .alpha(1f)
-                .translationX(0f)
-                .translationY(0f)
-                .setDuration(slideMs)
-                .setInterpolator(if (isTv) ZenMotion.SPRING_APPLE_GLIDE_INTERPOLATOR else ZenMotion.DECELERATE_INTERPOLATOR)
-                .withEndAction {
-                    if (incoming.layerType != View.LAYER_TYPE_NONE) {
-                        incoming.setLayerType(View.LAYER_TYPE_NONE, null)
-                    }
-                    if (tabTransitionEpoch == epoch) {
-                        if (isTv) {
-                            TvImageLoader.get(this).setPreloadsPaused(false)
-                        }
-                        incoming.alpha = 1f
-                        incoming.translationX = 0f
-                        incoming.translationY = 0f
-                        incoming.translationZ = 0f
-                        incoming.scaleX = 1f
-                        incoming.scaleY = 1f
-                        if (!fadeNotified) {
-                            fadeNotified = true
-                            onFadeInComplete?.invoke()
-                        }
-                    }
-                }
-                .start()
-
-            // Mobile landscape subtle row stagger (strictly bypassed on TV to eliminate GPU fill-rate thrashing)
-            if (!isPortraitMobile && !isTv) {
-                val rv = activeRecyclerViewForTab(targetChild)
-                if (rv != null && rv.visibility == View.VISIBLE) {
-                    if (rv.isLaidOut && rv.childCount > 0) {
-                        ZenMotion.applyLandscapeRowStagger(rv, resources.displayMetrics.density)
-                    } else {
-                        val vto = incoming.viewTreeObserver
-                        if (vto.isAlive) {
-                            val preDraw = object : ViewTreeObserver.OnPreDrawListener {
-                                override fun onPreDraw(): Boolean {
-                                    val liveVto = if (vto.isAlive) vto else incoming.viewTreeObserver
-                                    if (liveVto.isAlive) {
-                                        liveVto.removeOnPreDrawListener(this)
-                                    }
-                                    if (pendingStaggerPreDrawListener === this) {
-                                        pendingStaggerPreDrawTarget = null
-                                        pendingStaggerPreDrawListener = null
-                                    }
-                                    if (tabTransitionEpoch == epoch &&
-                                        currentTab == targetChild &&
-                                        !isFinishing &&
-                                        !isDestroyed &&
-                                        rv.visibility == View.VISIBLE &&
-                                        rv.childCount > 0
-                                    ) {
-                                        ZenMotion.applyLandscapeRowStagger(rv, resources.displayMetrics.density)
-                                    }
-                                    return true
-                                }
-                            }
-                            pendingStaggerPreDrawTarget = vto
-                            pendingStaggerPreDrawListener = preDraw
-                            vto.addOnPreDrawListener(preDraw)
-                        }
-                    }
-                }
-            }
-            return
+        val slideDp = when {
+            isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_DP
+            isTv -> ZenMotion.TV_SLIDE_DP
+            else -> ZenMotion.LANDSCAPE_SLIDE_DP
+        }
+        val fadeOutMs = when {
+            isPortraitMobile -> ZenMotion.PORTRAIT_FADE_OUT_MS
+            isTv -> ZenMotion.TV_FADE_OUT_MS
+            else -> ZenMotion.LANDSCAPE_FADE_OUT_MS
+        }
+        val slideMs = when {
+            isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_MS
+            isTv -> ZenMotion.TV_SLIDE_MS
+            else -> ZenMotion.LANDSCAPE_SLIDE_MS
+        }
+        val shiftPx = dpToPx(slideDp).toFloat() * (if (forward) 1f else -1f)
+        if (isTv) {
+            TvImageLoader.get(this).setPreloadsPaused(true)
         }
 
-        // Smooth animations OFF: crisp quick fade-shift transition
-        val shiftPx = dpToPx(if (isPortraitMobile) 12f else 8f).toFloat() * (if (forward) 1f else -1f)
+        val hasVisibleOutgoing = outgoing != null && startOutAlpha > 0.08f
 
-        if (outgoing != null && startOutAlpha > 0.08f) {
+        if (hasVisibleOutgoing) {
             activeOutgoingTabChild = outgoing
             outgoing.visibility = View.VISIBLE
             outgoing.alpha = startOutAlpha
@@ -3447,18 +3832,16 @@ class MainActivity : FragmentActivity() {
             outgoing.translationZ = 0f
             outgoing.scaleX = 1f
             outgoing.scaleY = 1f
-            (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-            val outDurMs = (110L * startOutAlpha).toLong().coerceAtLeast(36L)
-            val outAnim = outgoing.animate()
-                .alpha(0f)
-                .setDuration(outDurMs)
-                .setInterpolator(appleExitInterpolator)
-            if (isPortraitMobile) {
-                outAnim.translationX(startOutTransX - shiftPx * 0.35f * startOutAlpha)
-            } else {
-                outAnim.translationY(-shiftPx * 0.35f * startOutAlpha)
+            if (outgoing.layerType != View.LAYER_TYPE_HARDWARE) {
+                outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             }
-            outAnim.withEndAction {
+            (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            val outDurMs = (fadeOutMs * startOutAlpha).toLong().coerceAtLeast(32L)
+            val endOutTransX = startOutTransX - shiftPx * (if (isTv) 0.22f else 0.30f) * startOutAlpha
+            val finishOutgoing = {
+                if (outgoing.layerType != View.LAYER_TYPE_NONE) {
+                    outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
+                }
                 if (tabTransitionEpoch == epoch || activeOutgoingTabChild === outgoing) {
                     (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
                     outgoing.visibility = View.GONE
@@ -3472,45 +3855,149 @@ class MainActivity : FragmentActivity() {
                         activeOutgoingTabChild = null
                     }
                 }
-            }.start()
+            }
+            if (animatorsEnabled) {
+                outgoing.animate()
+                    .alpha(0f)
+                    .translationX(endOutTransX)
+                    .setDuration(outDurMs)
+                    .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                    .withEndAction { finishOutgoing() }
+                    .start()
+            } else {
+                var outHandleRef: ZenMotion.ZeroScaleAnimHandle? = null
+                val outHandle = ZenMotion.animateZeroScale(
+                    durationMs = outDurMs,
+                    interpolator = ZenMotion.EASE_OUT_INTERPOLATOR,
+                    onUpdate = { _, p ->
+                        outgoing.alpha = startOutAlpha * (1f - p)
+                        outgoing.translationX = startOutTransX + (endOutTransX - startOutTransX) * p
+                    },
+                    onEnd = {
+                        outHandleRef?.let { ZenMotion.clearViewZeroScaleIfSame(outgoing, it) }
+                        finishOutgoing()
+                    },
+                    onCancel = {
+                        if (outgoing.layerType != View.LAYER_TYPE_NONE) {
+                            outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
+                    }
+                )
+                outHandleRef = outHandle
+                ZenMotion.trackViewZeroScale(outgoing, outHandle)
+            }
         } else if (outgoing != null && outgoing.visibility != View.GONE) {
             outgoing.visibility = View.GONE
         }
 
-        // Keep entering view above outgoing regardless of ViewFlipper child index (fixes entering Home index 0)
-        if (isTv) {
+        incoming.visibility = View.VISIBLE
+        // Keep entering view Z-sorted above outgoing regardless of ViewFlipper index; skip shadow outline work on TV
+        if (isTv && incoming.outlineProvider != null) {
             incoming.outlineProvider = null
         }
-        incoming.visibility = View.VISIBLE
         incoming.translationZ = 1f
-        incoming.alpha = 0f
+        val startInAlpha = if (isTv) 0.15f else 0f
+        incoming.alpha = startInAlpha
         incoming.scaleX = 1f
         incoming.scaleY = 1f
-        if (isPortraitMobile) {
-            incoming.translationX = shiftPx
-            incoming.translationY = 0f
-        } else {
-            incoming.translationX = 0f
-            incoming.translationY = shiftPx
+        incoming.translationX = shiftPx
+        incoming.translationY = 0f
+        if (incoming.layerType != View.LAYER_TYPE_HARDWARE) {
+            incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         }
-        incoming.animate()
-            .alpha(1f)
-            .translationX(0f)
-            .translationY(0f)
-            .setDuration(200L)
-            .setInterpolator(appleFluidInterpolator)
-            .withEndAction {
-                if (tabTransitionEpoch == epoch) {
-                    incoming.alpha = 1f
-                    incoming.translationX = 0f
-                    incoming.translationY = 0f
-                    incoming.translationZ = 0f
-                    incoming.scaleX = 1f
-                    incoming.scaleY = 1f
+
+        var fadeNotified = false
+        val inInterp = if (isTv) ZenMotion.SPRING_APPLE_GLIDE_INTERPOLATOR else ZenMotion.DECELERATE_INTERPOLATOR
+        val finishIncoming = {
+            if (incoming.layerType != View.LAYER_TYPE_NONE) {
+                incoming.setLayerType(View.LAYER_TYPE_NONE, null)
+            }
+            if (tabTransitionEpoch == epoch) {
+                if (isTv) {
+                    TvImageLoader.get(this).setPreloadsPaused(false)
+                }
+                incoming.alpha = 1f
+                incoming.translationX = 0f
+                incoming.translationY = 0f
+                incoming.translationZ = 0f
+                incoming.scaleX = 1f
+                incoming.scaleY = 1f
+                if (!fadeNotified) {
+                    fadeNotified = true
                     onFadeInComplete?.invoke()
                 }
             }
-            .start()
+        }
+        if (animatorsEnabled) {
+            incoming.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .translationY(0f)
+                .setDuration(slideMs)
+                .setInterpolator(inInterp)
+                .withEndAction { finishIncoming() }
+                .start()
+        } else {
+            var inHandleRef: ZenMotion.ZeroScaleAnimHandle? = null
+            val inHandle = ZenMotion.animateZeroScale(
+                durationMs = slideMs,
+                interpolator = inInterp,
+                onUpdate = { _, p ->
+                    incoming.alpha = (startInAlpha + (1f - startInAlpha) * p).coerceIn(0f, 1f)
+                    incoming.translationX = shiftPx * (1f - p)
+                },
+                onEnd = {
+                    inHandleRef?.let { ZenMotion.clearViewZeroScaleIfSame(incoming, it) }
+                    finishIncoming()
+                },
+                onCancel = {
+                    if (incoming.layerType != View.LAYER_TYPE_NONE) {
+                        incoming.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
+                }
+            )
+            inHandleRef = inHandle
+            ZenMotion.trackViewZeroScale(incoming, inHandle)
+        }
+
+        // Mobile landscape subtle row stagger (strictly bypassed on TV to eliminate GPU fill-rate thrashing)
+        if (!isPortraitMobile && !isTv) {
+            val rv = activeRecyclerViewForTab(targetChild)
+            if (rv != null && rv.visibility == View.VISIBLE) {
+                if (rv.isLaidOut && rv.childCount > 0) {
+                    ZenMotion.applyLandscapeRowStagger(rv, resources.displayMetrics.density)
+                } else {
+                    val vto = incoming.viewTreeObserver
+                    if (vto.isAlive) {
+                        val preDraw = object : ViewTreeObserver.OnPreDrawListener {
+                            override fun onPreDraw(): Boolean {
+                                val liveVto = if (vto.isAlive) vto else incoming.viewTreeObserver
+                                if (liveVto.isAlive) {
+                                    liveVto.removeOnPreDrawListener(this)
+                                }
+                                if (pendingStaggerPreDrawListener === this) {
+                                    pendingStaggerPreDrawTarget = null
+                                    pendingStaggerPreDrawListener = null
+                                }
+                                if (tabTransitionEpoch == epoch &&
+                                    currentTab == targetChild &&
+                                    !isFinishing &&
+                                    !isDestroyed &&
+                                    rv.visibility == View.VISIBLE &&
+                                    rv.childCount > 0
+                                ) {
+                                    ZenMotion.applyLandscapeRowStagger(rv, resources.displayMetrics.density)
+                                }
+                                return true
+                            }
+                        }
+                        pendingStaggerPreDrawTarget = vto
+                        pendingStaggerPreDrawListener = preDraw
+                        vto.addOnPreDrawListener(preDraw)
+                    }
+                }
+            }
+        }
     }
 
     private fun needsHeavyTabLoad(tabIndex: Int): Boolean = when (tabIndex) {
@@ -3565,7 +4052,7 @@ class MainActivity : FragmentActivity() {
         if (currentTab == index) {
             if (index == TAB_HOME && (homeMode != HomeMode.ROOT || browseLevel > 0 || stalkerController.level > 0)) {
                 exitToHomeRoot(focusGrid = focusTarget)
-            } else if (ZenMotion.isSmoothEnabled) {
+            } else {
                 ZenMotion.smoothScrollToTop(activeRecyclerViewForTab(index))
             }
             return
@@ -3601,7 +4088,6 @@ class MainActivity : FragmentActivity() {
         updateMobileTabVisuals(index, animateSelection = shouldAnimate)
         updateContentTopBar()
 
-        val useSmoothDebounce = ZenMotion.isSmoothEnabled && shouldAnimate
         var fadeCompleted = false
         var deferredFocusPending = false
 
@@ -3609,7 +4095,7 @@ class MainActivity : FragmentActivity() {
             resetSettingsScrollToTop()
         }
 
-        if (useSmoothDebounce) {
+        if (shouldAnimate) {
             // ViewFlipper preserves RecyclerView scroll state cleanly in memory; only restore if reset to 0
             val activeRv = activeRecyclerViewForTab(index)
             if (index != TAB_SETTINGS &&
@@ -3653,13 +4139,10 @@ class MainActivity : FragmentActivity() {
                 }
             }
         } else {
-            setFlipperChildSafely(index, prevChild = prevTab, animate = shouldAnimate) {
+            setFlipperChildSafely(index, prevChild = prevTab, animate = false) {
                 fadeCompleted = true
-                if (focusTarget && ZenMotion.isSmoothEnabled) {
-                    restoreTabFocusAfterFade(index, focusContent = true)
-                }
             }
-            dispatchTabLoad(index, focusContent = if (ZenMotion.isSmoothEnabled && shouldAnimate) false else focusTarget)
+            dispatchTabLoad(index, focusContent = focusTarget)
         }
     }
 
@@ -5963,18 +6446,14 @@ class MainActivity : FragmentActivity() {
                             m3u8Url,
                             includeLiveSessionAuth = true
                         )
-                        val proxied = if (settingsManager.isHlsProxyEnabled()) {
-                            withContext(Dispatchers.IO) {
-                                com.example.player.StalkerHlsProxyManager.prepareLiveStream(
-                                    context = applicationContext,
-                                    portal = updatedPortal,
-                                    item = target.item,
-                                    resolvedUrl = m3u8Url,
-                                    headers = headers
-                                )
-                            }
-                        } else {
-                            null
+                        val proxied = withContext(Dispatchers.IO) {
+                            com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                                context = applicationContext,
+                                portal = updatedPortal,
+                                item = target.item,
+                                resolvedUrl = m3u8Url,
+                                headers = headers
+                            )
                         }
                         val launchUrl = proxied?.proxyUrl ?: m3u8Url
                         val launchHeaders = if (proxied != null) emptyMap() else headers
@@ -6025,14 +6504,11 @@ class MainActivity : FragmentActivity() {
     ): String {
         val currentPref = settingsManager.getPreferredPlayerPackage()
         val liveM3u8 = settingsManager.isLiveM3u8Enabled()
-        val hlsProxy = settingsManager.isHlsProxyEnabled()
-        val fastRecovery = settingsManager.isFastRecoveryModeEnabled()
-        val smoothAnimations = settingsManager.isSmoothAnimationsEnabled()
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
         val query = currentSearchQuery.trim()
-        return "$currentPref|$liveM3u8|$hlsProxy|$fastRecovery|$smoothAnimations|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
+        return "$currentPref|$liveM3u8|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -6074,9 +6550,6 @@ class MainActivity : FragmentActivity() {
         }
         val currentPref = settingsManager.getPreferredPlayerPackage()
         val liveM3u8 = settingsManager.isLiveM3u8Enabled()
-        val hlsProxy = settingsManager.isHlsProxyEnabled()
-        val fastRecovery = settingsManager.isFastRecoveryModeEnabled()
-        val smoothAnimations = settingsManager.isSmoothAnimationsEnabled()
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
@@ -6088,9 +6561,6 @@ class MainActivity : FragmentActivity() {
                 newList = players,
                 currentPrefPackage = currentPref,
                 liveM3u8Enabled = liveM3u8,
-                hlsProxyEnabled = hlsProxy,
-                fastRecoveryEnabled = fastRecovery,
-                smoothAnimationsEnabled = smoothAnimations,
                 starterTab = starterTab,
                 matchSourceMode = matchSourceMode,
                 beinCategoryName = beinCatName,

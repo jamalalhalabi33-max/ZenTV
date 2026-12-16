@@ -56,9 +56,12 @@ internal class LiveLoadErrorHandlingPolicy(
             when (loadErrorInfo.errorCount) {
                 1 -> 50L
                 2 -> 150L
-                3 -> 350L
-                4 -> 700L
-                5 -> 1200L
+                3 -> 320L
+                4 -> 500L
+                5 -> 700L
+                6 -> 850L
+                7 -> 950L
+                in 8..10 -> 1000L
                 else -> C.TIME_UNSET
             }
         } else {

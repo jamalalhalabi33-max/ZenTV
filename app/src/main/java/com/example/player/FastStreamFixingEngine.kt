@@ -28,7 +28,8 @@ class FastStreamFixingEngine(
     private val isLiveStream: () -> Boolean,
     private val onSeamlessRefreshNeeded: () -> Unit,
     private val onRecoveryActionTaken: ((Long) -> Unit)? = null,
-    private val isUltraFastFixerEnabled: () -> Boolean = { false }
+    private val isUltraFastFixerEnabled: () -> Boolean = { false },
+    private val isProxiedStream: () -> Boolean = { false }
 ) {
     private val tag = "FastStreamFixingEngine"
     private val reusableWindow = Timeline.Window()
@@ -308,7 +309,7 @@ class FastStreamFixingEngine(
                 true
             }
 
-            canSeekToDefaultForward(currentPos) -> {
+            !(isProxiedStream() && consecutiveFixCount >= 1) && canSeekToDefaultForward(currentPos) -> {
                 runCatching {
                     player.seekToDefaultPosition()
                     player.play()
