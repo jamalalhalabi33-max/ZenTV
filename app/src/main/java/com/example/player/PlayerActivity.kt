@@ -270,6 +270,14 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
 
+            val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            val isTv = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(this)
+            val resizeMode = if (isLandscape && !isTv) {
+                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
+            } else {
+                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+
             val pv = if (useTextureView) {
                 PlayerView(this).apply {
                     id = R.id.vod_player_view
@@ -282,13 +290,12 @@ class PlayerActivity : AppCompatActivity() {
                     isFocusableInTouchMode = true
                     keepScreenOn = true
                     useController = false
+                    setResizeMode(resizeMode)
                 }
             } else {
-                layoutInflater.inflate(R.layout.view_vod_player_surface, container, false) as PlayerView
-            }.apply {
-                useController = false
-                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                setShutterBackgroundColor(Color.TRANSPARENT)
+                (layoutInflater.inflate(R.layout.view_vod_player_surface, container, false) as PlayerView).apply {
+                    setResizeMode(resizeMode)
+                }
             }
             vodPlayerView = pv
             container.addView(pv, 0)
@@ -460,6 +467,14 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
 
+            val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            val isTv = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(this)
+            val resizeMode = if (isLandscape && !isTv) {
+                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
+            } else {
+                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+
             val pv = if (useTextureView) {
                 PlayerView(this).apply {
                     id = R.id.vod_player_view
@@ -473,11 +488,13 @@ class PlayerActivity : AppCompatActivity() {
                     keepScreenOn = true
                     useController = false
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setResizeMode(resizeMode)
                 }
             } else {
                 (layoutInflater.inflate(R.layout.view_vod_player_surface, container, false) as PlayerView).apply {
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     setShutterBackgroundColor(Color.TRANSPARENT)
+                    setResizeMode(resizeMode)
                 }
             }
             vodPlayerView = pv
