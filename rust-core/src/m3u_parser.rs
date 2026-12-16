@@ -32,13 +32,14 @@ impl M3uStreamParser {
         out.extend_from_slice(&0u32.to_be_bytes()); // count placeholder
         let mut count = 0u32;
 
-        self.line_buf.extend_from_slice(chunk);
+        let mut buf = std::mem::take(&mut self.line_buf);
+        buf.extend_from_slice(chunk);
         let mut line_start = 0usize;
-        let len = self.line_buf.len();
+        let len = buf.len();
 
         for i in 0..len {
-            if self.line_buf[i] == b'\n' {
-                let raw_line = &self.line_buf[line_start..i];
+            if buf[i] == b'\n' {
+                let raw_line = &buf[line_start..i];
                 if self.process_raw_line(raw_line, &mut out) {
                     count += 1;
                 }
@@ -47,8 +48,9 @@ impl M3uStreamParser {
         }
 
         if line_start > 0 {
-            self.line_buf.drain(0..line_start);
+            buf.drain(0..line_start);
         }
+        self.line_buf = buf;
 
         out[0..4].copy_from_slice(&count.to_be_bytes());
         out
