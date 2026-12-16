@@ -18,6 +18,8 @@ android {
     targetSdk = 36
     versionCode = 1
     versionName = "1.0"
+    val rustBackendEnabled = project.findProperty("rustBackend")?.toString()?.toBoolean() ?: false
+    buildConfigField("boolean", "RUST_BACKEND_ENABLED", rustBackendEnabled.toString())
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

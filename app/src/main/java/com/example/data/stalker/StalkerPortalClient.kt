@@ -4,6 +4,7 @@ import android.net.Uri
 import android.util.Base64
 import android.util.JsonReader
 import android.util.JsonToken
+import com.stalkerhek.tv.engine.RustEngineBridge
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -2822,6 +2823,22 @@ class StalkerPortalClient(
         }
     }
 
+    private fun storeCookiesFromJson(url: String, cookiesObj: JSONObject?) {
+        if (cookiesObj == null) return
+        val host = extractHostKey(url)
+        if (host.isEmpty()) return
+        val keys = cookiesObj.keys()
+        if (!keys.hasNext()) return
+        val jar = hostSessionCookies.getOrPut(host) { ConcurrentHashMap() }
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val v = cookiesObj.optString(k, "").trim()
+            if (k.isNotEmpty() && v.isNotEmpty() && !v.equals("deleted", ignoreCase = true)) {
+                jar[k] = v
+            }
+        }
+    }
+
     private fun executeGet(
         baseUrl: String,
         params: Map<String, String>,
@@ -2836,12 +2853,43 @@ class StalkerPortalClient(
             }
         }
         val fullUrl = "$baseUrl$sep$query"
-        val reqBuilder = Request.Builder().url(fullUrl).get()
+        val cleanHeaders = LinkedHashMap<String, String>(headers.size)
         for ((k, v) in headers) {
             val cleanVal = sanitizeHeaderValue(v)
             if (k.isNotBlank() && cleanVal.isNotEmpty()) {
-                reqBuilder.header(k, cleanVal)
+                cleanHeaders[k] = cleanVal
             }
+        }
+
+        if (RustEngineBridge.isFullRustBackendActive) {
+            val headersJson = JSONObject(cleanHeaders as Map<*, *>).toString()
+            val rawJson = RustEngineBridge.safeHttpGetJson(fullUrl, headersJson, 20_000)
+            if (!rawJson.isNullOrBlank()) {
+                val res = JSONObject(rawJson)
+                val cookiesObj = res.optJSONObject("cookies")
+                storeCookiesFromJson(baseUrl, cookiesObj)
+                val finalUrl = res.optString("finalUrl", "")
+                if (finalUrl.isNotBlank()) {
+                    storeCookiesFromJson(finalUrl, cookiesObj)
+                }
+                val body = res.optString("body", "")
+                if (res.optBoolean("ok", false)) {
+                    return body
+                }
+                val status = res.optInt("status", 0)
+                if (status > 0 && body.isBlank()) {
+                    throw IllegalStateException("HTTP $status")
+                }
+                val errMsg = res.optString("error", "")
+                if (status == 0 && errMsg.isNotBlank()) {
+                    throw java.io.IOException(errMsg)
+                }
+            }
+        }
+
+        val reqBuilder = Request.Builder().url(fullUrl).get()
+        for ((k, cleanVal) in cleanHeaders) {
+            reqBuilder.header(k, cleanVal)
         }
         httpClient.newCall(reqBuilder.build()).execute().use { resp ->
             storeCookiesFromResponse(baseUrl, resp.headers)

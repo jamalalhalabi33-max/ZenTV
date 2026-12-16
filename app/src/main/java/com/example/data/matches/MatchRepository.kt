@@ -3,6 +3,7 @@ package com.example.data.matches
 import android.net.Uri
 import android.util.Base64
 import com.example.player.FastDns
+import com.stalkerhek.tv.engine.RustEngineBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -15,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
@@ -62,6 +64,19 @@ object MatchRepository {
 
     suspend fun fetchTodayMatches(): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
         runCatching {
+            if (RustEngineBridge.isFullRustBackendActive) {
+                val rawJson = RustEngineBridge.safeFetchTodayMatches(BASE_URL)
+                if (!rawJson.isNullOrBlank()) {
+                    val root = JSONObject(rawJson)
+                    if (root.optBoolean("ok", false)) {
+                        val matches = sportMatchesFromJsonArray(root.optJSONArray("matches"))
+                        TeamLogoMatcher.recordLogos(matches)
+                        return@runCatching matches
+                    }
+                    val err = root.optString("error", "")
+                    if (err.isNotBlank()) throw IOException(err)
+                }
+            }
             val html = fetchHtml(BASE_URL, BASE_URL)
             val matches = MatchHtmlParser.parseTodayMatches(html)
             TeamLogoMatcher.recordLogos(matches)
@@ -73,10 +88,89 @@ object MatchRepository {
         watchUrl: String,
         externalMatchId: String = ""
     ): MatchStreamResult = withContext(Dispatchers.IO) {
+        if (RustEngineBridge.isFullRustBackendActive) {
+            val rawJson = RustEngineBridge.safeResolveMatchStreams(watchUrl, externalMatchId)
+            if (!rawJson.isNullOrBlank()) {
+                val parsed = runCatching { matchStreamResultFromJson(JSONObject(rawJson)) }.getOrNull()
+                if (parsed != null) return@withContext parsed
+            }
+        }
         MatchStreamResolver.resolve(
             watchUrl = watchUrl,
             externalMatchId = externalMatchId,
             fetcher = { url, referer -> fetchHtml(url, referer) }
+        )
+    }
+
+    internal fun optNullableString(obj: JSONObject, key: String): String? {
+        if (!obj.has(key) || obj.isNull(key)) return null
+        val v = obj.opt(key) ?: return null
+        if (v === JSONObject.NULL) return null
+        return v.toString().takeIf { it.isNotBlank() }
+    }
+
+    internal fun sportMatchesFromJsonArray(arr: JSONArray?): List<SportMatch> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val list = ArrayList<SportMatch>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val statusStr = o.optString("status", "NOT_STARTED")
+            val status = runCatching { MatchStatus.valueOf(statusStr) }.getOrDefault(MatchStatus.NOT_STARTED)
+            list.add(
+                SportMatch(
+                    id = o.optString("id"),
+                    externalMatchId = o.optString("externalMatchId"),
+                    homeName = o.optString("homeName"),
+                    awayName = o.optString("awayName"),
+                    homeLogo = o.optString("homeLogo"),
+                    awayLogo = o.optString("awayLogo"),
+                    homeScore = optNullableString(o, "homeScore"),
+                    awayScore = optNullableString(o, "awayScore"),
+                    rawTimeText = o.optString("rawTimeText"),
+                    startEpochMs = o.optLong("startEpochMs", 0L),
+                    localTimeText = o.optString("localTimeText"),
+                    status = status,
+                    watchUrl = o.optString("watchUrl"),
+                    stopEpochMs = o.optLong("stopEpochMs", 0L),
+                    beinChannelNumber = o.optInt("beinChannelNumber", 0),
+                    channelLabel = o.optString("channelLabel"),
+                    leagueName = o.optString("leagueName")
+                )
+            )
+        }
+        return list
+    }
+
+    private fun matchStreamResultFromJson(root: JSONObject): MatchStreamResult {
+        val serversArr = root.optJSONArray("servers")
+        val servers = ArrayList<MatchServer>(serversArr?.length() ?: 0)
+        if (serversArr != null) {
+            for (i in 0 until serversArr.length()) {
+                val s = serversArr.optJSONObject(i) ?: continue
+                val fbArr = s.optJSONArray("fallbackUrls")
+                val fallbacks = ArrayList<String>(fbArr?.length() ?: 0)
+                if (fbArr != null) {
+                    for (j in 0 until fbArr.length()) {
+                        val u = fbArr.optString(j).trim()
+                        if (u.isNotEmpty()) fallbacks.add(u)
+                    }
+                }
+                servers.add(
+                    MatchServer(
+                        name = s.optString("name", "Server ${i + 1}"),
+                        streamUrl = s.optString("streamUrl"),
+                        fallbackUrls = fallbacks,
+                        referer = s.optString("referer"),
+                        origin = s.optString("origin"),
+                        isHls = s.optBoolean("isHls", true)
+                    )
+                )
+            }
+        }
+        return MatchStreamResult(
+            servers = servers,
+            watchUrl = root.optString("watchUrl"),
+            errorMessage = optNullableString(root, "errorMessage")
         )
     }
 

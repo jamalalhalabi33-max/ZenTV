@@ -1,8 +1,8 @@
 [package]
 name = "stalkerhek-engine"
-version = "1.1.0"
+version = "2.0.0"
 edition = "2021"
-description = "Stalker IPTV portal and continuous HLS live proxy engine"
+description = "ZenTV full Rust backend engine: M3U parser, search, matches, beIN EPG, Stalker client, DoH DNS, and continuous live HLS proxy"
 
 [lib]
 crate-type = ["lib", "cdylib"]
@@ -14,7 +14,7 @@ android = ["jni", "android_logger", "log"]
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync", "io-util", "macros"] }
 axum = { version = "0.7" }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "gzip", "deflate"] }
 futures-util = "0.3"
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }
@@ -22,12 +22,18 @@ serde_json = "1"
 tracing = { version = "0.1", features = ["log"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
+regex = "1"
+unicode-normalization = "0.1"
+flate2 = { version = "1.0", default-features = false, features = ["rust_backend"] }
+md-5 = "0.10"
+sha2 = "0.10"
+chrono = { version = "0.4.38", default-features = false, features = ["clock", "std"] }
 jni = { version = "0.21", optional = true }
 android_logger = { version = "0.14", optional = true }
 log = { version = "0.4", optional = true }
 
 [profile.release]
-opt-level = "s"
+opt-level = 3
 lto = "thin"
 codegen-units = 1
 strip = "symbols"

@@ -976,7 +976,7 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `live tv extension=m3u8 switch converts extension=ts only on Live TV and ZeroStreamEngine sets HLS mime`() {
+    fun `live stream m3u8 rewrite defaults OFF unless forced for beIN and ZeroStreamEngine sets HLS mime`() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val sm = com.example.data.settings.SettingsManager(context)
         sm.setPreferredPlayer(sm.getInstalledVideoPlayers().first { it.isBuiltIn })
@@ -986,40 +986,28 @@ class ExampleRobolectricTest {
         val nonTsLiveUrl = "http://cdn.example.tv/live/stream_99.ts"
         val vodTsParamUrl = "http://main.light-ott.net:80/play/movie.php?mac=A0:BB:3E:02:40:2B&stream=555&extension=ts&play_token=vodTok"
 
-        // First startup defaults M3U8 ON and converts both extension=ts and numeric Xtream .ts paths
-        assertTrue(sm.isLiveM3u8Enabled())
+        // Default playback keeps extension=ts and numeric .ts paths untouched unless forceLiveM3u8=true
+        assertEquals(liveTsUrl, sm.buildStreamIntent(liveTsUrl, isVod = false)?.dataString)
+        assertEquals(xtreamNumericTs, sm.buildStreamIntent(xtreamNumericTs, isVod = false)?.dataString)
+
         val expectedConverted = "http://main.light-ott.net:80/play/live.php?mac=A0:BB:3E:02:40:2B&stream=1141382&extension=m3u8&play_token=i6n5CjcEVj"
-        assertEquals(expectedConverted, sm.buildStreamIntent(liveTsUrl, isVod = false)?.dataString)
+        val forcedLive = sm.buildStreamIntent(liveTsUrl, isVod = false, forceLiveM3u8 = true)?.dataString
+        assertEquals(expectedConverted, forcedLive)
         assertEquals(
             "http://panel.example.tv:8080/live/user1/pass1/9921.m3u8",
-            sm.buildStreamIntent(xtreamNumericTs, isVod = false)?.dataString
+            sm.buildStreamIntent(xtreamNumericTs, isVod = false, forceLiveM3u8 = true)?.dataString
         )
-
-        // Toggled OFF keeps extension=ts unless forceLiveM3u8=true (Matches beIN source mode)
-        sm.setLiveM3u8Enabled(false)
-        assertFalse(sm.isLiveM3u8Enabled())
-        assertEquals(liveTsUrl, sm.buildStreamIntent(liveTsUrl, isVod = false)?.dataString)
-        assertEquals(
-            expectedConverted,
-            sm.buildStreamIntent(liveTsUrl, isVod = false, forceLiveM3u8 = true)?.dataString
-        )
-
-        // Toggled ON replaces extension=ts -> extension=m3u8 on Live TV only
-        sm.setLiveM3u8Enabled(true)
-        assertTrue(sm.isLiveM3u8Enabled())
-        val convertedLive = sm.buildStreamIntent(liveTsUrl, isVod = false)?.dataString
-        assertEquals(expectedConverted, convertedLive)
-        // Non-numeric path without query ts param stays untouched
-        assertEquals(nonTsLiveUrl, sm.buildStreamIntent(nonTsLiveUrl, isVod = false)?.dataString)
+        // Non-numeric path without query ts param stays untouched even when forced
+        assertEquals(nonTsLiveUrl, sm.buildStreamIntent(nonTsLiveUrl, isVod = false, forceLiveM3u8 = true)?.dataString)
         // VOD movie/show never converts to m3u8
-        assertEquals(vodTsParamUrl, sm.buildStreamIntent(vodTsParamUrl, isVod = true)?.dataString)
+        assertEquals(vodTsParamUrl, sm.buildStreamIntent(vodTsParamUrl, isVod = true, forceLiveM3u8 = true)?.dataString)
 
         // ZeroStreamEngine recognizes query extension=m3u8 as HLS
         val engine = com.example.player.ZeroStreamEngine(
             context = context,
             settings = com.example.settings.SettingsManager(context).getSettings()
         )
-        val hlsMediaItem = engine.buildMediaItem(android.net.Uri.parse(convertedLive!!))
+        val hlsMediaItem = engine.buildMediaItem(android.net.Uri.parse(forcedLive!!))
         assertEquals(
             androidx.media3.common.MimeTypes.APPLICATION_M3U8,
             hlsMediaItem.localConfiguration?.mimeType
@@ -6229,21 +6217,18 @@ class ExampleRobolectricTest {
 
 
     @Test
-    fun `Settings use renamed sections, spring switches, dim footnotes, grouped dividers, and sheet slide pickers`() {
+    fun `Settings keep only Player and General sections without Video or Live stream mode`() {
         val context = androidx.appcompat.view.ContextThemeWrapper(
             ApplicationProvider.getApplicationContext(),
             R.style.Theme_ZenTV
         )
         val settings = com.example.data.settings.SettingsManager(context)
-        var toggledM3u8 = false
         val adapter = com.example.ui.adapter.PlayerAdapter(
-            onPlayerSelected = {},
-            onLiveM3u8Toggled = { toggledM3u8 = it }
+            onPlayerSelected = {}
         )
         adapter.submitData(
             newList = settings.getInstalledVideoPlayers(),
             currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
-            liveM3u8Enabled = false,
             starterTab = com.example.data.settings.StarterTab.FAVORITES,
             matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT
         )
@@ -6262,7 +6247,6 @@ class ExampleRobolectricTest {
         val headers = mutableListOf<String>()
         val footers = mutableListOf<String>()
         val rowTitles = mutableListOf<String>()
-        var m3u8View: android.view.View? = null
         var starterView: android.view.View? = null
         var hasRemovedFeature = false
         for (i in 0 until rv.childCount) {
@@ -6277,37 +6261,15 @@ class ExampleRobolectricTest {
                 rowTitles.add(it.text.toString())
             }
             when (child.tag) {
-                "setting_live_m3u8" -> m3u8View = child
                 "setting_starter_tab" -> starterView = child
-                "setting_frame_blending", "setting_frame_interpolation", "setting_gemini_logo_ai" -> hasRemovedFeature = true
+                "setting_live_m3u8", "setting_frame_blending", "setting_frame_interpolation", "setting_gemini_logo_ai" -> hasRemovedFeature = true
             }
         }
 
-        assertEquals(listOf("Player", "Video", "General"), headers)
-        assertEquals(3, footers.size)
-        assertFalse("Video footer must not mention m3u8", footers[1].contains("m3u8", ignoreCase = true))
-        assertTrue("Video footer must keep HLS and MPEG-TS", footers[1].contains("HLS") && footers[1].contains("MPEG-TS"))
-        assertTrue(rowTitles.containsAll(listOf("Live stream mode", "Start screen", "Match source")))
-        assertFalse("Removed AI/frame interpolation settings must not exist", hasRemovedFeature)
-
-        val switchView = m3u8View!!.findViewById<com.example.ui.view.ZenSpringSwitch>(R.id.sw_setting_toggle)
-        assertEquals(android.view.View.VISIBLE, switchView.visibility)
-        assertFalse(switchView.isChecked)
-
-        // Toggle OFF -> ON
-        m3u8View.performClick()
-        assertTrue(toggledM3u8)
-        assertTrue(switchView.isChecked)
-
-        // Immediate phantom bounce click must be ignored so switch stays cleanly at its new state
-        m3u8View.performClick()
-        assertTrue("Bounce click must not revert switch", toggledM3u8)
-
-        // Advance past debounce and toggle ON -> OFF (closing bug check)
-        org.robolectric.shadows.ShadowLooper.idleMainLooper(250, java.util.concurrent.TimeUnit.MILLISECONDS)
-        m3u8View.performClick()
-        assertFalse("Switch must close cleanly when clicked again", toggledM3u8)
-        assertFalse(switchView.isChecked)
+        assertEquals(listOf("Player", "General"), headers)
+        assertEquals(2, footers.size)
+        assertTrue(rowTitles.containsAll(listOf("Start screen", "Match source")))
+        assertFalse("Removed Live stream mode / Video / AI settings must not exist", hasRemovedFeature)
 
         // Starter row belongs to a multi-row group -> shows inset hairline divider above Match source
         val starterDivider = starterView!!.findViewById<android.view.View>(R.id.v_settings_divider)

@@ -6,6 +6,14 @@ pub mod filter;
 pub mod api;
 pub mod mag;
 pub mod dns;
+pub mod search;
+pub mod m3u_parser;
+pub mod http_bridge;
+pub mod matches;
+pub mod bein_epg;
+pub mod playback;
+pub mod data_store;
+pub mod memory;
 
 #[cfg(feature = "android")]
 pub mod jni_bridge;

@@ -2097,14 +2097,11 @@ class StalkerController(
         progressLoading.visibility = View.VISIBLE
         activity.lifecycleScope.launch {
             try {
-                val appSettings = com.example.data.settings.SettingsManager(activity)
-                val preferLiveM3u8 = item.mediaType == com.example.data.stalker.StalkerMediaType.ITV &&
-                    appSettings.isLiveM3u8Enabled()
                 val (updatedPortal, streamUrl) = withContext(Dispatchers.IO) {
                     stalkerClient.resolvePlaybackUrl(
                         portal = portal,
                         item = item,
-                        preferLiveM3u8 = preferLiveM3u8
+                        preferLiveM3u8 = false
                     ) { hs ->
                         db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
                     }
@@ -2121,11 +2118,7 @@ class StalkerController(
                 val isVod = item.kind == StalkerItemKind.MOVIE ||
                     item.kind == StalkerItemKind.EPISODE ||
                     item.mediaType != StalkerMediaType.ITV
-                val effectiveUpstreamUrl = if (!isVod) {
-                    appSettings.applyLiveM3u8Preference(streamUrl, isVod = false)
-                } else {
-                    streamUrl
-                }
+                val effectiveUpstreamUrl = streamUrl
                 val headers = StalkerPortalClient.buildStreamPlaybackHeaders(
                     portal = updatedPortal,
                     streamUrl = effectiveUpstreamUrl,
@@ -2651,12 +2644,10 @@ class StalkerController(
             val resolvedUrl = withContext(Dispatchers.IO) {
                 val p = portal ?: db.getStalkerPortalById(item.portalId)
                 if (p != null) {
-                    val preferLiveM3u8 = item.mediaType == StalkerMediaType.ITV &&
-                        com.example.data.settings.SettingsManager(activity).isLiveM3u8Enabled()
                     val (updatedPortal, url) = stalkerClient.resolvePlaybackUrl(
                         portal = p,
                         item = item,
-                        preferLiveM3u8 = preferLiveM3u8
+                        preferLiveM3u8 = false
                     ) { hs ->
                         db.updateStalkerPortalSession(p.id, hs.endpointUrl, hs.token, hs.stbModel)
                     }

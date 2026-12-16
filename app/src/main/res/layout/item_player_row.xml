@@ -63,13 +63,6 @@
             android:textStyle="bold"
             android:visibility="gone" />
 
-        <com.example.ui.view.ZenSpringSwitch
-            android:id="@+id/sw_setting_toggle"
-            android:layout_width="48dp"
-            android:layout_height="28dp"
-            android:layout_marginStart="8dp"
-            android:visibility="gone" />
-
         <ImageView
             android:id="@+id/iv_setting_check"
             android:layout_width="22dp"

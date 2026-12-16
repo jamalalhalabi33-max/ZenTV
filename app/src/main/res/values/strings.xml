@@ -36,16 +36,13 @@
     <string name="empty_search_sub">Try another search or clear the filter.</string>
     <string name="player_built_in">Built-in Player</string>
     <string name="player_system_default">System Default</string>
-    <string name="setting_live_m3u8_title">Live stream mode</string>
     <string name="setting_starter_tab_title">Start screen</string>
     <string name="starter_tab_dialog_title">Start screen</string>
     <string name="action_save">Save</string>
     <string name="gemini_btn_cancel">Cancel</string>
     <string name="settings_section_playback">Player</string>
-    <string name="settings_section_video">Video</string>
     <string name="settings_section_general">General</string>
     <string name="settings_footer_playback">Use the built-in player or open streams in another app.</string>
-    <string name="settings_footer_video">Switch live streams between HLS and MPEG-TS.</string>
     <string name="settings_footer_general">Pick your opening tab and match feed.</string>
     <string name="vod_error_playback">Couldn\'t play this video</string>
     <string name="vod_soundtrack">Audio</string>

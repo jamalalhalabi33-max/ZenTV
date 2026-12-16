@@ -2908,10 +2908,6 @@ class MainActivity : FragmentActivity() {
                 settingsManager.setPreferredPlayer(selectedPlayer)
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
-            onLiveM3u8Toggled = { enabled ->
-                settingsManager.setLiveM3u8Enabled(enabled)
-                lastRenderedSettingsKey = buildCurrentSettingsKey()
-            },
             onStarterTabClick = { showStarterTabPickerDialog() },
             onMatchSourceClick = { showMatchesSourcePickerDialog() }
         )
@@ -5708,12 +5704,10 @@ class MainActivity : FragmentActivity() {
                 val portal = resolved?.first?.let { db.getStalkerPortalById(it) }
                 val item = resolved?.second
                 if (portal != null && item != null) {
-                    val preferLiveM3u8 = item.mediaType == com.example.data.stalker.StalkerMediaType.ITV &&
-                        settingsManager.isLiveM3u8Enabled()
                     val (updatedPortal, url) = StalkerPortalClient().resolvePlaybackUrl(
                         portal = portal,
                         item = item,
-                        preferLiveM3u8 = preferLiveM3u8
+                        preferLiveM3u8 = false
                     ) { hs ->
                         db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
                     }
@@ -5896,12 +5890,10 @@ class MainActivity : FragmentActivity() {
                     isFavorite = true
                 )
                 if (portal != null) {
-                    val preferLiveM3u8 = fav.mediaType == com.example.data.stalker.StalkerMediaType.ITV &&
-                        settingsManager.isLiveM3u8Enabled()
                     val (_, url) = StalkerPortalClient().resolvePlaybackUrl(
                         portal = portal,
                         item = item,
-                        preferLiveM3u8 = preferLiveM3u8
+                        preferLiveM3u8 = false
                     ) { hs ->
                         db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
                     }
@@ -6503,12 +6495,11 @@ class MainActivity : FragmentActivity() {
         players: List<com.example.data.model.VideoPlayerApp> = cachedPlayersList.orEmpty()
     ): String {
         val currentPref = settingsManager.getPreferredPlayerPackage()
-        val liveM3u8 = settingsManager.isLiveM3u8Enabled()
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
         val query = currentSearchQuery.trim()
-        return "$currentPref|$liveM3u8|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
+        return "$currentPref|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -6549,7 +6540,6 @@ class MainActivity : FragmentActivity() {
             cachedPlayersList = it
         }
         val currentPref = settingsManager.getPreferredPlayerPackage()
-        val liveM3u8 = settingsManager.isLiveM3u8Enabled()
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
@@ -6560,7 +6550,6 @@ class MainActivity : FragmentActivity() {
             playerAdapter.submitData(
                 newList = players,
                 currentPrefPackage = currentPref,
-                liveM3u8Enabled = liveM3u8,
                 starterTab = starterTab,
                 matchSourceMode = matchSourceMode,
                 beinCategoryName = beinCatName,
@@ -7068,6 +7057,7 @@ class MainActivity : FragmentActivity() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         TvImageLoader.get(this).trimMemory(level)
+        com.stalkerhek.tv.engine.RustEngineBridge.safeTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL

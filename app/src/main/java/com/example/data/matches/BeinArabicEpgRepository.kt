@@ -3,6 +3,7 @@ package com.example.data.matches
 import android.content.Context
 import android.content.SharedPreferences
 import com.example.player.FastDns
+import com.stalkerhek.tv.engine.RustEngineBridge
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -278,6 +279,14 @@ object BeinArabicEpgRepository {
         val schedule = ensureSchedule(nowMs)
         if (schedule.isEmpty()) return@withContext null
 
+        if (RustEngineBridge.isFullRustBackendActive) {
+            val ch = RustEngineBridge.safeFindBeinChannelForMatch(
+                sportMatchToJson(match).toString(),
+                scheduleToJsonArray(schedule).toString()
+            )
+            if (ch != null && ch in 1..9) return@withContext ch
+        }
+
         var bestChannel: Int? = null
         var bestScore = -1
 
@@ -302,6 +311,18 @@ object BeinArabicEpgRepository {
     ): List<SportMatch> = withContext(Dispatchers.IO) {
         if (defaultMatches.isEmpty()) return@withContext emptyList()
         val schedule = ensureSchedule(nowMs)
+
+        if (RustEngineBridge.isFullRustBackendActive && schedule.isNotEmpty()) {
+            val mArr = JSONArray().apply { defaultMatches.forEach { put(sportMatchToJson(it)) } }
+            val sArr = scheduleToJsonArray(schedule)
+            val annotatedJson = RustEngineBridge.safeAnnotateMatchesForBeinMode(mArr.toString(), sArr.toString())
+            if (!annotatedJson.isNullOrBlank()) {
+                val parsed = runCatching { MatchRepository.sportMatchesFromJsonArray(JSONArray(annotatedJson)) }.getOrNull()
+                if (parsed != null && parsed.size == defaultMatches.size) {
+                    return@withContext parsed
+                }
+            }
+        }
 
         val annotated = ArrayList<SportMatch>(defaultMatches.size)
         for (match in defaultMatches) {
@@ -339,6 +360,12 @@ object BeinArabicEpgRepository {
         clicked: SportMatch,
         candidate: BeinChannelMatchEntry
     ): Int {
+        if (RustEngineBridge.isFullRustBackendActive) {
+            RustEngineBridge.safeComputeMatchSimilarity(
+                sportMatchToJson(clicked).toString(),
+                beinEntryToJson(candidate).toString()
+            )?.let { return it }
+        }
         val homeA = clicked.homeName
         val awayA = clicked.awayName
         val homeB = candidate.homeName
@@ -406,6 +433,9 @@ object BeinArabicEpgRepository {
         val hintB = FootballTeamLogoResolver.lookupWikipediaTitleHint(nameB)
         if (hintA != null && hintB != null && hintA.equals(hintB, ignoreCase = true)) {
             return true
+        }
+        if (RustEngineBridge.isFullRustBackendActive) {
+            RustEngineBridge.safeIsSameTeam(nameA, nameB)?.let { return it }
         }
 
         // 2. Normalized team names
@@ -673,17 +703,34 @@ object BeinArabicEpgRepository {
 
     private fun fetchYallakoraMatches(nowMs: Long): List<BeinChannelMatchEntry> {
         val targetUrl = yallakoraUrlOverride?.takeIf { it.isNotBlank() } ?: YALLAKORA_URL
-        val req = Request.Builder()
-            .url(targetUrl)
-            .cacheControl(CacheControl.FORCE_NETWORK)
-            .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
-            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            .header("Accept-Language", "ar,en-US;q=0.8,en;q=0.6")
-            .build()
+        val html = if (RustEngineBridge.isFullRustBackendActive && yallakoraUrlOverride.isNullOrBlank()) {
+            val headersJson = JSONObject(
+                mapOf(
+                    "User-Agent" to MatchRepository.DEFAULT_USER_AGENT,
+                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language" to "ar,en-US;q=0.8,en;q=0.6"
+                )
+            ).toString()
+            val raw = RustEngineBridge.safeHttpGetJson(targetUrl, headersJson, 12_000)
+            if (!raw.isNullOrBlank()) {
+                val res = JSONObject(raw)
+                if (res.optBoolean("ok", false)) res.optString("body", "") else ""
+            } else {
+                ""
+            }
+        } else {
+            val req = Request.Builder()
+                .url(targetUrl)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "ar,en-US;q=0.8,en;q=0.6")
+                .build()
 
-        val html = epgClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return emptyList()
-            resp.body?.string().orEmpty()
+            epgClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                resp.body?.string().orEmpty()
+            }
         }
         if (html.isBlank()) return emptyList()
         return parseYallakoraHtml(html, nowMs).map { m ->
@@ -700,6 +747,13 @@ object BeinArabicEpgRepository {
 
     internal fun parseYallakoraHtml(html: String, nowMs: Long): List<SportMatch> {
         if (html.isBlank()) return emptyList()
+        if (RustEngineBridge.isFullRustBackendActive) {
+            val json = RustEngineBridge.safeParseYallakoraMatches(html, nowMs)
+            if (!json.isNullOrBlank()) {
+                val parsed = runCatching { MatchRepository.sportMatchesFromJsonArray(JSONArray(json)) }.getOrNull()
+                if (parsed != null) return parsed
+            }
+        }
         val matches = ArrayList<SportMatch>()
         val seen = HashSet<String>()
         var currentLeague = ""
@@ -839,6 +893,14 @@ object BeinArabicEpgRepository {
         dayEndMs: Long,
         nowMs: Long
     ): List<BeinChannelMatchEntry> = coroutineScope {
+        if (RustEngineBridge.isFullRustBackendActive) {
+            val urlsJson = JSONArray(PRIMARY_EPG_URLS).toString()
+            val json = RustEngineBridge.safeFetchAndParseBeinXmltv(urlsJson, dayStartMs, dayEndMs)
+            if (!json.isNullOrBlank()) {
+                val parsed = runCatching { beinEntriesFromJsonArray(JSONArray(json)) }.getOrNull()
+                if (parsed != null && parsed.isNotEmpty()) return@coroutineScope parsed
+            }
+        }
         val winner = CompletableDeferred<List<BeinChannelMatchEntry>>()
         var lastError: Throwable? = null
         val jobs = PRIMARY_EPG_URLS.map { url ->
@@ -1239,5 +1301,57 @@ object BeinArabicEpgRepository {
             }
         }
         return sb.toString()
+    }
+
+    private fun sportMatchToJson(m: SportMatch): JSONObject = JSONObject().apply {
+        put("id", m.id)
+        put("externalMatchId", m.externalMatchId)
+        put("homeName", m.homeName)
+        put("awayName", m.awayName)
+        put("homeLogo", m.homeLogo)
+        put("awayLogo", m.awayLogo)
+        put("homeScore", m.homeScore ?: JSONObject.NULL)
+        put("awayScore", m.awayScore ?: JSONObject.NULL)
+        put("rawTimeText", m.rawTimeText)
+        put("startEpochMs", m.startEpochMs)
+        put("localTimeText", m.localTimeText)
+        put("status", m.status.name)
+        put("watchUrl", m.watchUrl)
+        put("stopEpochMs", m.stopEpochMs)
+        put("beinChannelNumber", m.beinChannelNumber)
+        put("channelLabel", m.channelLabel)
+        put("leagueName", m.leagueName)
+    }
+
+    private fun beinEntryToJson(e: BeinChannelMatchEntry): JSONObject = JSONObject().apply {
+        put("homeName", e.homeName)
+        put("awayName", e.awayName)
+        put("channelNumber", e.channelNumber)
+        put("startEpochMs", e.startEpochMs)
+        put("stopEpochMs", e.stopEpochMs)
+        put("rawTitle", e.rawTitle)
+        put("leagueName", e.leagueName)
+    }
+
+    private fun scheduleToJsonArray(schedule: List<BeinChannelMatchEntry>): JSONArray =
+        JSONArray().apply { schedule.forEach { put(beinEntryToJson(it)) } }
+
+    private fun beinEntriesFromJsonArray(arr: JSONArray): List<BeinChannelMatchEntry> {
+        val out = ArrayList<BeinChannelMatchEntry>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            out.add(
+                BeinChannelMatchEntry(
+                    homeName = o.optString("homeName"),
+                    awayName = o.optString("awayName"),
+                    channelNumber = o.optInt("channelNumber"),
+                    startEpochMs = o.optLong("startEpochMs"),
+                    stopEpochMs = o.optLong("stopEpochMs"),
+                    rawTitle = o.optString("rawTitle"),
+                    leagueName = o.optString("leagueName")
+                )
+            )
+        }
+        return out
     }
 }

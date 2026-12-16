@@ -17,7 +17,6 @@ import com.example.data.search.SearchMatcher
 import com.example.data.settings.MatchSourceMode
 import com.example.data.settings.StarterTab
 import com.example.ui.util.FocusUtils
-import com.example.ui.view.ZenSpringSwitch
 
 enum class SettingsGroupPosition {
     SINGLE,
@@ -35,11 +34,6 @@ sealed class PlayerListRow {
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.SINGLE
     ) : PlayerListRow()
 
-    data class LiveM3u8Setting(
-        val enabled: Boolean,
-        val groupPos: SettingsGroupPosition = SettingsGroupPosition.SINGLE
-    ) : PlayerListRow()
-
     data class StarterTabSetting(
         val starterTab: StarterTab,
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.TOP
@@ -54,7 +48,6 @@ sealed class PlayerListRow {
 
 class PlayerAdapter(
     private val onPlayerSelected: (VideoPlayerApp) -> Unit,
-    private val onLiveM3u8Toggled: (Boolean) -> Unit = {},
     private val onStarterTabClick: () -> Unit = {},
     private val onMatchSourceClick: () -> Unit = {}
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
@@ -62,7 +55,6 @@ class PlayerAdapter(
     private val items = mutableListOf<PlayerListRow>()
     private var rawPlayers: List<VideoPlayerApp> = emptyList()
     private var selectedPackage: String? = null
-    private var liveM3u8Enabled: Boolean = false
     private var starterTab: StarterTab = StarterTab.FAVORITES
     private var matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT
     private var beinCategoryName: String = ""
@@ -76,7 +68,6 @@ class PlayerAdapter(
 
     companion object {
         private const val VIEW_TYPE_PLAYER = 0
-        private const val VIEW_TYPE_SETTING_M3U8 = 1
         private const val VIEW_TYPE_SETTING_STARTER_TAB = 4
         private const val VIEW_TYPE_SETTING_MATCH_SOURCE = 5
         private const val VIEW_TYPE_HEADER = 6
@@ -85,7 +76,6 @@ class PlayerAdapter(
 
         const val TAG_PLAYER_BUILTIN = "setting_player_builtin"
         const val TAG_PLAYER_DEFAULT = "setting_player_default"
-        const val TAG_LIVE_M3U8 = "setting_live_m3u8"
         const val TAG_STARTER_TAB = "setting_starter_tab"
         const val TAG_MATCH_SOURCE = "setting_matches_source"
 
@@ -100,7 +90,6 @@ class PlayerAdapter(
                 }
                 (3L shl 32) or (key.hashCode().toLong() and 0xFFFFFFFFL)
             }
-            is PlayerListRow.LiveM3u8Setting -> 4L shl 32
             is PlayerListRow.StarterTabSetting -> 7L shl 32
             is PlayerListRow.MatchSourceSetting -> 8L shl 32
         }
@@ -130,7 +119,6 @@ class PlayerAdapter(
                 row.app.isSystemDefault -> TAG_PLAYER_DEFAULT
                 else -> "setting_player_${row.app.packageName}"
             }
-            is PlayerListRow.LiveM3u8Setting -> TAG_LIVE_M3U8
             is PlayerListRow.StarterTabSetting -> TAG_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> TAG_MATCH_SOURCE
             is PlayerListRow.SectionHeader, is PlayerListRow.SectionFooter -> null
@@ -152,7 +140,6 @@ class PlayerAdapter(
     fun submitData(
         newList: List<VideoPlayerApp>,
         currentPrefPackage: String?,
-        liveM3u8Enabled: Boolean = false,
         starterTab: StarterTab = StarterTab.FAVORITES,
         matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT,
         beinCategoryName: String = "",
@@ -160,7 +147,6 @@ class PlayerAdapter(
     ) {
         this.rawPlayers = newList
         this.selectedPackage = currentPrefPackage
-        this.liveM3u8Enabled = liveM3u8Enabled
         this.starterTab = starterTab
         this.matchSourceMode = matchSourceMode
         this.beinCategoryName = beinCategoryName
@@ -237,19 +223,6 @@ class PlayerAdapter(
             out.add(PlayerListRow.SectionFooter(R.string.settings_footer_playback))
         }
 
-        val showLiveM3u8 = prepared == null || context == null ||
-            prepared.matches(context.getString(R.string.setting_live_m3u8_title))
-        if (showLiveM3u8) {
-            out.add(PlayerListRow.SectionHeader(R.string.settings_section_video))
-            out.add(
-                PlayerListRow.LiveM3u8Setting(
-                    enabled = liveM3u8Enabled,
-                    groupPos = SettingsGroupPosition.SINGLE
-                )
-            )
-            out.add(PlayerListRow.SectionFooter(R.string.settings_footer_video))
-        }
-
         val showStarter = prepared == null || context == null ||
             prepared.matches(
                 "${context.getString(R.string.setting_starter_tab_title)} ${starterTab.getDisplayName(context)}"
@@ -320,7 +293,6 @@ class PlayerAdapter(
             is PlayerListRow.SectionHeader -> VIEW_TYPE_HEADER
             is PlayerListRow.SectionFooter -> VIEW_TYPE_FOOTER
             is PlayerListRow.PlayerOption -> VIEW_TYPE_PLAYER
-            is PlayerListRow.LiveM3u8Setting -> VIEW_TYPE_SETTING_M3U8
             is PlayerListRow.StarterTabSetting -> VIEW_TYPE_SETTING_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> VIEW_TYPE_SETTING_MATCH_SOURCE
         }
@@ -335,9 +307,6 @@ class PlayerAdapter(
             )
             VIEW_TYPE_FOOTER -> FooterViewHolder(
                 inflater.inflate(R.layout.item_settings_footer, parent, false)
-            )
-            VIEW_TYPE_SETTING_M3U8 -> SettingToggleViewHolder(
-                inflater.inflate(R.layout.item_player_row, parent, false)
             )
             VIEW_TYPE_SETTING_STARTER_TAB -> StarterTabViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
@@ -356,7 +325,6 @@ class PlayerAdapter(
             is PlayerListRow.SectionHeader -> (holder as HeaderViewHolder).bind(row.titleRes)
             is PlayerListRow.SectionFooter -> (holder as FooterViewHolder).bind(row.textRes)
             is PlayerListRow.PlayerOption -> (holder as PlayerViewHolder).bind(row)
-            is PlayerListRow.LiveM3u8Setting -> (holder as SettingToggleViewHolder).bindLiveM3u8(row)
             is PlayerListRow.StarterTabSetting -> (holder as StarterTabViewHolder).bind(row)
             is PlayerListRow.MatchSourceSetting -> (holder as MatchSourceViewHolder).bind(row)
         }
@@ -420,7 +388,6 @@ class PlayerAdapter(
         private val ivIcon: ImageView = itemView.findViewById(R.id.iv_player_icon)
         private val tvName: TextView = itemView.findViewById(R.id.tv_player_name)
         private val tvSelected: TextView = itemView.findViewById(R.id.tv_player_selected)
-        private val swToggle: ZenSpringSwitch = itemView.findViewById(R.id.sw_setting_toggle)
         private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
         private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
         private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
@@ -433,7 +400,6 @@ class PlayerAdapter(
         init {
             installRowFeedback(itemView)
             tvSelected.visibility = View.GONE
-            swToggle.visibility = View.GONE
             ivChevron.visibility = View.GONE
             itemView.setOnClickListener {
                 val player = boundPlayer ?: return@setOnClickListener
@@ -511,54 +477,10 @@ class PlayerAdapter(
         }
     }
 
-    inner class SettingToggleViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
-        private val ivIcon: ImageView = itemView.findViewById(R.id.iv_player_icon)
-        private val tvName: TextView = itemView.findViewById(R.id.tv_player_name)
-        private val tvBadge: TextView = itemView.findViewById(R.id.tv_player_selected)
-        private val swToggle: ZenSpringSwitch = itemView.findViewById(R.id.sw_setting_toggle)
-        private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
-        private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
-        private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
-        private val goldColor = ContextCompat.getColor(itemView.context, R.color.zen_gold)
-
-        private var lastGroupPos: SettingsGroupPosition? = null
-        private var boundGroupPos: SettingsGroupPosition = SettingsGroupPosition.SINGLE
-
-        init {
-            installRowFeedback(itemView)
-            ivIcon.setImageResource(R.drawable.ic_stalker_live)
-            ivIcon.setColorFilter(goldColor)
-            tvName.setText(R.string.setting_live_m3u8_title)
-            itemView.tag = TAG_LIVE_M3U8
-            tvBadge.visibility = View.GONE
-            ivCheck.visibility = View.GONE
-            ivChevron.visibility = View.GONE
-            swToggle.visibility = View.VISIBLE
-            itemView.setOnClickListener {
-                if (!consumeRowClick()) return@setOnClickListener
-                val pos = bindingAdapterPosition
-                val newState = !liveM3u8Enabled
-                liveM3u8Enabled = newState
-                if (pos != RecyclerView.NO_POSITION) {
-                    items[pos] = PlayerListRow.LiveM3u8Setting(newState, boundGroupPos)
-                }
-                swToggle.setChecked(newState, animate = true)
-                onLiveM3u8Toggled(newState)
-            }
-        }
-
-        fun bindLiveM3u8(row: PlayerListRow.LiveM3u8Setting) {
-            boundGroupPos = row.groupPos
-            lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
-            swToggle.setChecked(row.enabled, animate = false)
-        }
-    }
-
     inner class StarterTabViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val ivIcon: ImageView = itemView.findViewById(R.id.iv_player_icon)
         private val tvName: TextView = itemView.findViewById(R.id.tv_player_name)
         private val tvValue: TextView = itemView.findViewById(R.id.tv_player_selected)
-        private val swToggle: ZenSpringSwitch = itemView.findViewById(R.id.sw_setting_toggle)
         private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
         private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
         private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
@@ -573,7 +495,6 @@ class PlayerAdapter(
             ivIcon.setColorFilter(goldColor)
             tvName.setText(R.string.setting_starter_tab_title)
             itemView.tag = TAG_STARTER_TAB
-            swToggle.visibility = View.GONE
             ivCheck.visibility = View.GONE
             ivChevron.visibility = View.VISIBLE
             tvValue.visibility = View.VISIBLE
@@ -606,7 +527,6 @@ class PlayerAdapter(
         private val ivIcon: ImageView = itemView.findViewById(R.id.iv_player_icon)
         private val tvName: TextView = itemView.findViewById(R.id.tv_player_name)
         private val tvValue: TextView = itemView.findViewById(R.id.tv_player_selected)
-        private val swToggle: ZenSpringSwitch = itemView.findViewById(R.id.sw_setting_toggle)
         private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
         private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
         private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
@@ -623,7 +543,6 @@ class PlayerAdapter(
             ivIcon.setColorFilter(goldColor)
             tvName.setText(R.string.setting_matches_source_title)
             itemView.tag = TAG_MATCH_SOURCE
-            swToggle.visibility = View.GONE
             ivCheck.visibility = View.GONE
             ivChevron.visibility = View.VISIBLE
             tvValue.visibility = View.VISIBLE

@@ -1,0 +1,238 @@
+name: Build Rust Edition APK
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4.2.2
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4.7.0
+      with:
+        java-version: '21'
+        distribution: 'temurin'
+
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v4
+
+    - name: Set up Rust toolchain for Android ABIs
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: armv7-linux-androideabi,aarch64-linux-android,x86_64-linux-android,i686-linux-android
+
+    - name: Cache Rust build artifacts
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: "rust-core"
+
+    - name: Install cargo-ndk
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-ndk
+
+    - name: Build Full Rust Backend Engine (armeabi-v7a, arm64-v8a, x86_64, x86)
+      run: |
+        set -e
+        SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+        if [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -d "$ANDROID_NDK_ROOT" ]; then
+          NDK_DIR="$ANDROID_NDK_ROOT"
+        else
+          NDK_DIR=$(find "$SDK_DIR/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+        fi
+        if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+          echo "Installing Android NDK via sdkmanager..."
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
+          NDK_DIR="$SDK_DIR/ndk/27.2.12479018"
+        fi
+        export ANDROID_NDK_HOME="$NDK_DIR"
+        export ANDROID_NDK_ROOT="$NDK_DIR"
+        echo "Using Android NDK: $ANDROID_NDK_HOME"
+
+        cd rust-core
+        cargo ndk \
+          -t armeabi-v7a \
+          -t arm64-v8a \
+          -t x86_64 \
+          -t x86 \
+          --platform 24 \
+          -o ../app/src/main/jniLibs \
+          -- build --lib --release --features android
+
+        for ABI in armeabi-v7a arm64-v8a x86_64 x86; do
+          SO="../app/src/main/jniLibs/$ABI/libstalkerhek_engine.so"
+          if [ ! -s "$SO" ]; then
+            echo "Error: Missing compiled native library at $SO"
+            exit 1
+          fi
+          ls -lh "$SO"
+        done
+
+    - name: Prepare Permanent Signing Keystore
+      id: signing_key
+      env:
+        SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEY || secrets.KEYSTORE || secrets.RELEASE_KEYSTORE }}
+        SECRET_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD }}
+        SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ALIAS }}
+        SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.KEY_PASS }}
+      run: |
+        set -e
+        KEYSTORE_OUT="$RUNNER_TEMP/permanent-signing.keystore"
+        rm -f "$KEYSTORE_OUT"
+
+        if [ -n "$SECRET_KEYSTORE_BASE64" ]; then
+          echo "Decoding custom signing key from GitHub Actions secrets..."
+          printf '%s' "$SECRET_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KEYSTORE_OUT"
+        elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+          echo "Using permanent repository keystore (debug.keystore.base64)..."
+          tr -d '\n\r ' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 --decode > "$KEYSTORE_OUT"
+        elif [ -f "$GITHUB_WORKSPACE/debug.keystore" ]; then
+          echo "Using repository debug.keystore..."
+          cp "$GITHUB_WORKSPACE/debug.keystore" "$KEYSTORE_OUT"
+        else
+          echo "Error: No permanent signing keystore found."
+          exit 1
+        fi
+
+        if [ ! -s "$KEYSTORE_OUT" ]; then
+          echo "Error: Decoded keystore file is empty."
+          exit 1
+        fi
+
+        PASSWORDS_TO_TRY=()
+        if [ -n "$SECRET_STORE_PASSWORD" ]; then
+          PASSWORDS_TO_TRY+=("$SECRET_STORE_PASSWORD")
+        fi
+        if [ -n "$SECRET_KEY_PASSWORD" ]; then
+          PASSWORDS_TO_TRY+=("$SECRET_KEY_PASSWORD")
+        fi
+        PASSWORDS_TO_TRY+=("android" "")
+
+        STORE_PASS=""
+        for P in "${PASSWORDS_TO_TRY[@]}"; do
+          if keytool -list -keystore "$KEYSTORE_OUT" -storepass "$P" > /dev/null 2>&1; then
+            STORE_PASS="$P"
+            break
+          fi
+        done
+
+        if [ -z "$STORE_PASS" ] && [ "${#PASSWORDS_TO_TRY[@]}" -gt 0 ]; then
+          echo "Error: Could not open keystore with provided password. Please check KEYSTORE_PASSWORD."
+          exit 1
+        fi
+        echo "Keystore store password verified."
+
+        ALIASES=$(keytool -list -v -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" 2>/dev/null | grep "^Alias name:" | sed 's/^Alias name: //g' | xargs)
+        echo "Found alias(es) in keystore: $ALIASES"
+
+        if [ -z "$ALIASES" ]; then
+          echo "Error: Keystore contains no entries."
+          exit 1
+        fi
+
+        TARGET_ALIAS=""
+        if [ -n "$SECRET_KEY_ALIAS" ] && echo "$ALIASES" | grep -qw "$SECRET_KEY_ALIAS"; then
+          TARGET_ALIAS="$SECRET_KEY_ALIAS"
+        else
+          TARGET_ALIAS=$(echo "$ALIASES" | awk '{print $1}')
+        fi
+        echo "Source alias: $TARGET_ALIAS"
+
+        KEY_PASS=""
+        KEY_PASS_CANDIDATES=()
+        if [ -n "$SECRET_KEY_PASSWORD" ]; then
+          KEY_PASS_CANDIDATES+=("$SECRET_KEY_PASSWORD")
+        fi
+        KEY_PASS_CANDIDATES+=("$STORE_PASS" "android" "")
+        for KP in "${KEY_PASS_CANDIDATES[@]}"; do
+          if keytool -certreq -alias "$TARGET_ALIAS" -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" -keypass "$KP" -file /dev/null > /dev/null 2>&1; then
+            KEY_PASS="$KP"
+            break
+          fi
+        done
+
+        if [ -z "$KEY_PASS" ]; then
+          KEY_PASS="$STORE_PASS"
+        fi
+
+        if [ "$TARGET_ALIAS" != "upload" ]; then
+          echo "Aligning keystore alias from '$TARGET_ALIAS' to 'upload'..."
+          keytool -changealias \
+            -alias "$TARGET_ALIAS" \
+            -destalias "upload" \
+            -keystore "$KEYSTORE_OUT" \
+            -storepass "$STORE_PASS" \
+            -keypass "$KEY_PASS" 2>/dev/null || \
+          keytool -changealias \
+            -alias "$TARGET_ALIAS" \
+            -destalias "upload" \
+            -keystore "$KEYSTORE_OUT" \
+            -storepass "$STORE_PASS" \
+            -keypass "$STORE_PASS"
+          echo "Alias successfully set to 'upload'."
+        fi
+
+        keytool -certreq -alias "upload" -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" -keypass "$KEY_PASS" -file /dev/null
+        echo "Keystore verified: key 'upload' is fully accessible."
+
+        echo "KEYSTORE_PATH=$KEYSTORE_OUT" >> "$GITHUB_ENV"
+        echo "STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+        echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+
+    - name: Build Permanently Signed Rust Edition APK
+      run: |
+        chmod +x ./gradlew
+        ./gradlew assembleRelease \
+          -PrustBackend=true \
+          -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+          -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
+          -Pandroid.injected.signing.key.alias="upload" \
+          -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+
+    - name: Verify Signed APK
+      run: |
+        APK_PATH=$(find app/build/outputs/apk/release -maxdepth 2 -name "*.apk" ! -name "*-unsigned.apk" | head -n 1)
+        if [ -z "$APK_PATH" ]; then
+          echo "Error: No release APK found!"
+          exit 1
+        fi
+        echo "Found APK at: $APK_PATH"
+
+        APKSIGNER=$(find "${ANDROID_HOME:-/opt/android/sdk}"/build-tools -name apksigner 2>/dev/null | sort -V | tail -n 1)
+        if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+          echo "Verifying signature with $APKSIGNER..."
+          $APKSIGNER verify --verbose "$APK_PATH"
+        else
+          echo "apksigner not found in SDK path, checking zip alignment..."
+          unzip -l "$APK_PATH" | grep "META-INF" || true
+        fi
+
+    - name: Clean Up Decoded Keystore
+      if: always()
+      run: |
+        rm -f "$RUNNER_TEMP/permanent-signing.keystore"
+
+    - name: Upload rust-edition.apk Release
+      if: github.event_name != 'pull_request'
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        APK_PATH=$(find app/build/outputs/apk/release -maxdepth 2 -name "*.apk" ! -name "*-unsigned.apk" | head -n 1)
+        if [ -z "$APK_PATH" ]; then
+          echo "No signed release APK found!"
+          exit 1
+        fi
+        cp "$APK_PATH" rust-edition.apk
+        gh release create "rust-edition" "rust-edition.apk" --title "rust-edition.apk" --notes "ZenTV Full Rust Backend Edition (native M3U parser, fuzzy search, DNS/HTTP, Matches resolver, beIN EPG, Live HLS proxy, Data store & Memory manager)" --prerelease || \
+        gh release upload "rust-edition" "rust-edition.apk" --clobber

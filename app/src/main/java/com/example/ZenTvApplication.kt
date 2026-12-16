@@ -25,6 +25,7 @@ class ZenTvApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         TvImageLoader.get(this).trimMemory(level)
+        com.stalkerhek.tv.engine.RustEngineBridge.safeTrimMemory(level)
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
@@ -36,6 +37,7 @@ class ZenTvApplication : Application() {
     override fun onLowMemory() {
         super.onLowMemory()
         TvImageLoader.get(this).trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        com.stalkerhek.tv.engine.RustEngineBridge.safeTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
         SQLiteDatabase.releaseMemory()
     }
 

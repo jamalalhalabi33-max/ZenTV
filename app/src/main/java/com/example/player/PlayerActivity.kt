@@ -661,7 +661,7 @@ class PlayerActivity : AppCompatActivity() {
                             val db = ZenDatabaseHelper.getInstance(applicationContext)
                             val latestPortal = db.getStalkerPortalById(currentCtx.portalId) ?: currentCtx.toPortal()
                             val settingsMgr = PlayerUiSettingsManager(applicationContext)
-                            val preferM3u8 = forceLiveM3u8Playback || settingsMgr.isLiveM3u8Enabled()
+                            val preferM3u8 = forceLiveM3u8Playback
                             val item = currentCtx.toMediaItem()
                             var (updatedPortal, freshUrl) = stalkerPortalClient.resolvePlaybackUrl(
                                 portal = latestPortal,
