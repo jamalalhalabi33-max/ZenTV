@@ -11,22 +11,22 @@ pub struct StreamCadenceResult {
 }
 
 /// Zero-allocation stream cadence & stuck-frame threshold calculator.
-/// Computes (100ms / fps) and locks onto the VSync-safe stuck threshold (50ms - 150ms).
+/// Computes (100ms / fps) and locks onto the VSync-safe stuck threshold (140ms - 320ms).
 pub fn compute_stream_cadence(
     rendered_frames: i32,
     elapsed_ms: i64,
     max_observed_normal_gap_ms: i64,
 ) -> Option<StreamCadenceResult> {
-    if rendered_frames < 20 || elapsed_ms < 1500 {
+    if rendered_frames < 15 || elapsed_ms < 2_000 {
         return None;
     }
     let raw_fps = (rendered_frames - 1) as f64 * 1000.0 / elapsed_ms as f64;
     let clamped_fps = raw_fps.clamp(15.0, 120.0);
     let unit_ms = 100.0 / clamped_fps;
     let frame_period_ms = 1000.0 / clamped_fps;
-    let multi_frame_safe_ms = (frame_period_ms * 4.5 + 24.0) as i64;
-    let jitter_safe_ms = max_observed_normal_gap_ms + 40;
-    let stuck_threshold_ms = multi_frame_safe_ms.max(jitter_safe_ms).clamp(50, 150);
+    let multi_frame_safe_ms = (frame_period_ms * 4.5 + 38.0) as i64;
+    let jitter_safe_ms = max_observed_normal_gap_ms + 90;
+    let stuck_threshold_ms = multi_frame_safe_ms.max(jitter_safe_ms).clamp(140, 320);
 
     Some(StreamCadenceResult {
         raw_fps,
@@ -87,9 +87,9 @@ pub fn evaluate_stream_health(
     let required_threshold_ms = if video_frames_stalled_in_ready {
         active_stuck_threshold_ms
     } else if ultra_fast_enabled && playback_state == 2 && buffered_ahead_ms >= 500 {
-        250
+        280
     } else {
-        3_000
+        450
     };
 
     let stuck_duration_ms = if video_frames_stalled_in_ready {
@@ -122,7 +122,7 @@ pub fn evaluate_stream_health(
         };
     }
 
-    if consecutive_fix_count >= 2 || stuck_duration_ms >= 10_000 {
+    if consecutive_fix_count >= 2 || stuck_duration_ms >= 1_600 {
         StreamHealthEvaluation {
             should_act: true,
             action_type: 2, // seamless refresh

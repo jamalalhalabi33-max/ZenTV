@@ -59,9 +59,13 @@ pub fn build_router(
         })
         .collect();
 
+    // Matching stalkerhek hls/utils.go: NO whole-request Client.Timeout on streaming client
+    // (Client.Timeout covers body reads and kills long-lived MPEG-TS streams).
+    // Use HTTP/1.1 + 12s connect timeout + 45s keepalive pool; enforce 35s ResponseHeaderTimeout on send().
     let stream_client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(300))
+        .connect_timeout(Duration::from_secs(12))
+        .http1_only()
+        .pool_idle_timeout(Duration::from_secs(45))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap_or_default();
@@ -172,6 +176,7 @@ async fn channel_handler(
     };
 
     let current_token = st.token.read().await.clone();
+    let portal_base_url = st.portal_client.read().await.base_url.clone();
     let result = proxy_request(
         &target_url,
         &scheme,
@@ -185,6 +190,7 @@ async fn channel_handler(
         &st.timezone,
         &st.model,
         &st.stream_client,
+        &portal_base_url,
     )
     .await;
 
@@ -266,6 +272,7 @@ async fn refresh_and_retry(
         format!("{}{}", get_hls_root_for_url(&new_url), suffix)
     };
 
+    let portal_base_url = st.portal_client.read().await.base_url.clone();
     proxy_request(
         &target,
         scheme,
@@ -279,6 +286,7 @@ async fn refresh_and_retry(
         &st.timezone,
         &st.model,
         &st.stream_client,
+        &portal_base_url,
     )
     .await
 }
@@ -308,17 +316,24 @@ async fn proxy_request(
     timezone: &str,
     model: &str,
     shared_client: &reqwest::Client,
+    portal_base_url: &str,
 ) -> Result<Response, Box<dyn std::error::Error + Send + Sync>> {
     let parsed_url = url::Url::parse(url)?;
     let stream_host = parsed_url.host_str().unwrap_or("").to_string();
     let stream_port = parsed_url.port_or_known_default().unwrap_or(443);
     let eur_ips = dns::resolve_european(&stream_host).await;
 
+    let portal_host_lower = url::Url::parse(portal_base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_default();
+
     let pinned;
     let client_ref: &reqwest::Client = if !eur_ips.is_empty() {
         pinned = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(8))
-            .timeout(Duration::from_secs(300))
+            .connect_timeout(Duration::from_secs(12))
+            .http1_only()
+            .pool_idle_timeout(Duration::from_secs(45))
             .redirect(reqwest::redirect::Policy::none())
             .resolve(&stream_host, SocketAddr::new(eur_ips[0], stream_port))
             .build()?;
@@ -327,18 +342,50 @@ async fn proxy_request(
         shared_client
     };
 
+    let initial_host_lower = parsed_url.host_str().unwrap_or("").to_ascii_lowercase();
     let mut current_url = url.to_string();
     let max_redirects = 20;
     for hop in 0..=max_redirects {
-        let req = crate::mag::apply_mag_headers(
-            client_ref.get(&current_url),
-            token,
-            serial_number,
-            mac,
-            timezone,
-            model,
-        );
-        let resp = req.send().await?;
+        let cur_parsed = url::Url::parse(&current_url).ok();
+        let cur_host_lower = cur_parsed
+            .as_ref()
+            .and_then(|u| u.host_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_same_origin = cur_host_lower == initial_host_lower
+            || (!portal_host_lower.is_empty() && cur_host_lower == portal_host_lower);
+
+        let mut req = client_ref
+            .get(&current_url)
+            .header("Accept-Encoding", "identity");
+
+        if is_same_origin {
+            req = crate::mag::apply_mag_headers(
+                req,
+                token,
+                serial_number,
+                mac,
+                timezone,
+                model,
+            );
+            if let Some(ref cp) = cur_parsed {
+                let scheme_str = cp.scheme();
+                let port_suffix = cp.port().map(|p| format!(":{p}")).unwrap_or_default();
+                let origin = format!("{scheme_str}://{cur_host_lower}{port_suffix}");
+                req = req
+                    .header("Referer", format!("{origin}/"))
+                    .header("Origin", origin);
+            }
+        } else {
+            req = req
+                .header("User-Agent", crate::mag::mag_user_agent(model))
+                .header("Accept", "*/*");
+        }
+
+        // Enforce 35s ResponseHeaderTimeout only (never limit total body stream lifetime)
+        let resp = tokio::time::timeout(Duration::from_secs(35), req.send())
+            .await
+            .map_err(|_| "Response header timeout (35s)")??;
         let status = resp.status();
 
         if status.is_redirection() && hop < max_redirects {

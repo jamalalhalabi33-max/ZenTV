@@ -20,13 +20,20 @@ use url::Url;
 
 use crate::stalker;
 
+// Matching github.com/kidpoleon/stalkerhek constants & live-TV continuity parameters
 const MAX_SEGMENTS_IN_RING: usize = 6;
-const MAX_SEGMENT_BYTES: usize = 1_400_000;
-const TARGET_SEGMENT_MS: u128 = 2_000;
-const MIN_KEYFRAME_SEGMENT_MS: u128 = 1_400;
-const HARD_CUT_SEGMENT_MS: u128 = 3_200;
+const MAX_SEGMENT_BYTES: usize = 3_500_000;
+const HARD_OOM_SEGMENT_BYTES: usize = 6_000_000;
+const MIN_KEYFRAME_PTS_MS: i64 = 1_600;
+const EMERGENCY_CUT_MS: u128 = 4_500;
+const STARTUP_KEYFRAME_TIMEOUT_MS: u128 = 2_500;
+const MAX_STAGED_VIDEO_PACKETS: usize = 16;
+const MAX_TOTAL_STAGED_PACKETS: usize = 64;
 const SESSION_IDLE_TIMEOUT_SECS: u64 = 120;
-const UPSTREAM_READ_STALL_SECS: u64 = 7;
+const UPSTREAM_READ_STALL_SECS: u64 = 45;
+const RESPONSE_HEADER_TIMEOUT_SECS: u64 = 35;
+const HLS_LINK_TTL_SECS: u64 = 180;
+const MEDIA_LINK_TTL_SECS: u64 = 45;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -49,6 +56,7 @@ pub struct LiveStreamConfig {
     pub x_user_agent: String,
     pub headers: HashMap<String, String>,
     pub prefer_eu_dns: bool,
+    pub watchdog_timeout_sec: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +72,8 @@ pub struct TsRingState {
     pub segments: VecDeque<TsSegment>,
     pub next_seq: usize,
     pub pump_started: bool,
+    pub inject_discontinuity_once: bool,
+    pub last_push_was_flush: bool,
     pub last_error: Option<String>,
 }
 
@@ -75,6 +85,13 @@ pub struct HlsPlaylistContinuity {
     pub inject_discontinuity_once: bool,
     pub last_valid_playlist: Option<String>,
     pub stale_replay_count: usize,
+}
+
+struct PreOpenedTs {
+    generation: u64,
+    resp: reqwest::Response,
+    final_url: String,
+    initial_chunk: Vec<u8>,
 }
 
 pub struct LiveSession {
@@ -89,6 +106,8 @@ pub struct LiveSession {
     pub pump_generation: AtomicU64,
     pub pump_wakeup: Notify,
     pub last_access: StdMutex<Instant>,
+    pub last_link_resolved: StdMutex<Instant>,
+    pub probe_lock: Mutex<()>,
     pub refresh_lock: Mutex<()>,
 }
 
@@ -104,6 +123,23 @@ impl LiveSession {
         if let Ok(mut guard) = self.last_access.lock() {
             *guard = Instant::now();
         }
+    }
+
+    pub fn mark_link_resolved(&self) {
+        if let Ok(mut guard) = self.last_link_resolved.lock() {
+            *guard = Instant::now();
+        }
+    }
+
+    pub fn is_link_expired(&self, mode: SessionMode) -> bool {
+        let ttl = match mode {
+            SessionMode::UpstreamHls => HLS_LINK_TTL_SECS,
+            SessionMode::RawTsSegmenter | SessionMode::Unknown => MEDIA_LINK_TTL_SECS,
+        };
+        self.last_link_resolved
+            .lock()
+            .map(|t| t.elapsed().as_secs() >= ttl)
+            .unwrap_or(false)
     }
 
     pub fn idle_secs(&self) -> u64 {
@@ -134,11 +170,14 @@ impl Default for LiveHlsState {
 
 impl LiveHlsState {
     pub fn new() -> Self {
+        // Matching stalkerhek hls/utils.go & proxy/utils.go:
+        // NO whole-request Client.Timeout on streaming client; HTTP/1.1 + 45s keepalive pool.
         let stream_client = reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(7))
+            .connect_timeout(Duration::from_secs(12))
+            .http1_only()
             .redirect(reqwest::redirect::Policy::none())
-            .pool_idle_timeout(Duration::from_secs(20))
-            .pool_max_idle_per_host(4)
+            .pool_idle_timeout(Duration::from_secs(45))
+            .pool_max_idle_per_host(8)
             .build()
             .unwrap_or_default();
 
@@ -177,11 +216,14 @@ impl LiveHlsState {
             let _ = axum::serve(listener, router).await;
         });
 
-        tracing::info!("[LiveHLS] Rust HLS proxy listening on http://127.0.0.1:{port}");
+        tracing::info!("[LiveHLS] Rust Stalkerhek HLS proxy listening on http://127.0.0.1:{port}");
         Ok(port)
     }
 
-    pub async fn register_session(self: &Arc<Self>, mut cfg: LiveStreamConfig) -> Result<(String, String), String> {
+    pub async fn register_session(
+        self: &Arc<Self>,
+        mut cfg: LiveStreamConfig,
+    ) -> Result<(String, String), String> {
         let port = self.ensure_server().await?;
         let sid = if cfg.session_id.trim().is_empty() {
             let n = self.session_counter.fetch_add(1, Ordering::Relaxed);
@@ -192,6 +234,7 @@ impl LiveHlsState {
         cfg.session_id = sid.clone();
 
         let initial_url = cfg.resolved_url.trim().to_string();
+        let now = Instant::now();
         let session = Arc::new(LiveSession {
             id: sid.clone(),
             config: RwLock::new(cfg),
@@ -203,17 +246,20 @@ impl LiveHlsState {
             stopped: AtomicBool::new(false),
             pump_generation: AtomicU64::new(0),
             pump_wakeup: Notify::new(),
-            last_access: StdMutex::new(Instant::now()),
+            last_access: StdMutex::new(now),
+            last_link_resolved: StdMutex::new(now),
+            probe_lock: Mutex::new(()),
             refresh_lock: Mutex::new(()),
         });
 
         {
             let mut map = self.sessions.write().await;
-            // Keep at most 4 active/recent sessions to stay tiny on 32-bit low-RAM TVs.
             if map.len() >= 4 {
                 let stale_keys: Vec<String> = map
                     .iter()
-                    .filter(|(k, v)| *k != &sid && (v.is_stopped() || v.idle_secs() > SESSION_IDLE_TIMEOUT_SECS))
+                    .filter(|(k, v)| {
+                        *k != &sid && (v.is_stopped() || v.idle_secs() > SESSION_IDLE_TIMEOUT_SECS)
+                    })
                     .map(|(k, _)| k.clone())
                     .collect();
                 for k in stale_keys {
@@ -229,11 +275,14 @@ impl LiveHlsState {
             }
         }
 
-        // Eagerly warm probe in background so first playlist poll from ExoPlayer returns fast
+        // Start portal watchdog heartbeat task (keeps portal session/token alive for hours)
+        spawn_session_watchdog(Arc::clone(&session));
+
+        // Warm probe in background with single-socket TS handoff so first playlist returns fast
         let warm_state = Arc::clone(self);
         let warm_session = Arc::clone(&session);
         tokio::spawn(async move {
-            let _ = warm_probe_session(&warm_state, &warm_session).await;
+            let _ = ensure_probed(&warm_state, &warm_session).await;
         });
 
         let proxy_url = format!("http://127.0.0.1:{port}/live/{sid}/index.m3u8");
@@ -241,7 +290,7 @@ impl LiveHlsState {
     }
 
     pub async fn update_session_target(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         new_url: &str,
         new_token: Option<String>,
@@ -270,14 +319,18 @@ impl LiveHlsState {
                 }
             }
             *sess.current_url.write().await = clean_new_url.to_string();
+            sess.mark_link_resolved();
         }
         sess.pump_generation.fetch_add(1, Ordering::Release);
         sess.pump_wakeup.notify_waiters();
         *sess.mode.write().await = SessionMode::Unknown;
         *sess.initial_probed_playlist.lock().await = None;
         {
+            // NEVER wipe ring.segments on target reset: keep existing buffered segments valid
+            // while marking discontinuity for the next upstream connection!
             let mut ring = sess.ts_ring.lock().await;
-            ring.segments.clear();
+            ring.inject_discontinuity_once = true;
+            ring.last_push_was_flush = false;
         }
         {
             let mut cont = sess.continuity.lock().await;
@@ -285,6 +338,12 @@ impl LiveHlsState {
             cont.last_valid_playlist = None;
             cont.stale_replay_count = 0;
         }
+
+        let warm_state = Arc::clone(self);
+        let warm_session = Arc::clone(&sess);
+        tokio::spawn(async move {
+            let _ = ensure_probed(&warm_state, &warm_session).await;
+        });
         true
     }
 
@@ -303,6 +362,7 @@ impl LiveHlsState {
         let mut map = self.sessions.write().await;
         for (_, sess) in map.drain() {
             sess.stopped.store(true, Ordering::Relaxed);
+            sess.pump_wakeup.notify_waiters();
         }
     }
 
@@ -337,6 +397,65 @@ struct UrlQuery {
     u: String,
 }
 
+fn spawn_session_watchdog(sess: Arc<LiveSession>) {
+    tokio::spawn(async move {
+        loop {
+            let cfg = sess.config.read().await.clone();
+            let interval_secs = cfg.watchdog_timeout_sec.clamp(15, 30) as u64;
+            tokio::time::sleep(Duration::from_secs(interval_secs)).await;
+            if sess.is_stopped() || sess.idle_secs() > SESSION_IDLE_TIMEOUT_SECS {
+                break;
+            }
+            let endpoint = if !cfg.endpoint_url.trim().is_empty() {
+                cfg.endpoint_url.trim().to_string()
+            } else if !cfg.portal_url.trim().is_empty() {
+                format!("{}/portal.php", cfg.portal_url.trim_end_matches('/'))
+            } else {
+                continue;
+            };
+            if !endpoint.starts_with("http://") && !endpoint.starts_with("https://") {
+                continue;
+            }
+            let model = if cfg.stb_model.trim().is_empty() {
+                "MAG254".to_string()
+            } else {
+                cfg.stb_model.trim().to_string()
+            };
+            let tz = if cfg.timezone.trim().is_empty() {
+                "UTC".to_string()
+            } else {
+                cfg.timezone.trim().to_string()
+            };
+            let mut client = stalker::PortalClient::new(
+                endpoint,
+                cfg.mac,
+                String::new(),
+                String::new(),
+                cfg.serial_number,
+                cfg.device_id,
+                cfg.device_id2,
+                cfg.signature,
+                model,
+                tz,
+                true,
+            );
+            client.token = cfg.token;
+            let _ = client.watchdog_update().await;
+        }
+    });
+}
+
+async fn ensure_probed(st: &Arc<LiveHlsState>, sess: &Arc<LiveSession>) -> Result<(), String> {
+    if *sess.mode.read().await != SessionMode::Unknown || sess.is_stopped() {
+        return Ok(());
+    }
+    let _guard = sess.probe_lock.lock().await;
+    if *sess.mode.read().await != SessionMode::Unknown || sess.is_stopped() {
+        return Ok(());
+    }
+    probe_session_locked(st, sess).await
+}
+
 async fn index_m3u8_handler(
     State(st): State<Arc<LiveHlsState>>,
     Path(session_id): Path<String>,
@@ -356,10 +475,8 @@ async fn index_m3u8_handler(
 
     let host = host_from_headers(&headers, st.server_port.load(Ordering::Acquire) as u16);
 
-    // Ensure session mode has been probed or pumped
-    let mode = *sess.mode.read().await;
-    if mode == SessionMode::Unknown {
-        if let Err(e) = warm_probe_session(&st, &sess).await {
+    if *sess.mode.read().await == SessionMode::Unknown {
+        if let Err(e) = ensure_probed(&st, &sess).await {
             tracing::warn!("[LiveHLS] probe failed for {}: {}", session_id, e);
         }
     }
@@ -369,12 +486,15 @@ async fn index_m3u8_handler(
         SessionMode::RawTsSegmenter => serve_raw_ts_playlist(&st, &sess, &host).await,
         SessionMode::UpstreamHls => serve_upstream_hls_playlist(&st, &sess, None, &host).await,
         SessionMode::Unknown => {
-            // Try one inline Stalker link refresh and re-probe
             let _ = refresh_stalker_link(&sess, true).await;
-            if let Ok(()) = warm_probe_session(&st, &sess).await {
+            if ensure_probed(&st, &sess).await.is_ok() {
                 match *sess.mode.read().await {
-                    SessionMode::RawTsSegmenter => return serve_raw_ts_playlist(&st, &sess, &host).await,
-                    SessionMode::UpstreamHls => return serve_upstream_hls_playlist(&st, &sess, None, &host).await,
+                    SessionMode::RawTsSegmenter => {
+                        return serve_raw_ts_playlist(&st, &sess, &host).await
+                    }
+                    SessionMode::UpstreamHls => {
+                        return serve_upstream_hls_playlist(&st, &sess, None, &host).await
+                    }
                     SessionMode::Unknown => {}
                 }
             }
@@ -437,9 +557,11 @@ async fn segment_handler(
         return service_unavailable_retry();
     };
 
+    let len = data.len().to_string();
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", "video/mp2t")
+        .header("Content-Length", len)
         .header("Cache-Control", "no-store")
         .header("Access-Control-Allow-Origin", "*")
         .body(Body::from(data))
@@ -472,7 +594,14 @@ async fn resource_handler(
 
     let cfg = sess.config.read().await.clone();
     for attempt in 0..2 {
-        match open_upstream_with_redirects(&st.stream_client, &target_url, &cfg, Duration::from_secs(14)).await {
+        match open_upstream_with_redirects(
+            &st.stream_client,
+            &target_url,
+            &cfg,
+            Duration::from_secs(RESPONSE_HEADER_TIMEOUT_SECS),
+        )
+        .await
+        {
             Ok((resp, _final_url)) => {
                 let status = resp.status();
                 if status.is_success() {
@@ -482,14 +611,23 @@ async fn resource_handler(
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("video/mp2t")
                         .to_string();
+                    let cl = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok())
+                        .map(|s| s.to_string());
                     let stream = resp
                         .bytes_stream()
                         .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e));
-                    return Response::builder()
+                    let mut builder = Response::builder()
                         .status(StatusCode::OK)
                         .header("Content-Type", ct)
                         .header("Cache-Control", "no-store")
-                        .header("Access-Control-Allow-Origin", "*")
+                        .header("Access-Control-Allow-Origin", "*");
+                    if let Some(len) = cl {
+                        builder = builder.header("Content-Length", len);
+                    }
+                    return builder
                         .body(Body::from_stream(stream))
                         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
                 }
@@ -505,7 +643,9 @@ async fn resource_handler(
                     tokio::time::sleep(Duration::from_millis(120)).await;
                     continue;
                 }
-                return StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY).into_response();
+                return StatusCode::from_u16(code)
+                    .unwrap_or(StatusCode::BAD_GATEWAY)
+                    .into_response();
             }
             Err(_) if attempt == 0 => {
                 tokio::time::sleep(Duration::from_millis(120)).await;
@@ -525,7 +665,7 @@ fn service_unavailable_retry() -> Response {
         .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
 }
 
-async fn warm_probe_session(st: &Arc<LiveHlsState>, sess: &Arc<LiveSession>) -> Result<(), String> {
+async fn probe_session_locked(st: &Arc<LiveHlsState>, sess: &Arc<LiveSession>) -> Result<(), String> {
     if sess.is_stopped() {
         return Err("Session stopped".to_string());
     }
@@ -533,14 +673,23 @@ async fn warm_probe_session(st: &Arc<LiveHlsState>, sess: &Arc<LiveSession>) -> 
     if current.is_empty() {
         return Err("Empty upstream URL".to_string());
     }
+    let my_gen = sess.pump_generation.load(Ordering::Acquire);
     let cfg = sess.config.read().await.clone();
 
-    let (mut resp, final_url) =
-        open_upstream_with_redirects(&st.stream_client, &current, &cfg, Duration::from_secs(12)).await?;
+    let (mut resp, final_url) = open_upstream_with_redirects(
+        &st.stream_client,
+        &current,
+        &cfg,
+        Duration::from_secs(RESPONSE_HEADER_TIMEOUT_SECS),
+    )
+    .await?;
 
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("Probe HTTP {}", status.as_u16()));
+    }
+    if sess.is_stopped() || my_gen != sess.pump_generation.load(Ordering::Acquire) {
+        return Err("Stale probe generation".to_string());
     }
 
     let ct = resp
@@ -552,23 +701,29 @@ async fn warm_probe_session(st: &Arc<LiveHlsState>, sess: &Arc<LiveSession>) -> 
 
     let looks_m3u8_header = ct.contains("mpegurl") || ct.contains("x-mpegurl");
 
-    // Peek first chunk to distinguish real HLS (#EXTM3U) vs raw MPEG-TS (0x47) even if URL ends in .m3u8
-    let first_chunk = match tokio::time::timeout(Duration::from_secs(8), resp.chunk()).await {
+    let first_chunk = match tokio::time::timeout(Duration::from_secs(12), resp.chunk()).await {
         Ok(Ok(Some(c))) => c,
         Ok(Ok(None)) => return Err("Empty probe body".to_string()),
         Ok(Err(e)) => return Err(format!("Probe read error: {e}")),
         Err(_) => return Err("Probe body timeout".to_string()),
     };
 
+    if sess.is_stopped() || my_gen != sess.pump_generation.load(Ordering::Acquire) {
+        return Err("Stale probe generation".to_string());
+    }
+
     let bytes_slice = first_chunk.as_ref();
     let trimmed_text = String::from_utf8_lossy(&bytes_slice[..bytes_slice.len().min(64)]);
-    let is_extm3u = trimmed_text.trim_start_matches('\u{feff}').trim_start().starts_with("#EXTM3U")
+    let is_extm3u = trimmed_text
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .starts_with("#EXTM3U")
         || (looks_m3u8_header && !bytes_slice.starts_with(&[0x47]));
 
     if is_extm3u {
         let mut full_bytes = first_chunk.to_vec();
         while full_bytes.len() < 2 * 1024 * 1024 {
-            match tokio::time::timeout(Duration::from_secs(4), resp.chunk()).await {
+            match tokio::time::timeout(Duration::from_secs(8), resp.chunk()).await {
                 Ok(Ok(Some(next_chunk))) => full_bytes.extend_from_slice(&next_chunk),
                 _ => break,
             }
@@ -582,14 +737,28 @@ async fn warm_probe_session(st: &Arc<LiveHlsState>, sess: &Arc<LiveSession>) -> 
         return Ok(());
     }
 
-    // Raw MPEG-TS continuous stream -> start persistent Rust TS->HLS segmenter pump!
-    *sess.current_url.write().await = final_url;
+    // Raw MPEG-TS -> single-socket handoff straight into continuous TS->HLS pump!
+    *sess.current_url.write().await = final_url.clone();
     *sess.mode.write().await = SessionMode::RawTsSegmenter;
-    ensure_ts_pump_started(st, sess).await;
+    let handoff = PreOpenedTs {
+        generation: my_gen,
+        resp,
+        final_url,
+        initial_chunk: first_chunk.to_vec(),
+    };
+    ensure_ts_pump_started_with_initial(st, sess, Some(handoff)).await;
     Ok(())
 }
 
 async fn ensure_ts_pump_started(st: &Arc<LiveHlsState>, sess: &Arc<LiveSession>) {
+    ensure_ts_pump_started_with_initial(st, sess, None).await;
+}
+
+async fn ensure_ts_pump_started_with_initial(
+    st: &Arc<LiveHlsState>,
+    sess: &Arc<LiveSession>,
+    initial: Option<PreOpenedTs>,
+) {
     {
         let mut ring = sess.ts_ring.lock().await;
         if ring.pump_started {
@@ -601,11 +770,43 @@ async fn ensure_ts_pump_started(st: &Arc<LiveHlsState>, sess: &Arc<LiveSession>)
     let state_clone = Arc::clone(st);
     let sess_clone = Arc::clone(sess);
     tokio::spawn(async move {
-        run_ts_segmenter_pump(state_clone, sess_clone).await;
+        run_ts_segmenter_pump(state_clone, sess_clone, initial).await;
     });
 }
 
-async fn run_ts_segmenter_pump(st: Arc<LiveHlsState>, sess: Arc<LiveSession>) {
+async fn push_ts_segments(
+    sess: &Arc<LiveSession>,
+    ready: Vec<TsSegment>,
+    from_flush: bool,
+) {
+    if ready.is_empty() {
+        return;
+    }
+    let mut ring = sess.ts_ring.lock().await;
+    ring.last_push_was_flush = from_flush;
+    let disc_once = ring.inject_discontinuity_once;
+    if disc_once {
+        ring.inject_discontinuity_once = false;
+    }
+    for (idx, mut seg) in ready.into_iter().enumerate() {
+        let seq = ring.next_seq;
+        ring.next_seq += 1;
+        seg.seq = seq;
+        if idx == 0 && disc_once {
+            seg.discontinuity = true;
+        }
+        ring.segments.push_back(seg);
+        while ring.segments.len() > MAX_SEGMENTS_IN_RING {
+            ring.segments.pop_front();
+        }
+    }
+}
+
+async fn run_ts_segmenter_pump(
+    st: Arc<LiveHlsState>,
+    sess: Arc<LiveSession>,
+    mut pending_initial: Option<PreOpenedTs>,
+) {
     let mut ts_assembler = TsSegmentAssembler::new();
     let mut consecutive_failures: usize = 0;
 
@@ -615,175 +816,207 @@ async fn run_ts_segmenter_pump(st: Arc<LiveHlsState>, sess: Arc<LiveSession>) {
             break;
         }
 
-        let my_gen = sess.pump_generation.load(Ordering::Acquire);
-        let target_url = sess.current_url.read().await.clone();
-        let cfg = sess.config.read().await.clone();
-        if target_url.is_empty() {
-            let _ = refresh_stalker_link(&sess, true).await;
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            continue;
-        }
+        let handed = pending_initial.take();
+        let my_gen: u64;
+        let resp: reqwest::Response;
+        let final_url: String;
+        let initial_chunk: Option<Vec<u8>>;
 
-        let open_res = tokio::select! {
-            _ = sess.pump_wakeup.notified() => {
+        if let Some(pre) = handed {
+            let cur_gen = sess.pump_generation.load(Ordering::Acquire);
+            if sess.is_stopped() || pre.generation != cur_gen {
                 ts_assembler.mark_discontinuity();
                 consecutive_failures = 0;
                 continue;
             }
-            res = open_upstream_with_redirects(
-                &st.stream_client,
-                &target_url,
-                &cfg,
-                Duration::from_secs(10),
-            ) => res,
-        };
+            my_gen = pre.generation;
+            resp = pre.resp;
+            final_url = pre.final_url;
+            initial_chunk = Some(pre.initial_chunk);
+        } else {
+            my_gen = sess.pump_generation.load(Ordering::Acquire);
+            if sess.is_link_expired(SessionMode::RawTsSegmenter) {
+                let _ = refresh_stalker_link(&sess, false).await;
+            }
+            let target_url = sess.current_url.read().await.clone();
+            let cfg = sess.config.read().await.clone();
+            if target_url.is_empty() {
+                let _ = refresh_stalker_link(&sess, true).await;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                continue;
+            }
 
-        if sess.is_stopped() || my_gen != sess.pump_generation.load(Ordering::Acquire) {
-            ts_assembler.mark_discontinuity();
-            consecutive_failures = 0;
-            continue;
-        }
+            let open_res = tokio::select! {
+                _ = sess.pump_wakeup.notified() => {
+                    ts_assembler.mark_discontinuity();
+                    consecutive_failures = 0;
+                    continue;
+                }
+                res = open_upstream_with_redirects(
+                    &st.stream_client,
+                    &target_url,
+                    &cfg,
+                    Duration::from_secs(RESPONSE_HEADER_TIMEOUT_SECS),
+                ) => res,
+            };
 
-        match open_res {
-            Ok((resp, final_url)) => {
-                let code = resp.status().as_u16();
-                if !resp.status().is_success() {
-                    let force_reauth = code == 401 || code == 403 || code == 410 || code == 458 || consecutive_failures >= 1;
+            if sess.is_stopped() || my_gen != sess.pump_generation.load(Ordering::Acquire) {
+                ts_assembler.mark_discontinuity();
+                consecutive_failures = 0;
+                continue;
+            }
+
+            match open_res {
+                Ok((r, fu)) => {
+                    let code = r.status().as_u16();
+                    if !r.status().is_success() {
+                        let force_reauth = code == 401
+                            || code == 403
+                            || code == 410
+                            || code == 458
+                            || consecutive_failures >= 1;
+                        consecutive_failures += 1;
+                        tracing::warn!(
+                            "[LiveHLS] TS pump HTTP {} for {} (failures={})",
+                            code,
+                            sess.id,
+                            consecutive_failures
+                        );
+                        let _ = refresh_stalker_link(&sess, force_reauth).await;
+                        let backoff = (200 * consecutive_failures.min(5)) as u64;
+                        tokio::time::sleep(Duration::from_millis(backoff)).await;
+                        continue;
+                    }
+                    let ct = r
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if ct.contains("mpegurl") || ct.contains("x-mpegurl") {
+                        *sess.current_url.write().await = fu;
+                        *sess.mode.write().await = SessionMode::UpstreamHls;
+                        break;
+                    }
+                    resp = r;
+                    final_url = fu;
+                    initial_chunk = None;
+                }
+                Err(e) => {
                     consecutive_failures += 1;
-                    tracing::warn!("[LiveHLS] TS pump HTTP {} for {} (failures={})", code, sess.id, consecutive_failures);
-                    let _ = refresh_stalker_link(&sess, force_reauth).await;
+                    tracing::warn!("[LiveHLS] TS pump connect failed ({}): {}", sess.id, e);
+                    {
+                        let mut ring = sess.ts_ring.lock().await;
+                        ring.last_error = Some(e);
+                    }
+                    let _ = refresh_stalker_link(&sess, consecutive_failures >= 2).await;
                     let backoff = (200 * consecutive_failures.min(5)) as u64;
                     tokio::time::sleep(Duration::from_millis(backoff)).await;
                     continue;
                 }
-
-                // Detect if a reconnected URL switched to an HLS playlist instead of raw TS!
-                let ct = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("")
-                    .to_ascii_lowercase();
-                if ct.contains("mpegurl") || ct.contains("x-mpegurl") {
-                    *sess.current_url.write().await = final_url;
-                    *sess.mode.write().await = SessionMode::UpstreamHls;
-                    break;
-                }
-
-                consecutive_failures = 0;
-                let mut stream = resp.bytes_stream();
-                let mut total_bytes_this_conn: usize = 0;
-
-                loop {
-                    if sess.is_stopped()
-                        || sess.idle_secs() > SESSION_IDLE_TIMEOUT_SECS
-                        || my_gen != sess.pump_generation.load(Ordering::Acquire)
-                        || *sess.mode.read().await != SessionMode::RawTsSegmenter
-                    {
-                        break;
-                    }
-                    let next = tokio::select! {
-                        _ = sess.pump_wakeup.notified() => {
-                            break;
-                        }
-                        res = tokio::time::timeout(
-                            Duration::from_secs(UPSTREAM_READ_STALL_SECS),
-                            stream.next(),
-                        ) => res,
-                    };
-
-                    match next {
-                        Ok(Some(Ok(chunk))) => {
-                            if my_gen != sess.pump_generation.load(Ordering::Acquire) {
-                                break;
-                            }
-                            let bytes = chunk.as_ref();
-                            if bytes.is_empty() {
-                                continue;
-                            }
-                            if total_bytes_this_conn == 0 && bytes.len() >= 7 {
-                                let head = String::from_utf8_lossy(&bytes[..bytes.len().min(32)]);
-                                if head.trim_start().starts_with("#EXTM3U") {
-                                    *sess.current_url.write().await = final_url;
-                                    *sess.mode.write().await = SessionMode::UpstreamHls;
-                                    break;
-                                }
-                            }
-                            total_bytes_this_conn = total_bytes_this_conn.saturating_add(bytes.len());
-                            let ready_segments = ts_assembler.push_bytes(bytes);
-                            if !ready_segments.is_empty() {
-                                sess.touch();
-                                let mut ring = sess.ts_ring.lock().await;
-                                for mut seg in ready_segments {
-                                    let seq = ring.next_seq;
-                                    ring.next_seq += 1;
-                                    seg.seq = seq;
-                                    ring.segments.push_back(seg);
-                                    while ring.segments.len() > MAX_SEGMENTS_IN_RING {
-                                        ring.segments.pop_front();
-                                    }
-                                }
-                            }
-                        }
-                        Ok(Some(Err(e))) => {
-                            tracing::warn!("[LiveHLS] Upstream TS stream read error ({}): {}", sess.id, e);
-                            break;
-                        }
-                        Ok(None) => {
-                            tracing::warn!("[LiveHLS] Upstream TS EOF ({}) — reconnecting seamlessly", sess.id);
-                            break;
-                        }
-                        Err(_) => {
-                            tracing::warn!("[LiveHLS] Upstream TS stalled >{}s ({}) — reconnecting seamlessly", UPSTREAM_READ_STALL_SECS, sess.id);
-                            break;
-                        }
-                    }
-                }
-
-                // Flush partial TS data cleanly and mark discontinuity only when not aborted by forced restart
-                if my_gen == sess.pump_generation.load(Ordering::Acquire) {
-                    if let Some(mut flushed) = ts_assembler.flush_if_ready() {
-                        let mut ring = sess.ts_ring.lock().await;
-                        let seq = ring.next_seq;
-                        ring.next_seq += 1;
-                        flushed.seq = seq;
-                        ring.segments.push_back(flushed);
-                        while ring.segments.len() > MAX_SEGMENTS_IN_RING {
-                            ring.segments.pop_front();
-                        }
-                    }
-                }
-                ts_assembler.mark_discontinuity();
-
-                if *sess.mode.read().await != SessionMode::RawTsSegmenter {
-                    break;
-                }
-                if my_gen != sess.pump_generation.load(Ordering::Acquire) {
-                    consecutive_failures = 0;
-                    continue;
-                }
-
-                // Re-resolve link if EOF/stall happened quickly or connection dropped
-                if total_bytes_this_conn < 32 * 1024 {
-                    consecutive_failures += 1;
-                    let _ = refresh_stalker_link(&sess, consecutive_failures >= 2).await;
-                } else {
-                    let _ = refresh_stalker_link(&sess, false).await;
-                }
-                tokio::time::sleep(Duration::from_millis(120)).await;
-            }
-            Err(e) => {
-                consecutive_failures += 1;
-                tracing::warn!("[LiveHLS] TS pump connect failed ({}): {}", sess.id, e);
-                {
-                    let mut ring = sess.ts_ring.lock().await;
-                    ring.last_error = Some(e);
-                }
-                let _ = refresh_stalker_link(&sess, consecutive_failures >= 2).await;
-                let backoff = (200 * consecutive_failures.min(5)) as u64;
-                tokio::time::sleep(Duration::from_millis(backoff)).await;
             }
         }
+
+        consecutive_failures = 0;
+        let mut switched_to_hls = false;
+        let mut total_bytes_this_conn: usize = 0;
+
+        if let Some(init_bytes) = initial_chunk {
+            if !init_bytes.is_empty() {
+                total_bytes_this_conn = total_bytes_this_conn.saturating_add(init_bytes.len());
+                let ready = ts_assembler.push_bytes(&init_bytes);
+                if !ready.is_empty() {
+                    sess.touch();
+                    push_ts_segments(&sess, ready, false).await;
+                }
+            }
+        }
+
+        let mut stream = resp.bytes_stream();
+        loop {
+            if sess.is_stopped()
+                || sess.idle_secs() > SESSION_IDLE_TIMEOUT_SECS
+                || my_gen != sess.pump_generation.load(Ordering::Acquire)
+                || *sess.mode.read().await != SessionMode::RawTsSegmenter
+            {
+                break;
+            }
+            let next = tokio::select! {
+                _ = sess.pump_wakeup.notified() => {
+                    break;
+                }
+                res = tokio::time::timeout(
+                    Duration::from_secs(UPSTREAM_READ_STALL_SECS),
+                    stream.next(),
+                ) => res,
+            };
+
+            match next {
+                Ok(Some(Ok(chunk))) => {
+                    if my_gen != sess.pump_generation.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let bytes = chunk.as_ref();
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    if total_bytes_this_conn == 0 && bytes.len() >= 7 {
+                        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(32)]);
+                        if head.trim_start().starts_with("#EXTM3U") {
+                            *sess.current_url.write().await = final_url;
+                            *sess.mode.write().await = SessionMode::UpstreamHls;
+                            switched_to_hls = true;
+                            break;
+                        }
+                    }
+                    total_bytes_this_conn = total_bytes_this_conn.saturating_add(bytes.len());
+                    let ready = ts_assembler.push_bytes(bytes);
+                    if !ready.is_empty() {
+                        sess.touch();
+                        push_ts_segments(&sess, ready, false).await;
+                    }
+                }
+                Ok(Some(Err(e))) => {
+                    tracing::warn!("[LiveHLS] Upstream TS stream read error ({}): {}", sess.id, e);
+                    break;
+                }
+                Ok(None) => {
+                    tracing::warn!("[LiveHLS] Upstream TS EOF ({}) — reconnecting seamlessly", sess.id);
+                    break;
+                }
+                Err(_) => {
+                    tracing::warn!(
+                        "[LiveHLS] Upstream TS stalled >{}s ({}) — reconnecting seamlessly",
+                        UPSTREAM_READ_STALL_SECS,
+                        sess.id
+                    );
+                    break;
+                }
+            }
+        }
+
+        if my_gen == sess.pump_generation.load(Ordering::Acquire) {
+            if let Some(flushed) = ts_assembler.flush_if_ready() {
+                push_ts_segments(&sess, vec![flushed], true).await;
+            }
+        }
+        ts_assembler.mark_discontinuity();
+
+        if switched_to_hls || sess.is_stopped() || *sess.mode.read().await != SessionMode::RawTsSegmenter {
+            break;
+        }
+        if my_gen != sess.pump_generation.load(Ordering::Acquire) {
+            consecutive_failures = 0;
+            continue;
+        }
+
+        if total_bytes_this_conn < 32 * 1024 {
+            consecutive_failures += 1;
+            let _ = refresh_stalker_link(&sess, consecutive_failures >= 2).await;
+        } else {
+            let _ = refresh_stalker_link(&sess, false).await;
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
     }
 
     let mut ring = sess.ts_ring.lock().await;
@@ -797,17 +1030,40 @@ async fn serve_raw_ts_playlist(
 ) -> Response {
     ensure_ts_pump_started(st, sess).await;
 
-    // Wait up to 6s for initial segment(s) on channel open so ExoPlayer prepares immediately
     let deadline = Instant::now() + Duration::from_secs(6);
+    let mut initial_single_seg_deadline: Option<Instant> = None;
+
     loop {
         if sess.is_stopped() {
             return StatusCode::GONE.into_response();
         }
-        let snapshot: Vec<TsSegment> = {
+        if *sess.mode.read().await == SessionMode::UpstreamHls {
+            return serve_upstream_hls_playlist(st, sess, None, host).await;
+        }
+
+        let (snapshot, was_flush, pump_active, next_seq_val) = {
             let ring = sess.ts_ring.lock().await;
-            ring.segments.iter().cloned().collect()
+            (
+                ring.segments.iter().cloned().collect::<Vec<TsSegment>>(),
+                ring.last_push_was_flush,
+                ring.pump_started,
+                ring.next_seq,
+            )
         };
         if !snapshot.is_empty() {
+            if snapshot.len() == 1
+                && next_seq_val == 1
+                && !was_flush
+                && pump_active
+                && snapshot[0].duration_secs < 2.2
+            {
+                let single_deadline =
+                    *initial_single_seg_deadline.get_or_insert_with(|| Instant::now() + Duration::from_millis(300));
+                if Instant::now() < single_deadline {
+                    tokio::time::sleep(Duration::from_millis(40)).await;
+                    continue;
+                }
+            }
             let first_seq = snapshot[0].seq;
             let mut max_dur = 3u32;
             for seg in &snapshot {
@@ -829,9 +1085,11 @@ async fn serve_raw_ts_playlist(
                 m3u8.push_str(&format!("#EXTINF:{:.3},\n", seg.duration_secs.max(0.5)));
                 m3u8.push_str(&format!("http://{host}/live/{}/seg/{}.ts\n", sess.id, seg.seq));
             }
+            let len = m3u8.len().to_string();
             return Response::builder()
                 .status(StatusCode::OK)
                 .header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+                .header("Content-Length", len)
                 .header("Cache-Control", "no-store")
                 .header("Access-Control-Allow-Origin", "*")
                 .body(Body::from(m3u8))
@@ -840,7 +1098,7 @@ async fn serve_raw_ts_playlist(
         if Instant::now() >= deadline {
             return service_unavailable_retry();
         }
-        tokio::time::sleep(Duration::from_millis(120)).await;
+        tokio::time::sleep(Duration::from_millis(60)).await;
     }
 }
 
@@ -854,15 +1112,21 @@ async fn serve_upstream_hls_playlist(
         let cached_probe = sess.initial_probed_playlist.lock().await.take();
         if let Some((raw_text, final_url)) = cached_probe {
             let rewritten = rewrite_hls_playlist_continuous(sess, &raw_text, &final_url, host).await;
+            let len = rewritten.len().to_string();
             return Response::builder()
                 .status(StatusCode::OK)
                 .header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+                .header("Content-Length", len)
                 .header("Cache-Control", "no-store")
                 .header("Access-Control-Allow-Origin", "*")
                 .body(Body::from(rewritten))
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
         }
+        if sess.is_link_expired(SessionMode::UpstreamHls) {
+            let _ = refresh_stalker_link(sess, false).await;
+        }
     }
+
     let mut attempt_url = match explicit_url {
         Some(u) => u.to_string(),
         None => sess.current_url.read().await.clone(),
@@ -873,7 +1137,14 @@ async fn serve_upstream_hls_playlist(
         if sess.is_stopped() {
             return StatusCode::GONE.into_response();
         }
-        match open_upstream_with_redirects(&st.stream_client, &attempt_url, &cfg, Duration::from_secs(10)).await {
+        match open_upstream_with_redirects(
+            &st.stream_client,
+            &attempt_url,
+            &cfg,
+            Duration::from_secs(RESPONSE_HEADER_TIMEOUT_SECS),
+        )
+        .await
+        {
             Ok((resp, final_url)) => {
                 let status = resp.status();
                 let code = status.as_u16();
@@ -884,7 +1155,7 @@ async fn serve_upstream_hls_playlist(
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("")
                         .to_ascii_lowercase();
-                    let body_bytes = match tokio::time::timeout(Duration::from_secs(10), resp.bytes()).await {
+                    let body_bytes = match tokio::time::timeout(Duration::from_secs(15), resp.bytes()).await {
                         Ok(Ok(b)) => b,
                         _ => {
                             if attempt < 2 {
@@ -907,15 +1178,16 @@ async fn serve_upstream_hls_playlist(
                         } else {
                             rewrite_hls_playlist_raw(&body_str, &final_url, &sess.id, host, false, None)
                         };
+                        let len = rewritten.len().to_string();
                         return Response::builder()
                             .status(StatusCode::OK)
                             .header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+                            .header("Content-Length", len)
                             .header("Cache-Control", "no-store")
                             .header("Access-Control-Allow-Origin", "*")
                             .body(Body::from(rewritten))
                             .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
                     }
-                    // Edge turned out to be raw MPEG-TS even though URL had .m3u8!
                     if !ct.contains("mpegurl") && body_bytes.as_ref().starts_with(&[0x47]) {
                         *sess.current_url.write().await = final_url;
                         *sess.mode.write().await = SessionMode::RawTsSegmenter;
@@ -929,7 +1201,7 @@ async fn serve_upstream_hls_playlist(
                     if explicit_url.is_none() && refreshed {
                         attempt_url = sess.current_url.read().await.clone();
                     }
-                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    tokio::time::sleep(Duration::from_millis(120)).await;
                     continue;
                 }
             }
@@ -938,7 +1210,7 @@ async fn serve_upstream_hls_playlist(
                 if explicit_url.is_none() && refreshed {
                     attempt_url = sess.current_url.read().await.clone();
                 }
-                tokio::time::sleep(Duration::from_millis(150)).await;
+                tokio::time::sleep(Duration::from_millis(120)).await;
             }
         }
     }
@@ -959,9 +1231,11 @@ async fn fallback_cached_playlist_or_503(sess: &Arc<LiveSession>) -> Response {
         }
     };
     if let Some(m3u8) = cached {
+        let len = m3u8.len().to_string();
         return Response::builder()
             .status(StatusCode::OK)
             .header("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+            .header("Content-Length", len)
             .header("Cache-Control", "no-store")
             .header("Access-Control-Allow-Origin", "*")
             .body(Body::from(m3u8))
@@ -1057,11 +1331,7 @@ pub fn rewrite_hls_playlist_raw(
             continue;
         }
 
-        // Strip ENDLIST and VOD markers so Stalker Live TV stays continuous endlessly
-        if line.starts_with("#EXT-X-ENDLIST") {
-            continue;
-        }
-        if line.starts_with("#EXT-X-PLAYLIST-TYPE:") {
+        if line.starts_with("#EXT-X-ENDLIST") || line.starts_with("#EXT-X-PLAYLIST-TYPE:") {
             continue;
         }
 
@@ -1188,7 +1458,7 @@ async fn open_upstream_with_redirects(
     shared_client: &reqwest::Client,
     url: &str,
     cfg: &LiveStreamConfig,
-    read_timeout: Duration,
+    header_timeout: Duration,
 ) -> Result<(reqwest::Response, String), String> {
     let portal_host = Url::parse(if !cfg.endpoint_url.is_empty() {
         &cfg.endpoint_url
@@ -1204,8 +1474,9 @@ async fn open_upstream_with_redirects(
 
     let mut current_url = url.to_string();
     for _hop in 0..=15 {
-        let cur_host = Url::parse(&current_url)
-            .ok()
+        let parsed_cur = Url::parse(&current_url).ok();
+        let cur_host = parsed_cur
+            .as_ref()
             .and_then(|u| u.host_str().map(|s| s.to_ascii_lowercase()));
         let is_portal_or_origin = match (&cur_host, &initial_host, &portal_host) {
             (Some(ch), Some(ih), _) if same_host_or_root(ch, ih) => true,
@@ -1213,13 +1484,26 @@ async fn open_upstream_with_redirects(
             _ => false,
         };
 
-        let mut req = shared_client.get(&current_url).timeout(read_timeout);
+        let mut req = shared_client
+            .get(&current_url)
+            .header("Accept-Encoding", "identity");
         if is_portal_or_origin {
+            let mut has_referer = false;
+            let mut has_origin = false;
             if !cfg.headers.is_empty() {
                 for (k, v) in &cfg.headers {
                     let kl = k.to_ascii_lowercase();
-                    if kl == "host" || kl == "connection" || kl == "content-length" {
+                    if kl == "host"
+                        || kl == "connection"
+                        || kl == "content-length"
+                        || kl == "accept-encoding"
+                    {
                         continue;
+                    }
+                    if kl == "referer" {
+                        has_referer = true;
+                    } else if kl == "origin" {
+                        has_origin = true;
                     }
                     req = req.header(k.as_str(), v.as_str());
                 }
@@ -1239,8 +1523,17 @@ async fn open_upstream_with_redirects(
             if !cfg.x_user_agent.trim().is_empty() {
                 req = req.header("X-User-Agent", cfg.x_user_agent.trim());
             }
+            if let (Some(ref cp), Some(ref ch)) = (&parsed_cur, &cur_host) {
+                let port_suffix = cp.port().map(|p| format!(":{p}")).unwrap_or_default();
+                let origin = format!("{}://{ch}{port_suffix}", cp.scheme());
+                if !has_referer {
+                    req = req.header("Referer", format!("{origin}/"));
+                }
+                if !has_origin {
+                    req = req.header("Origin", origin);
+                }
+            }
         } else {
-            // Cross-host CDN redirect: keep generic UA / Accept, drop portal Cookie & Authorization
             let ua = if !cfg.user_agent.trim().is_empty() {
                 cfg.user_agent.trim()
             } else {
@@ -1251,10 +1544,12 @@ async fn open_upstream_with_redirects(
                 .header("Accept", "*/*");
         }
 
-        let resp = req
-            .send()
+        // Timeout applies ONLY to response headers (ResponseHeaderTimeout), NEVER body streaming lifetime
+        let resp = tokio::time::timeout(header_timeout, req.send())
             .await
+            .map_err(|_| "Response header timeout".to_string())?
             .map_err(|e| format!("Request error: {e}"))?;
+
         let status = resp.status();
         if status.is_redirection() {
             if let Some(loc) = resp.headers().get(reqwest::header::LOCATION) {
@@ -1359,6 +1654,7 @@ async fn refresh_stalker_link(sess: &Arc<LiveSession>, force_reauth: bool) -> bo
                 }
             }
             *sess.current_url.write().await = repaired;
+            sess.mark_link_resolved();
             tracing::info!("[LiveHLS] Refreshed Stalker link for session {}", sess.id);
             return true;
         }
@@ -1376,12 +1672,22 @@ fn host_from_headers(headers: &HeaderMap, fallback_port: u16) -> String {
     format!("127.0.0.1:{fallback_port}")
 }
 
-/// 188-byte MPEG-TS packet sync + PAT/PMT/keyframe-aligned HLS segmenter
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PesNalStatus {
+    None,
+    PendingAudSei,
+    Keyframe,
+    NonKeyframe,
+}
+
+/// 188-byte MPEG-TS packet sync + video-PID-scoped PES/NAL PAT/PMT/IDR-aligned HLS segmenter
 struct TsSegmentAssembler {
     carry: Vec<u8>,
     current_buf: Vec<u8>,
     seg_started_at: Instant,
     wait_key_started_at: Instant,
+    seg_start_pts_90k: Option<u64>,
+    last_video_pts_90k: Option<u64>,
     next_discontinuity: bool,
     has_started_keyframe: bool,
     last_pat: Option<[u8; 188]>,
@@ -1391,16 +1697,27 @@ struct TsSegmentAssembler {
     video_stream_type: u8,
     has_pat_in_current: bool,
     has_pmt_in_current: bool,
+    // Video-PES cross-packet staging (audio PUSI/RAI never interrupts)
+    staging_mode: u8,
+    staged_packets: Vec<[u8; 188]>,
+    staged_video_packets: usize,
+    staged_first_pts_90k: Option<u64>,
+    active_pes_pid: Option<u16>,
+    in_video_pes: bool,
+    nal_zero_count: u8,
+    saw_start_code_prefix: bool,
 }
 
 impl TsSegmentAssembler {
     fn new() -> Self {
         let now = Instant::now();
         Self {
-            carry: Vec::with_capacity(4096),
+            carry: Vec::with_capacity(8192),
             current_buf: Vec::with_capacity(512 * 1024),
             seg_started_at: now,
             wait_key_started_at: now,
+            seg_start_pts_90k: None,
+            last_video_pts_90k: None,
             next_discontinuity: false,
             has_started_keyframe: false,
             last_pat: None,
@@ -1410,21 +1727,45 @@ impl TsSegmentAssembler {
             video_stream_type: 0,
             has_pat_in_current: false,
             has_pmt_in_current: false,
+            staging_mode: 0,
+            staged_packets: Vec::with_capacity(32),
+            staged_video_packets: 0,
+            staged_first_pts_90k: None,
+            active_pes_pid: None,
+            in_video_pes: false,
+            nal_zero_count: 0,
+            saw_start_code_prefix: false,
         }
+    }
+
+    fn clear_staging(&mut self) {
+        self.staging_mode = 0;
+        self.staged_packets.clear();
+        self.staged_video_packets = 0;
+        self.staged_first_pts_90k = None;
     }
 
     fn mark_discontinuity(&mut self) {
         self.next_discontinuity = true;
         self.has_started_keyframe = false;
         self.wait_key_started_at = Instant::now();
+        self.seg_start_pts_90k = None;
+        self.last_video_pts_90k = None;
         self.carry.clear();
+        self.current_buf.clear();
+        self.has_pat_in_current = false;
+        self.has_pmt_in_current = false;
+        self.clear_staging();
+        self.active_pes_pid = None;
+        self.in_video_pes = false;
+        self.nal_zero_count = 0;
+        self.saw_start_code_prefix = false;
     }
 
     fn push_bytes(&mut self, data: &[u8]) -> Vec<TsSegment> {
         let mut out = Vec::new();
         self.carry.extend_from_slice(data);
 
-        // Find 188-byte MPEG-TS sync offset
         while self.carry.len() >= 188 {
             if self.carry[0] != 0x47 {
                 if let Some(sync_pos) = find_ts_sync(&self.carry) {
@@ -1438,7 +1779,6 @@ impl TsSegmentAssembler {
                 }
             }
             if self.carry.len() >= 189 && self.carry[188] != 0x47 {
-                // False sync byte: advance 1 byte and resync
                 self.carry.drain(..1);
                 continue;
             }
@@ -1459,20 +1799,16 @@ impl TsSegmentAssembler {
         let afc = (pkt[3] >> 4) & 0x03;
         let has_payload = afc == 1 || afc == 3;
 
-        let mut is_random_access = false;
+        let mut is_rai = false;
         let mut payload_offset = 4usize;
         if afc == 2 || afc == 3 {
             let af_len = pkt[4] as usize;
-            if af_len > 0 && (4 + 1) < 188 {
-                let flags = pkt[5];
-                if (flags & 0x40) != 0 {
-                    is_random_access = true;
-                }
+            if af_len > 0 && (pkt[5] & 0x40) != 0 {
+                is_rai = true;
             }
             payload_offset = 5usize.saturating_add(af_len).min(188);
         }
 
-        // Track PAT (PID 0x0000) and PMT PID + Video stream PID so every emitted segment begins cleanly
         if pid == 0x0000 {
             self.last_pat = Some(*pkt);
             if let Some(discovered_pmt) = parse_pat_pmt_pid(pkt, pusi, payload_offset) {
@@ -1486,54 +1822,218 @@ impl TsSegmentAssembler {
             }
         }
 
-        let is_video_pkt = self.video_pid == Some(pid);
-        let is_video_keyframe = has_payload
-            && pusi
-            && is_video_keyframe_packet(
-                pkt,
-                payload_offset,
-                self.video_pid,
-                self.video_stream_type,
-                is_video_pkt,
-            );
-        let is_sync_boundary = is_random_access || is_video_keyframe;
+        let is_known_video_pid = self.video_pid == Some(pid);
+        let is_video_pid_eligible = self.video_pid.is_none() || is_known_video_pid;
+        let is_video_pes_start =
+            has_payload && pusi && is_video_pes_header(pkt, payload_offset, self.video_pid, is_known_video_pid);
+        let packet_pts_90k = if is_video_pes_start {
+            extract_pes_pts_90k(pkt, payload_offset)
+        } else {
+            None
+        };
+        if let Some(pts) = packet_pts_90k {
+            self.last_video_pts_90k = Some(pts);
+        }
+
+        let mut nal_status = PesNalStatus::None;
+        if is_video_pes_start {
+            self.in_video_pes = true;
+            self.active_pes_pid = Some(pid);
+            self.nal_zero_count = 0;
+            self.saw_start_code_prefix = false;
+            let pes_hdr_len = if payload_offset + 8 < 188 {
+                pkt[payload_offset + 8] as usize
+            } else {
+                0
+            };
+            let es_start = payload_offset + 9 + pes_hdr_len;
+            nal_status = if es_start < 188 {
+                self.scan_es_bytes_for_nal(pkt, es_start)
+            } else {
+                PesNalStatus::PendingAudSei
+            };
+            if is_rai {
+                nal_status = PesNalStatus::Keyframe;
+            }
+        } else if has_payload && is_known_video_pid && pusi {
+            self.in_video_pes = false;
+            self.active_pes_pid = None;
+            self.nal_zero_count = 0;
+            self.saw_start_code_prefix = false;
+        } else if has_payload && self.in_video_pes && !pusi && self.active_pes_pid == Some(pid) && self.staging_mode != 0 {
+            nal_status = self.scan_es_bytes_for_nal(pkt, payload_offset);
+            if is_rai {
+                nal_status = PesNalStatus::Keyframe;
+            }
+        }
 
         if !self.has_started_keyframe {
             if pid == 0x0000 || Some(pid) == self.pmt_pid {
                 return;
             }
-            if is_sync_boundary || self.wait_key_started_at.elapsed().as_millis() >= 2_500 {
-                self.has_started_keyframe = true;
-                self.seg_started_at = Instant::now();
-            } else {
+            if is_rai && is_video_pid_eligible {
+                let mut combined = Vec::new();
+                if self.staging_mode == 1 && !self.staged_packets.is_empty() {
+                    combined.append(&mut self.staged_packets);
+                }
+                combined.push(*pkt);
+                let start_pts = self.staged_first_pts_90k.or(packet_pts_90k);
+                self.clear_staging();
+                self.unlock_on_keyframe(&combined, start_pts);
                 return;
+            }
+            if is_video_pes_start {
+                self.clear_staging();
+                match nal_status {
+                    PesNalStatus::Keyframe => {
+                        self.unlock_on_keyframe(&[*pkt], packet_pts_90k);
+                        return;
+                    }
+                    PesNalStatus::PendingAudSei => {
+                        self.staging_mode = 1;
+                        self.staged_first_pts_90k = packet_pts_90k;
+                        self.staged_packets.push(*pkt);
+                        self.staged_video_packets = 1;
+                        return;
+                    }
+                    _ => {
+                        if self.wait_key_started_at.elapsed().as_millis() >= STARTUP_KEYFRAME_TIMEOUT_MS
+                            && is_video_pid_eligible
+                        {
+                            self.unlock_on_keyframe(&[*pkt], packet_pts_90k);
+                        }
+                        return;
+                    }
+                }
+            }
+            if self.staging_mode == 1 {
+                self.staged_packets.push(*pkt);
+                if self.active_pes_pid == Some(pid) {
+                    self.staged_video_packets += 1;
+                }
+                if nal_status == PesNalStatus::Keyframe {
+                    let start_pts = self.staged_first_pts_90k;
+                    let pkts = std::mem::take(&mut self.staged_packets);
+                    self.clear_staging();
+                    self.unlock_on_keyframe(&pkts, start_pts);
+                    return;
+                } else if nal_status == PesNalStatus::NonKeyframe
+                    || self.staged_video_packets >= MAX_STAGED_VIDEO_PACKETS
+                    || self.staged_packets.len() >= MAX_TOTAL_STAGED_PACKETS
+                {
+                    self.clear_staging();
+                }
+            }
+            return;
+        }
+
+        let media_elapsed_ms = self.compute_current_media_elapsed_ms(packet_pts_90k);
+        let pat_pmt_ready =
+            (self.last_pat.is_some() && self.last_pmt.is_some()) || media_elapsed_ms >= 2_000;
+
+        if self.staging_mode == 2 {
+            if is_video_pes_start || (is_video_pid_eligible && pusi && is_rai && pid != 0 && Some(pid) != self.pmt_pid) {
+                let first_pts = self.staged_first_pts_90k;
+                self.flush_staged_into_current(first_pts);
+            } else {
+                self.staged_packets.push(*pkt);
+                if self.active_pes_pid == Some(pid) {
+                    self.staged_video_packets += 1;
+                }
+                if nal_status == PesNalStatus::Keyframe {
+                    let cut_pts = self.staged_first_pts_90k.or(packet_pts_90k);
+                    let pkts = std::mem::take(&mut self.staged_packets);
+                    self.clear_staging();
+                    if let Some(seg) = self.finalize_segment(cut_pts) {
+                        out.push(seg);
+                    }
+                    self.begin_segment_with_packets(&pkts, cut_pts);
+                    return;
+                } else if nal_status == PesNalStatus::NonKeyframe
+                    || self.staged_video_packets >= MAX_STAGED_VIDEO_PACKETS
+                    || self.staged_packets.len() >= MAX_TOTAL_STAGED_PACKETS
+                {
+                    let first_pts = self.staged_first_pts_90k;
+                    self.flush_staged_into_current(first_pts);
+                    return;
+                } else {
+                    return;
+                }
             }
         }
 
-        let elapsed = self.seg_started_at.elapsed().as_millis();
         let cur_len = self.current_buf.len();
+        let can_try_cut = pat_pmt_ready && cur_len >= 188 * 20;
+        let is_clean_key_boundary =
+            (is_rai && is_video_pid_eligible) || (is_video_pes_start && nal_status == PesNalStatus::Keyframe);
+        let is_cut_candidate = is_video_pes_start && nal_status == PesNalStatus::PendingAudSei;
 
-        let should_cut = if cur_len >= MAX_SEGMENT_BYTES {
+        if can_try_cut && is_cut_candidate && media_elapsed_ms >= MIN_KEYFRAME_PTS_MS {
+            self.staging_mode = 2;
+            self.staged_first_pts_90k = packet_pts_90k;
+            self.staged_packets.clear();
+            self.staged_packets.push(*pkt);
+            self.staged_video_packets = 1;
+            return;
+        }
+
+        let should_cut = if cur_len >= HARD_OOM_SEGMENT_BYTES {
             true
-        } else if elapsed >= MIN_KEYFRAME_SEGMENT_MS
-            && cur_len >= 188 * 20
-            && is_sync_boundary
-        {
+        } else if can_try_cut && cur_len >= MAX_SEGMENT_BYTES && is_video_pid_eligible && pusi {
             true
-        } else if elapsed >= 4_500 && cur_len >= 188 * 20 && pusi {
+        } else if can_try_cut && media_elapsed_ms >= MIN_KEYFRAME_PTS_MS && is_clean_key_boundary {
             true
         } else {
-            elapsed >= HARD_CUT_SEGMENT_MS.max(5_500) && cur_len >= 188 * 20
+            can_try_cut && self.seg_started_at.elapsed().as_millis() >= EMERGENCY_CUT_MS && is_video_pid_eligible && pusi
         };
 
         if should_cut {
-            if let Some(seg) = self.finalize_segment() {
+            if let Some(seg) = self.finalize_segment(packet_pts_90k) {
                 out.push(seg);
             }
         }
 
+        self.append_packet_to_current(pkt, pid, packet_pts_90k);
+    }
+
+    fn unlock_on_keyframe(&mut self, pkts: &[[u8; 188]], start_pts: Option<u64>) {
+        self.has_started_keyframe = true;
+        self.seg_started_at = Instant::now();
+        self.seg_start_pts_90k = start_pts;
+        if let Some(pts) = start_pts {
+            self.last_video_pts_90k = Some(pts);
+        }
+        for p in pkts {
+            let p_pid = (((p[1] & 0x1F) as u16) << 8) | (p[2] as u16);
+            self.append_packet_to_current(p, p_pid, start_pts);
+        }
+    }
+
+    fn begin_segment_with_packets(&mut self, pkts: &[[u8; 188]], start_pts: Option<u64>) {
+        self.seg_started_at = Instant::now();
+        self.seg_start_pts_90k = start_pts;
+        if let Some(pts) = start_pts {
+            self.last_video_pts_90k = Some(pts);
+        }
+        for p in pkts {
+            let p_pid = (((p[1] & 0x1F) as u16) << 8) | (p[2] as u16);
+            self.append_packet_to_current(p, p_pid, start_pts);
+        }
+    }
+
+    fn flush_staged_into_current(&mut self, first_pts: Option<u64>) {
+        let pkts = std::mem::take(&mut self.staged_packets);
+        self.clear_staging();
+        for p in &pkts {
+            let p_pid = (((p[1] & 0x1F) as u16) << 8) | (p[2] as u16);
+            self.append_packet_to_current(p, p_pid, first_pts);
+        }
+    }
+
+    fn append_packet_to_current(&mut self, pkt: &[u8; 188], pid: u16, packet_pts: Option<u64>) {
         if self.current_buf.is_empty() {
             self.seg_started_at = Instant::now();
+            self.seg_start_pts_90k = packet_pts;
             self.has_pat_in_current = false;
             self.has_pmt_in_current = false;
             if pid != 0x0000 {
@@ -1546,8 +2046,9 @@ impl TsSegmentAssembler {
                     self.has_pmt_in_current = true;
                 }
             }
+        } else if self.seg_start_pts_90k.is_none() && packet_pts.is_some() {
+            self.seg_start_pts_90k = packet_pts;
         }
-
         if pid == 0x0000 {
             self.has_pat_in_current = true;
         } else if Some(pid) == self.pmt_pid {
@@ -1556,21 +2057,39 @@ impl TsSegmentAssembler {
         self.current_buf.extend_from_slice(pkt);
     }
 
+    fn compute_current_media_elapsed_ms(&self, current_pts: Option<u64>) -> i64 {
+        let ref_pts = current_pts.or(self.last_video_pts_90k);
+        if let Some(ms) = pts_delta_ms(self.seg_start_pts_90k, ref_pts) {
+            return ms;
+        }
+        self.seg_started_at.elapsed().as_millis() as i64
+    }
+
     fn flush_if_ready(&mut self) -> Option<TsSegment> {
+        if self.staging_mode == 2 && !self.staged_packets.is_empty() {
+            let first_pts = self.staged_first_pts_90k;
+            self.flush_staged_into_current(first_pts);
+        } else {
+            self.clear_staging();
+        }
         if self.current_buf.len() >= 188 * 10 {
-            self.finalize_segment()
+            self.finalize_segment(self.last_video_pts_90k)
         } else {
             self.current_buf.clear();
             None
         }
     }
 
-    fn finalize_segment(&mut self) -> Option<TsSegment> {
+    fn finalize_segment(&mut self, end_pts: Option<u64>) -> Option<TsSegment> {
         if self.current_buf.is_empty() {
             return None;
         }
-        let elapsed_ms = self.seg_started_at.elapsed().as_millis().max(500);
-        let dur = (elapsed_ms as f32 / 1000.0).clamp(0.5, 6.0);
+        let pts_dur_ms = pts_delta_ms(self.seg_start_pts_90k, end_pts.or(self.last_video_pts_90k));
+        let dur_ms = match pts_dur_ms {
+            Some(ms) if (500..=10_000).contains(&ms) => ms as f32,
+            _ => self.seg_started_at.elapsed().as_millis().max(500) as f32,
+        };
+        let dur = (dur_ms / 1000.0).clamp(0.5, 10.0);
         let disc = self.next_discontinuity;
         self.next_discontinuity = false;
 
@@ -1590,6 +2109,7 @@ impl TsSegmentAssembler {
         self.has_pat_in_current = false;
         self.has_pmt_in_current = false;
         self.seg_started_at = Instant::now();
+        self.seg_start_pts_90k = None;
 
         Some(TsSegment {
             seq: 0,
@@ -1598,14 +2118,99 @@ impl TsSegmentAssembler {
             data,
         })
     }
+
+    fn scan_es_bytes_for_nal(&mut self, pkt: &[u8; 188], start: usize) -> PesNalStatus {
+        let mut result = PesNalStatus::PendingAudSei;
+        let mut i = start;
+        while i < 188 {
+            let b = pkt[i];
+            if self.saw_start_code_prefix {
+                self.saw_start_code_prefix = false;
+                self.nal_zero_count = 0;
+                let classified = classify_nal_unit(b, self.video_stream_type);
+                if classified == PesNalStatus::Keyframe {
+                    return PesNalStatus::Keyframe;
+                }
+                if classified == PesNalStatus::NonKeyframe {
+                    return PesNalStatus::NonKeyframe;
+                }
+                result = PesNalStatus::PendingAudSei;
+                i += 1;
+                continue;
+            }
+            match b {
+                0 => self.nal_zero_count = (self.nal_zero_count + 1).min(3),
+                1 => {
+                    if self.nal_zero_count >= 2 {
+                        self.saw_start_code_prefix = true;
+                    }
+                    self.nal_zero_count = 0;
+                }
+                _ => self.nal_zero_count = 0,
+            }
+            i += 1;
+        }
+        result
+    }
+}
+
+fn classify_nal_unit(nal_hdr: u8, stream_type: u8) -> PesNalStatus {
+    match stream_type {
+        0x1B => {
+            let avc = nal_hdr & 0x1F;
+            if avc == 5 || avc == 7 || avc == 8 {
+                PesNalStatus::Keyframe
+            } else if (1..=4).contains(&avc) {
+                PesNalStatus::NonKeyframe
+            } else {
+                PesNalStatus::PendingAudSei
+            }
+        }
+        0x24 => {
+            let hevc = (nal_hdr >> 1) & 0x3F;
+            if (16..=21).contains(&hevc) || matches!(hevc, 32..=34) {
+                PesNalStatus::Keyframe
+            } else if hevc <= 15 {
+                PesNalStatus::NonKeyframe
+            } else {
+                PesNalStatus::PendingAudSei
+            }
+        }
+        0x01 | 0x02 => {
+            if nal_hdr == 0xB3 || nal_hdr == 0xB8 {
+                PesNalStatus::Keyframe
+            } else {
+                PesNalStatus::PendingAudSei
+            }
+        }
+        _ => {
+            let avc = nal_hdr & 0x1F;
+            let hevc = (nal_hdr >> 1) & 0x3F;
+            if avc == 5 || avc == 7 || (16..=21).contains(&hevc) || hevc == 32 || hevc == 33 {
+                PesNalStatus::Keyframe
+            } else {
+                PesNalStatus::PendingAudSei
+            }
+        }
+    }
+}
+
+fn pts_delta_ms(start_pts: Option<u64>, end_pts: Option<u64>) -> Option<i64> {
+    let s = start_pts?;
+    let e = end_pts?;
+    let mod_val = 1u64 << 33;
+    let diff = (e + mod_val - s) % mod_val;
+    if diff > 90_000 * 30 {
+        None
+    } else {
+        Some((diff / 90) as i64)
+    }
 }
 
 fn find_ts_sync(buf: &[u8]) -> Option<usize> {
     for i in 0..buf.len() {
-        if buf[i] == 0x47 {
-            if i + 188 >= buf.len() || buf[i + 188] == 0x47 {
-                return Some(i);
-            }
+        if buf[i] == 0x47 && (i + 188 >= buf.len() || buf[i + 188] == 0x47) {
+            return Some(i);
         }
     }
     None
@@ -1659,14 +2264,13 @@ fn parse_pmt_video_stream(pkt: &[u8; 188], pusi: bool, payload_offset: usize) ->
     None
 }
 
-fn is_video_keyframe_packet(
+fn is_video_pes_header(
     pkt: &[u8; 188],
     payload_offset: usize,
     known_video_pid: Option<u16>,
-    video_stream_type: u8,
     is_known_video_pid: bool,
 ) -> bool {
-    if payload_offset + 12 >= 188 {
+    if payload_offset + 9 >= 188 {
         return false;
     }
     if pkt[payload_offset] != 0x00 || pkt[payload_offset + 1] != 0x00 || pkt[payload_offset + 2] != 0x01 {
@@ -1679,40 +2283,21 @@ fn is_video_keyframe_packet(
     if known_video_pid.is_some() && !is_known_video_pid {
         return false;
     }
-    let pes_header_len = pkt[payload_offset + 8] as usize;
-    let es_start = payload_offset + 9 + pes_header_len;
-    if es_start + 4 >= 188 {
-        return false;
+    true
+}
+
+fn extract_pes_pts_90k(pkt: &[u8; 188], payload_offset: usize) -> Option<u64> {
+    if payload_offset + 14 > 188 {
+        return None;
     }
-    let mut i = es_start;
-    while i + 3 < 188 {
-        if pkt[i] == 0x00 && pkt[i + 1] == 0x00 && pkt[i + 2] == 0x01 {
-            let nal_hdr = pkt[i + 3];
-            match video_stream_type {
-                0x1B => {
-                    let avc = nal_hdr & 0x1F;
-                    if avc == 5 || avc == 7 {
-                        return true;
-                    }
-                }
-                0x24 => {
-                    let hevc = (nal_hdr >> 1) & 0x3F;
-                    if (16..=21).contains(&hevc) || hevc == 32 || hevc == 33 {
-                        return true;
-                    }
-                }
-                _ => {
-                    let avc = nal_hdr & 0x1F;
-                    let hevc = (nal_hdr >> 1) & 0x3F;
-                    if avc == 5 || avc == 7 || (16..=21).contains(&hevc) || hevc == 32 || hevc == 33 {
-                        return true;
-                    }
-                }
-            }
-            i += 3;
-        } else {
-            i += 1;
-        }
+    let flags = pkt[payload_offset + 7] & 0xC0;
+    if (flags & 0x80) == 0 {
+        return None;
     }
-    false
+    let b9 = (pkt[payload_offset + 9] as u64) & 0x0E;
+    let b10 = (pkt[payload_offset + 10] as u64) & 0xFF;
+    let b11 = (pkt[payload_offset + 11] as u64) & 0xFE;
+    let b12 = (pkt[payload_offset + 12] as u64) & 0xFF;
+    let b13 = ((pkt[payload_offset + 13] as u64) & 0xFE) >> 1;
+    Some((b9 << 29) | (b10 << 22) | (b11 << 14) | (b12 << 7) | b13)
 }

@@ -58,7 +58,6 @@ class FastStreamFixingEngine(
     // Ultra-fast stream fixer state (written strictly on ExoPlayer:Playback or during start/refresh reset)
     private var playbackStartElapsedMs: Long = 0L
     private var renderedFrameCount: Int = 0
-    private var postActionHealthyFrames: Int = 0
     private var maxObservedNormalGapMs: Long = 0L
     @Volatile
     internal var calculatedFrameMs: Double = 0.0
@@ -100,7 +99,6 @@ class FastStreamFixingEngine(
         lastObservedState = Player.STATE_IDLE
         playbackStartElapsedMs = 0L
         renderedFrameCount = 0
-        postActionHealthyFrames = 0
         maxObservedNormalGapMs = 0L
         calculatedFrameMs = 0.0
         ultraFastStuckThresholdMs = STUCK_THRESHOLD_MS
@@ -144,10 +142,6 @@ class FastStreamFixingEngine(
         lastVideoFrameElapsedMs = nowElapsedMs
         lastAdvanceElapsedMs = nowElapsedMs
 
-        if (lastActionElapsedMs > 0L) {
-            postActionHealthyFrames++
-        }
-
         if (ultraFastEnabled && !fpsCalculated && started) {
             val gapMs = if (prevFrameMs > 0L) nowElapsedMs - prevFrameMs else 0L
             if (playbackStartElapsedMs == 0L || gapMs > FPS_SAMPLE_GAP_RESET_MS) {
@@ -180,7 +174,7 @@ class FastStreamFixingEngine(
                         val unitMs = 100.0 / clampedFps
                         calculatedFrameMs = unitMs
                         val framePeriodMs = 1000.0 / clampedFps
-                        val multiFrameSafeMs = (framePeriodMs * 5.5 + VSYNC_GUARD_MS).toLong()
+                        val multiFrameSafeMs = (framePeriodMs * 4.5 + VSYNC_GUARD_MS).toLong()
                         val jitterSafeMs = maxObservedNormalGapMs + NORMAL_JITTER_MARGIN_MS
                         ultraFastStuckThresholdMs = maxOf(multiFrameSafeMs, jitterSafeMs)
                             .coerceIn(MIN_ULTRA_FAST_THRESHOLD_MS, MAX_ULTRA_FAST_THRESHOLD_MS)
@@ -268,12 +262,7 @@ class FastStreamFixingEngine(
             if (hasVideoFrameSignal) {
                 lastPositionMs = currentPos
                 lastAdvanceElapsedMs = nowElapsedMs
-                val sustainedHealthyFrames = postActionHealthyFrames >= HEALTHY_FRAME_STREAK_MIN &&
-                    nowElapsedMs - lastActionElapsedMs >= HEALTHY_FRAME_STREAK_RESET_MS
-                if (!ultraFastEnabled || lastActionElapsedMs == 0L ||
-                    sustainedHealthyFrames ||
-                    nowElapsedMs - lastActionElapsedMs >= HEALTHY_PLAYBACK_RESET_MS
-                ) {
+                if (!ultraFastEnabled || lastActionElapsedMs == 0L || nowElapsedMs - lastActionElapsedMs >= HEALTHY_PLAYBACK_RESET_MS) {
                     consecutiveFixCount = 0
                 }
                 return false
@@ -404,7 +393,6 @@ class FastStreamFixingEngine(
         lastActionElapsedMs = nowElapsedMs
         lastAdvanceElapsedMs = nowElapsedMs
         lastVideoFrameElapsedMs = nowElapsedMs
-        postActionHealthyFrames = 0
     }
 
     private fun canSeekToDefaultForward(currentPos: Long): Boolean {
@@ -425,8 +413,6 @@ class FastStreamFixingEngine(
         const val EXTENDED_STALL_THRESHOLD_MS = 1_600L
         const val COOLDOWN_MS = 5_000L
         const val HEALTHY_PLAYBACK_RESET_MS = 6_000L
-        const val HEALTHY_FRAME_STREAK_MIN = 25
-        const val HEALTHY_FRAME_STREAK_RESET_MS = 3_500L
         const val BUFFER_AVAILABLE_THRESHOLD_MS = 500L
         const val MICRO_NUDGE_OFFSET_MS = 40L
         const val CHANNEL_OPEN_GRACE_PERIOD_MS = 20_000L
@@ -434,9 +420,9 @@ class FastStreamFixingEngine(
         const val FPS_SAMPLE_WINDOW_MS = 2_000L
         const val FPS_SAMPLE_GAP_RESET_MS = 250L
         const val MIN_FPS_SAMPLE_FRAMES = 15
-        const val VSYNC_GUARD_MS = 45L
-        const val NORMAL_JITTER_MARGIN_MS = 120L
-        const val MIN_ULTRA_FAST_THRESHOLD_MS = 220L
+        const val VSYNC_GUARD_MS = 38L
+        const val NORMAL_JITTER_MARGIN_MS = 90L
+        const val MIN_ULTRA_FAST_THRESHOLD_MS = 140L
         const val MAX_ULTRA_FAST_THRESHOLD_MS = 320L
     }
 }

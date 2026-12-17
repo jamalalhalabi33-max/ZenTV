@@ -538,9 +538,12 @@ class ZeroStreamEngine(
                         consecutiveFastRefreshCount = 0
                     }
                     lastFastRefreshElapsedMs = now
+                    val isProxied = StalkerHlsProxyManager.isLocalProxyUri(
+                        currentMediaItem?.localConfiguration?.uri ?: currentStreamUri
+                    )
                     triggerZeroMsRefresh(
                         forceImmediate = true,
-                        resolveFreshUrl = consecutiveFastRefreshCount >= 1
+                        resolveFreshUrl = isProxied || consecutiveFastRefreshCount >= 1
                     )
                 },
                 onRecoveryActionTaken = { actionElapsedMs ->
@@ -1217,7 +1220,7 @@ class ZeroStreamEngine(
         val isProxiedLive = !isVodContent && StalkerHlsProxyManager.isLocalProxyUri(activeUri)
         val resolver = onRefreshLiveSource
         val scope = engineScope
-        if (!isVodContent && resolveFreshUrl && (resolver != null || isProxiedLive)) {
+        if (!isVodContent && (resolveFreshUrl || isProxiedLive) && (resolver != null || isProxiedLive)) {
             if (!asyncRefreshInFlight.compareAndSet(false, true)) {
                 return
             }
