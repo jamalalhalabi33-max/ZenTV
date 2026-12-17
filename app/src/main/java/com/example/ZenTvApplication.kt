@@ -3,6 +3,7 @@ package com.example
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.database.sqlite.SQLiteDatabase
+import android.os.Looper
 import com.example.data.image.TvImageLoader
 import com.example.data.matches.BeinArabicEpgRepository
 import com.example.data.matches.FootballTeamLogoResolver
@@ -11,6 +12,14 @@ class ZenTvApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            if (thread !== Looper.getMainLooper().thread) {
+                // Silently ignore background thread exceptions (e.g., SocketException: Broken pipe / Connection reset)
+                return@setDefaultUncaughtExceptionHandler
+            }
+            prevHandler?.uncaughtException(thread, throwable)
+        }
         FootballTeamLogoResolver.init(this)
         BeinArabicEpgRepository.init(this)
         Thread {

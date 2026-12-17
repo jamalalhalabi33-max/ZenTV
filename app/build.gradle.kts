@@ -81,6 +81,7 @@ googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.W
 dependencies {
   implementation(libs.androidx.core.ktx)
   implementation(libs.androidx.appcompat)
+  implementation(libs.google.material)
   implementation(libs.androidx.recyclerview)
   implementation(libs.androidx.leanback)
   implementation(libs.androidx.paging.runtime.ktx)

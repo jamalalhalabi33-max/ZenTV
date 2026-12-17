@@ -1,12 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Base application theme for Android TV & Mobile with Obsidian Gold styling -->
-    <style name="Theme.ZenTV" parent="Theme.AppCompat.NoActionBar">
+    <style name="Theme.ZenTV" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:windowBackground">@color/zen_bg</item>
         <item name="android:colorBackground">@color/zen_bg</item>
         <item name="android:textColorPrimary">@color/zen_text_primary</item>
         <item name="android:textColorSecondary">@color/zen_text_secondary</item>
         <item name="android:fontFamily">@font/space_grotesk</item>
+        <item name="colorPrimary">@color/zen_gold</item>
+        <item name="colorOnPrimary">#141311</item>
+        <item name="colorPrimaryContainer">@color/zen_gold_surface</item>
+        <item name="colorOnPrimaryContainer">@color/zen_gold</item>
+        <item name="colorSurface">#1E1E1E</item>
+        <item name="colorSurfaceContainerHighest">#282520</item>
+        <item name="colorOutline">#5C564C</item>
+        <item name="colorControlActivated">@color/zen_gold</item>
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowFullscreen">true</item>
         <item name="windowActionBar">false</item>

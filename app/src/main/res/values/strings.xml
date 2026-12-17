@@ -79,6 +79,7 @@
     <string name="setting_full_hls_mode_title">Full HLS mode</string>
     <string name="setting_full_hls_mode_on">On</string>
     <string name="setting_full_hls_mode_off">Off</string>
+    <string name="setting_stalkerhek_title">Stalkerhek</string>
     <string name="matches_source_dialog_title">Match source</string>
     <string name="match_source_default_name">Default</string>
     <string name="match_source_bein_name">beIN SPORTS</string>

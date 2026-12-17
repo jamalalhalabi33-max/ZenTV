@@ -1329,15 +1329,7 @@ class ExampleRobolectricTest {
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
 
         val errorDialog = vodUi.getCurrentErrorDialog()
-        assertNotNull("Playback failure must display an AlertDialog", errorDialog)
-        assertTrue("Error dialog must be showing", errorDialog!!.isShowing)
-        val dismissBtn = errorDialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)
-        assertEquals(context.getString(R.string.vod_dismiss), dismissBtn.text.toString())
-
-        dismissBtn.performClick()
-        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
-
-        assertFalse("Dialog must close cleanly on Dismiss", errorDialog.isShowing)
+        assertNull("Playback error warnings must be suppressed and not displayed", errorDialog)
         assertFalse("PlayerActivity must stay alive instead of crashing/kicking user", activity.isFinishing)
         controller.pause().stop().destroy()
     }
@@ -8636,9 +8628,12 @@ class ExampleRobolectricTest {
                 )
                 assertNotNull("Full HLS mode toggle row must render inside General settings", toggleRow)
                 assertEquals(
-                    "Off",
-                    toggleRow.findViewById<android.widget.TextView>(R.id.tv_player_selected).text.toString()
+                    android.view.View.GONE,
+                    toggleRow.findViewById<android.widget.TextView>(R.id.tv_player_selected).visibility
                 )
+                val swView = toggleRow.findViewById<android.view.View>(R.id.sw_setting_toggle)
+                assertTrue(swView is com.google.android.material.materialswitch.MaterialSwitch)
+                assertFalse((swView as com.google.android.material.materialswitch.MaterialSwitch).isChecked)
 
                 toggleRow.performClick()
                 assertEquals(true, toggledCallback)
@@ -8658,4 +8653,168 @@ class ExampleRobolectricTest {
                 com.example.player.LiveHlsUrlResolver.setProbeOverrideForTest(null)
             }
         }
+
+    @Test
+    fun `background SocketException broken pipe and connection reset are silently ignored in backend and UI`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prevDefaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        var propagatedToOs = false
+        Thread.setDefaultUncaughtExceptionHandler { _, _ ->
+            propagatedToOs = true
+        }
+
+        val intent = android.content.Intent(context, com.example.player.PlayerActivity::class.java).apply {
+            setDataAndType(android.net.Uri.parse("http://127.0.0.1:9/live/test.m3u8"), "video/*")
+            putExtra(com.example.player.PlayerActivity.EXTRA_TITLE, "Error Ignorance Check")
+        }
+        val controller = org.robolectric.Robolectric.buildActivity(
+            com.example.player.PlayerActivity::class.java,
+            intent
+        ).create().start().resume()
+
+        try {
+            val activity = controller.get()
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            val brokenPipeThread = Thread({
+                throw java.net.SocketException("Broken pipe")
+            }, "TestBrokenPipeWorker")
+            brokenPipeThread.start()
+            brokenPipeThread.join(2000L)
+
+            val resetThread = Thread({
+                throw java.net.SocketException("Connection reset")
+            }, "TestConnectionResetWorker")
+            resetThread.start()
+            resetThread.join(2000L)
+
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+
+            assertFalse("Background SocketException must not crash or propagate to OS handler", propagatedToOs)
+            assertFalse("PlayerActivity must stay alive cleanly", activity.isFinishing)
+            assertNull(
+                "No error AlertDialog should ever be shown on screen",
+                org.robolectric.shadows.ShadowAlertDialog.getLatestDialog()
+            )
+        } finally {
+            controller.pause().stop().destroy()
+            Thread.setDefaultUncaughtExceptionHandler(prevDefaultHandler)
+        }
+    }
+
+    @Test
+    fun `Stalkerhek settings Material 3 switch toggles without text indicator and cleanly opens or closes proxy`() {
+        val context = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext(),
+            R.style.Theme_ZenTV
+        )
+        val settings = com.example.data.settings.SettingsManager(context)
+        assertTrue("Stalkerhek should be enabled by default", settings.isStalkerhekEnabled())
+
+        var toggledValue: Boolean? = null
+        val adapter = com.example.ui.adapter.PlayerAdapter(
+            onPlayerSelected = {},
+            onStalkerhekToggle = { enabled ->
+                toggledValue = enabled
+                settings.setStalkerhekEnabled(enabled)
+            }
+        )
+        adapter.submitData(
+            newList = settings.getInstalledVideoPlayers(),
+            currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
+            starterTab = com.example.data.settings.StarterTab.FAVORITES,
+            matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT,
+            fullHlsModeEnabled = false,
+            stalkerhekEnabled = settings.isStalkerhekEnabled()
+        )
+
+        val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
+            itemAnimator = null
+            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
+            this.adapter = adapter
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(2800, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 800, 2800)
+        }
+
+        val stalkerhekRow = rv.findViewWithTag<android.view.View>(
+            com.example.ui.adapter.PlayerAdapter.TAG_STALKERHEK
+        )
+        assertNotNull("Stalkerhek row must appear in Settings", stalkerhekRow)
+        assertEquals(
+            android.view.View.GONE,
+            stalkerhekRow.findViewById<android.widget.TextView>(R.id.tv_player_selected).visibility
+        )
+        val m3Switch = stalkerhekRow.findViewById<com.google.android.material.materialswitch.MaterialSwitch>(
+            R.id.sw_setting_toggle
+        )
+        assertNotNull("Settings toggle must be a Material 3 MaterialSwitch", m3Switch)
+        assertTrue(m3Switch.isChecked)
+        val checkedColor = m3Switch.trackTintList?.getColorForState(
+            intArrayOf(android.R.attr.state_checked),
+            0
+        )
+        assertEquals(
+            androidx.core.content.ContextCompat.getColor(context, R.color.zen_gold),
+            checkedColor
+        )
+
+        val portal = com.example.data.stalker.StalkerPortal(
+            id = "p_toggle",
+            name = "TestPortal",
+            portalUrl = "http://127.0.0.1:9/c/",
+            endpointUrl = "http://127.0.0.1:9/server/load.php",
+            macAddress = "00:1A:79:AA:BB:CC",
+            serialNumber = "SER123",
+            deviceId = "DEV123",
+            lastToken = "TOK123"
+        )
+        val item = com.example.data.stalker.StalkerMediaItem(
+            id = "ch_toggle",
+            portalId = portal.id,
+            name = "Live Channel",
+            cmd = "http://127.0.0.1:9/live.ts",
+            kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
+            mediaType = com.example.data.stalker.StalkerMediaType.ITV
+        )
+
+        try {
+            // Turn OFF Stalkerhek via UI row click -> stops and bypasses proxy
+            stalkerhekRow.performClick()
+            assertEquals(false, toggledValue)
+            assertFalse(settings.isStalkerhekEnabled())
+            assertFalse(com.example.player.StalkerHlsProxyManager.isEnabled(context))
+            assertNull(
+                "When Stalkerhek is closed, prepareLiveStream must bypass proxy cleanly",
+                com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                    context = context,
+                    portal = portal,
+                    item = item,
+                    resolvedUrl = "http://127.0.0.1:9/live.ts",
+                    headers = emptyMap()
+                )
+            )
+
+            // Turn ON Stalkerhek back via UI row click -> re-opens proxy system cleanly
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(250))
+            stalkerhekRow.performClick()
+            assertEquals(true, toggledValue)
+            assertTrue(settings.isStalkerhekEnabled())
+            assertTrue(com.example.player.StalkerHlsProxyManager.isEnabled(context))
+            val proxied = com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                context = context,
+                portal = portal,
+                item = item,
+                resolvedUrl = "http://127.0.0.1:9/live.ts",
+                headers = emptyMap()
+            )
+            assertNotNull("When Stalkerhek is opened, proxy must register cleanly", proxied)
+            com.example.player.StalkerHlsProxyManager.stopSession(proxied!!.sessionId)
+        } finally {
+            settings.setStalkerhekEnabled(true)
+            com.example.player.StalkerHlsProxyManager.stopAllSessions()
+        }
+    }
 }

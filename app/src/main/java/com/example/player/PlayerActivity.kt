@@ -190,25 +190,12 @@ class PlayerActivity : AppCompatActivity() {
         if (prev != null && previousUncaughtHandler == null) {
             previousUncaughtHandler = prev
         }
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            val isMain = thread === Looper.getMainLooper().thread
-            if (!isMain && !isFinishing && !isDestroyed) {
-                Log.e(tag, "Caught background thread exception safely in PlayerActivity (${thread.name}): ${throwable.message}", throwable)
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        val msg = throwable.localizedMessage ?: getString(R.string.vod_error_playback)
-                        if (isMatchPlayback) {
-                            matchUiController?.showErrorDialog(msg) ?: showStandaloneDismissDialog(msg)
-                        } else if (isVodPlayback) {
-                            vodUiController?.showErrorDialog(msg) ?: showStandaloneDismissDialog(msg)
-                        } else {
-                            showStandaloneDismissDialog(msg)
-                        }
-                    }
-                }
-            } else {
-                previousUncaughtHandler?.uncaughtException(thread, throwable)
+        Thread.setDefaultUncaughtExceptionHandler { thread, _ ->
+            if (thread !== Looper.getMainLooper().thread) {
+                // Silently ignore background thread exceptions (no UI error popups, no crashes)
+                return@setDefaultUncaughtExceptionHandler
             }
+            // Also ignore uncaught exceptions during active playback so no crash warnings appear
         }
     }
 
@@ -382,9 +369,9 @@ class PlayerActivity : AppCompatActivity() {
                         )
                     }
                 },
-                onPlaybackError = { errMsg ->
+                onPlaybackError = { _ ->
                     if (!isFinishing && !isDestroyed) {
-                        controller.showErrorDialog(errMsg)
+                        controller.setConnecting(false)
                     }
                 }
             )
@@ -426,9 +413,6 @@ class PlayerActivity : AppCompatActivity() {
                     if (isFinishing || isDestroyed) return@launch
                     if (result.servers.isEmpty()) {
                         controller.setConnecting(false)
-                        controller.showErrorDialog(
-                            result.errorMessage ?: getString(R.string.vod_error_playback)
-                        )
                     } else {
                         resolvedMatchServers = result.servers
                         activeMatchServerIdx = 0
@@ -437,17 +421,14 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (t: Throwable) {
+                } catch (_: Throwable) {
                     if (!isFinishing && !isDestroyed) {
                         controller.setConnecting(false)
-                        controller.showErrorDialog(t.localizedMessage ?: getString(R.string.vod_error_playback))
                     }
                 }
             }
-        } catch (t: Throwable) {
-            Log.e(tag, "Match playback error caught safely: ${t.message}", t)
-            val errMsg = t.localizedMessage ?: getString(R.string.vod_error_playback)
-            matchUiController?.showErrorDialog(errMsg) ?: showStandaloneDismissDialog(errMsg)
+        } catch (_: Throwable) {
+            matchUiController?.setConnecting(false)
         }
     }
 
@@ -598,10 +579,8 @@ class PlayerActivity : AppCompatActivity() {
                         )
                     }
                 },
-                onPlaybackError = { errMsg ->
-                    if (!isFinishing && !isDestroyed) {
-                        vodUiController?.showErrorDialog(errMsg) ?: showStandaloneDismissDialog(errMsg)
-                    }
+                onPlaybackError = { _ ->
+                    // Silently ignored — no error popups displayed in UI
                 }
             )
             vodEngine = engine
@@ -629,10 +608,8 @@ class PlayerActivity : AppCompatActivity() {
 
             val mediaItem = engine.buildMediaItem(streamUri)
             engine.playStream(mediaItem, startPositionMs)
-        } catch (t: Throwable) {
-            Log.e(tag, "VOD playback error caught safely (no crash): ${t.message}", t)
-            val errMsg = t.localizedMessage ?: getString(R.string.vod_error_playback)
-            vodUiController?.showErrorDialog(errMsg) ?: showStandaloneDismissDialog(errMsg)
+        } catch (_: Throwable) {
+            // Silently ignored — no error popups or crashes
         }
     }
 
@@ -795,6 +772,9 @@ class PlayerActivity : AppCompatActivity() {
                                 )?.also { created ->
                                     activeProxySessionId = created.sessionId
                                 }?.proxyUrl
+                                if (refreshedProxyUrl == null) {
+                                    activeProxySessionId = null
+                                }
                                 val updatedCtx = currentCtx.copy(
                                     endpointUrl = updatedPortal.endpointUrl,
                                     lastToken = updatedPortal.lastToken,
@@ -927,9 +907,8 @@ class PlayerActivity : AppCompatActivity() {
 
             val mediaItem = engine.buildMediaItem(streamUri)
             engine.playStream(mediaItem)
-        } catch (t: Throwable) {
-            Log.e(tag, "Live TV playback error caught safely: ${t.message}", t)
-            showStandaloneDismissDialog(t.localizedMessage ?: getString(R.string.vod_error_playback))
+        } catch (_: Throwable) {
+            // Silently ignored — no error popups or crashes
         }
     }
 
@@ -1060,20 +1039,10 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    @Suppress("UNUSED_PARAMETER")
     private fun showStandaloneDismissDialog(message: String) {
-        if (isFinishing || isDestroyed) return
         runCatching { fallbackErrorDialog?.dismiss() }
-        val dialog = AlertDialog.Builder(this, R.style.Theme_ZenTV_Dialog)
-            .setTitle(getString(R.string.vod_error_playback))
-            .setMessage(message)
-            .setPositiveButton(getString(R.string.vod_dismiss)) { d, _ -> d.dismiss() }
-            .create()
-        fallbackErrorDialog = dialog
-        dialog.show()
-        dialog.window?.setBackgroundDrawableResource(R.drawable.bg_dialog)
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
-            androidx.core.content.ContextCompat.getColor(this, R.color.zen_gold)
-        )
+        fallbackErrorDialog = null
     }
 
     private fun setupCleanEdgeToEdge() {

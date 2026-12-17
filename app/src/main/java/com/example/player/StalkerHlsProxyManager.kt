@@ -60,14 +60,44 @@ object StalkerHlsProxyManager {
     private var nativeInitialized = false
 
     @Volatile
+    private var enabledState: Boolean? = null
+
+    @Volatile
     private var activeSessionId: String? = null
 
     private val kotlinFallbackServer by lazy { LocalFallbackHlsServer() }
 
+    fun isEnabled(context: Context): Boolean {
+        val cached = enabledState
+        if (cached != null) return cached
+        return runCatching {
+            com.example.data.settings.SettingsManager(context.applicationContext).isStalkerhekEnabled()
+        }.getOrDefault(true).also { enabledState = it }
+    }
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        enabledState = enabled
+        if (!enabled) {
+            stopAllSessions()
+        } else {
+            val appCtx = context.applicationContext
+            if (RustEngineBridge.isNativeLoaded && !nativeInitialized) {
+                Thread {
+                    runCatching { ensureInitialized(appCtx) }
+                }.apply {
+                    name = "ZenHlsProxyReinit"
+                    isDaemon = true
+                    start()
+                }
+            }
+        }
+    }
+
     fun ensureInitialized(context: Context) {
+        if (!isEnabled(context)) return
         if (RustEngineBridge.isNativeLoaded && !nativeInitialized) {
             synchronized(this) {
-                if (!nativeInitialized) {
+                if (!nativeInitialized && isEnabled(context)) {
                     val dataDir = java.io.File(context.filesDir, "stalkerhek").apply { mkdirs() }.absolutePath
                     val res = RustEngineBridge.safeInit(dataDir)
                     if (res != null) {
@@ -118,6 +148,8 @@ object StalkerHlsProxyManager {
     ): ProxiedStream? {
         val cleanUrl = resolvedUrl.trim()
         if (cleanUrl.isEmpty()) return null
+        val appCtx = context.applicationContext
+        if (!isEnabled(appCtx)) return null
         if (isLocalProxyUri(Uri.parse(cleanUrl))) {
             return ProxiedStream(
                 sessionId = playbackCtx.proxySessionId ?: "existing",
@@ -127,7 +159,6 @@ object StalkerHlsProxyManager {
             )
         }
 
-        val appCtx = context.applicationContext
         ensureInitialized(appCtx)
 
         val prev = activeSessionId
@@ -196,9 +227,14 @@ object StalkerHlsProxyManager {
     ): String? {
         val cleanUrl = freshUrl.trim()
         if (cleanUrl.isEmpty()) return null
+        val appCtx = context.applicationContext
         val sid = sessionId?.takeIf { it.isNotBlank() } ?: activeSessionId ?: return null
+        if (!isEnabled(appCtx)) {
+            stopSession(sid)
+            return null
+        }
 
-        ensureInitialized(context.applicationContext)
+        ensureInitialized(appCtx)
 
         if (RustEngineBridge.isNativeLoaded) {
             val payload = JSONObject().apply {
@@ -226,8 +262,10 @@ object StalkerHlsProxyManager {
     }
 
     fun restartLiveStreamUpstream(context: Context, sessionId: String? = null): Boolean {
+        val appCtx = context.applicationContext
+        if (!isEnabled(appCtx)) return false
         val sid = sessionId?.takeIf { it.isNotBlank() } ?: activeSessionId ?: return false
-        ensureInitialized(context.applicationContext)
+        ensureInitialized(appCtx)
         var ok = false
         if (RustEngineBridge.isNativeLoaded) {
             val raw = RustEngineBridge.safeUpdateLiveStream(sid, """{"forceReset":true}""")
@@ -425,6 +463,18 @@ object StalkerHlsProxyManager {
 
         fun currentPort(): Int = boundPort
 
+        private inline fun executeSafely(crossinline task: () -> Unit) {
+            runCatching {
+                executor.execute {
+                    try {
+                        task()
+                    } catch (_: Throwable) {
+                        // Silently ignore socket disconnects (Broken pipe / Connection reset) and background worker errors
+                    }
+                }
+            }
+        }
+
         fun ensureStarted(): Int {
             val existing = boundPort
             if (existing > 0 && serverSocket?.isClosed == false) return existing
@@ -438,7 +488,7 @@ object StalkerHlsProxyManager {
                     while (!ss.isClosed) {
                         try {
                             val client = ss.accept()
-                            executor.execute { handleClientSocket(client) }
+                            executeSafely { handleClientSocket(client) }
                         } catch (_: Throwable) {
                             if (ss.isClosed) break
                         }
@@ -477,7 +527,7 @@ object StalkerHlsProxyManager {
             )
             sessions.put(sessionId, session)?.stopAllTimersAndCalls()
             scheduleSessionWatchdog(session)
-            executor.execute {
+            executeSafely {
                 if (!session.stopped && session.linkType == LinkType.UNKNOWN) {
                     ensureProbed(session)
                 }
@@ -569,7 +619,7 @@ object StalkerHlsProxyManager {
                 sess.staleReplayCount = 0
                 sess.lastPushWasFlush = false
             }
-            executor.execute {
+            executeSafely {
                 if (!sess.stopped && sess.linkType == LinkType.UNKNOWN) {
                     ensureProbed(sess)
                 }
@@ -591,22 +641,23 @@ object StalkerHlsProxyManager {
         }
 
         private fun handleClientSocket(socket: Socket) {
-            socket.use { sock ->
-                runCatching {
-                    sock.soTimeout = 35_000
-                    sock.tcpNoDelay = true
-                }
-                val input = BufferedInputStream(sock.getInputStream())
-                val reqLine = readAsciiLine(input) ?: return
-                var hostHeader = "127.0.0.1:$boundPort"
-                while (true) {
-                    val line = readAsciiLine(input) ?: break
-                    if (line.isEmpty()) break
-                    if (line.startsWith("Host:", ignoreCase = true)) {
-                        val h = line.substringAfter(':').trim()
-                        if (h.isNotEmpty()) hostHeader = h
+            try {
+                socket.use { sock ->
+                    runCatching {
+                        sock.soTimeout = 35_000
+                        sock.tcpNoDelay = true
                     }
-                }
+                    val input = BufferedInputStream(sock.getInputStream())
+                    val reqLine = readAsciiLine(input) ?: return
+                    var hostHeader = "127.0.0.1:$boundPort"
+                    while (true) {
+                        val line = readAsciiLine(input) ?: break
+                        if (line.isEmpty()) break
+                        if (line.startsWith("Host:", ignoreCase = true)) {
+                            val h = line.substringAfter(':').trim()
+                            if (h.isNotEmpty()) hostHeader = h
+                        }
+                    }
                 val parts = reqLine.split(' ')
                 if (parts.size < 2) return
                 val rawTarget = parts[1]
@@ -657,6 +708,9 @@ object StalkerHlsProxyManager {
                     subPath == "res" -> handleResourceProxy(sess, query, out)
                     else -> writeSimpleStatus(out, 404)
                 }
+            }
+            } catch (_: Throwable) {
+                // Absorb client disconnects (Broken pipe / Connection reset) and malformed socket reads silently
             }
         }
 
@@ -721,7 +775,7 @@ object StalkerHlsProxyManager {
                 resp.use { r ->
                     if (!r.isSuccessful) {
                         if (r.code in setOf(401, 403, 410, 458)) {
-                            executor.execute { refreshStalkerUpstream(sess, forceRefresh = true) }
+                            executeSafely { refreshStalkerUpstream(sess, forceRefresh = true) }
                             writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
                             return
                         }
@@ -845,7 +899,7 @@ object StalkerHlsProxyManager {
                 }
                 sess.pumpRunning = true
             }
-            executor.execute {
+            executeSafely {
                 runTsPumpLoop(
                     sess = sess,
                     preOpened = PreOpenedTsConnection(
@@ -867,7 +921,7 @@ object StalkerHlsProxyManager {
                 if (sess.pumpRunning) return
                 sess.pumpRunning = true
             }
-            executor.execute {
+            executeSafely {
                 runTsPumpLoop(sess, preOpened = null)
             }
         }
@@ -1201,7 +1255,7 @@ object StalkerHlsProxyManager {
             if (cached != null) {
                 writeResponse(out, 200, "application/vnd.apple.mpegurl; charset=utf-8", cached.toByteArray(Charsets.UTF_8))
             } else {
-                executor.execute {
+                executeSafely {
                     if (!sess.stopped) {
                         refreshStalkerUpstream(sess, forceRefresh = true)
                     }
@@ -1968,8 +2022,12 @@ object StalkerHlsProxyManager {
                 else -> "Error"
             }
             val hdr = "HTTP/1.1 $code $reason\r\n${extraHeaders}Content-Length: 0\r\nConnection: close\r\n\r\n"
-            out.write(hdr.toByteArray(Charsets.US_ASCII))
-            out.flush()
+            try {
+                out.write(hdr.toByteArray(Charsets.US_ASCII))
+                out.flush()
+            } catch (_: Throwable) {
+                // Ignore client disconnect (Broken pipe / Connection reset)
+            }
         }
 
         private fun writeResponse(out: OutputStream, code: Int, contentType: String, body: ByteArray) {
@@ -1979,9 +2037,13 @@ object StalkerHlsProxyManager {
                 "Cache-Control: no-store\r\n" +
                 "Access-Control-Allow-Origin: *\r\n" +
                 "Connection: close\r\n\r\n"
-            out.write(hdr.toByteArray(Charsets.US_ASCII))
-            out.write(body)
-            out.flush()
+            try {
+                out.write(hdr.toByteArray(Charsets.US_ASCII))
+                out.write(body)
+                out.flush()
+            } catch (_: Throwable) {
+                // Ignore client disconnect (Broken pipe / Connection reset)
+            }
         }
 
         private fun extractQueryParam(query: String, key: String): String? {

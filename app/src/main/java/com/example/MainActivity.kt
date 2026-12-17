@@ -2914,6 +2914,10 @@ class MainActivity : FragmentActivity() {
             onFullHlsModeToggle = { enabled ->
                 settingsManager.setFullHlsModeEnabled(enabled)
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
+            },
+            onStalkerhekToggle = { enabled ->
+                settingsManager.setStalkerhekEnabled(enabled)
+                lastRenderedSettingsKey = buildCurrentSettingsKey()
             }
         )
         rvPlayers.adapter = playerAdapter
@@ -6524,8 +6528,9 @@ class MainActivity : FragmentActivity() {
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
+        val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
         val query = currentSearchQuery.trim()
-        return "$currentPref|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$fullHlsEnabled|$query|${players.size}"
+        return "$currentPref|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$fullHlsEnabled|$stalkerhekEnabled|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -6570,6 +6575,7 @@ class MainActivity : FragmentActivity() {
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
+        val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
         val query = currentSearchQuery.trim()
         val settingsKey = buildCurrentSettingsKey(players)
         if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
@@ -6581,6 +6587,7 @@ class MainActivity : FragmentActivity() {
                 matchSourceMode = matchSourceMode,
                 beinCategoryName = beinCatName,
                 fullHlsModeEnabled = fullHlsEnabled,
+                stalkerhekEnabled = stalkerhekEnabled,
                 query = query
             )
         }

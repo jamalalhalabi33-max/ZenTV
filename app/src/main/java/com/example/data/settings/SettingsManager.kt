@@ -62,6 +62,7 @@ class SettingsManager(private val context: Context) {
         private const val KEY_BEIN_FAV_CAT_ID = "bein_fav_category_id"
         private const val KEY_BEIN_FAV_CAT_NAME = "bein_fav_category_name"
         private const val KEY_FULL_HLS_MODE = "full_hls_mode"
+        private const val KEY_STALKERHEK_ENABLED = "stalkerhek_enabled"
         const val PACKAGE_BUILT_IN = "zentv_built_in_player"
 
         private val EXT_TS_REGEX = Regex("""([?&])(extension|output|type)=ts(?=&|$|#)""", RegexOption.IGNORE_CASE)
@@ -133,6 +134,13 @@ class SettingsManager(private val context: Context) {
 
     fun setFullHlsModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FULL_HLS_MODE, enabled).apply()
+    }
+
+    fun isStalkerhekEnabled(): Boolean = prefs.getBoolean(KEY_STALKERHEK_ENABLED, true)
+
+    fun setStalkerhekEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_STALKERHEK_ENABLED, enabled).apply()
+        com.example.player.StalkerHlsProxyManager.setEnabled(context, enabled)
     }
 
     fun applyLiveM3u8Preference(url: String, isVod: Boolean, forceM3u8: Boolean = false): String {

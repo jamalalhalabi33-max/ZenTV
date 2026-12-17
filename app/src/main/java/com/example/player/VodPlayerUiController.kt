@@ -484,39 +484,11 @@ class VodPlayerUiController(
      * Shows a clean native Obsidian Gold error dialog with a single Dismiss button
      * without ever crashing or closing PlayerActivity.
      */
+    @Suppress("UNUSED_PARAMETER")
     fun showErrorDialog(message: String) {
-        if (activity.isFinishing || activity.isDestroyed) return
-        handler.removeCallbacks(hideHudRunnable)
-        isDialogOpen = true
         runCatching { activeErrorDialog?.dismiss() }
-
-        val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
-            .setTitle(activity.getString(R.string.vod_error_playback))
-            .setMessage(message.ifBlank { activity.getString(R.string.vod_error_playback) })
-            .setPositiveButton(activity.getString(R.string.vod_dismiss)) { d, _ ->
-                d.dismiss()
-            }
-            .setOnDismissListener {
-                isDialogOpen = false
-                activeErrorDialog = null
-                MobileScreenHelper.applyImmersiveFullscreen(activity.window, activity)
-                resetHideTimer()
-            }
-            .create()
-
-        activeErrorDialog = dialog
-        dialog.show()
-        ZenMotion.applyDialogEntrance(dialog)
-        dialog.window?.let { win ->
-            win.setBackgroundDrawableResource(R.drawable.bg_dialog)
-            MobileScreenHelper.applyImmersiveFullscreen(win, activity)
-            val dm = activity.resources.displayMetrics
-            val targetW = minOf((440 * dm.density).toInt(), (dm.widthPixels * 0.88f).toInt())
-            win.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT)
-        }
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.setTextColor(
-            androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold)
-        )
+        activeErrorDialog = null
+        isDialogOpen = false
     }
 
     fun getCurrentErrorDialog(): AlertDialog? = activeErrorDialog
