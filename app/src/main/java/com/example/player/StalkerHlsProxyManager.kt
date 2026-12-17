@@ -162,12 +162,17 @@ object StalkerHlsProxyManager {
             }
         }
 
+        val preferHls = runCatching {
+            com.example.data.settings.SettingsManager(appCtx).isFullHlsModeEnabled()
+        }.getOrDefault(false)
+
         // Pure-Kotlin localhost Stalkerhek HLS proxy fallback
         val pUrl = kotlinFallbackServer.registerSession(
             sessionId = nextSessionId,
             playbackCtx = playbackCtx,
             resolvedUrl = cleanUrl,
-            headers = headers
+            headers = headers,
+            preferHls = preferHls
         ) ?: return null
 
         if (prev != null && prev != nextSessionId) {
@@ -309,7 +314,8 @@ object StalkerHlsProxyManager {
             val id: String,
             @Volatile var playbackCtx: StalkerPlaybackContext,
             @Volatile var currentUrl: String,
-            @Volatile var headers: Map<String, String>
+            @Volatile var headers: Map<String, String>,
+            val preferHls: Boolean = false
         ) {
             @Volatile var linkType: LinkType = LinkType.UNKNOWN
             @Volatile var stopped: Boolean = false
@@ -448,7 +454,8 @@ object StalkerHlsProxyManager {
             sessionId: String,
             playbackCtx: StalkerPlaybackContext,
             resolvedUrl: String,
-            headers: Map<String, String>
+            headers: Map<String, String>,
+            preferHls: Boolean = false
         ): String? {
             val port = runCatching { ensureStarted() }.getOrNull() ?: return null
             if (sessions.size >= 4) {
@@ -465,7 +472,8 @@ object StalkerHlsProxyManager {
                 id = sessionId,
                 playbackCtx = playbackCtx,
                 currentUrl = resolvedUrl,
-                headers = headers
+                headers = headers,
+                preferHls = preferHls
             )
             sessions.put(sessionId, session)?.stopAllTimersAndCalls()
             scheduleSessionWatchdog(session)
@@ -1319,8 +1327,9 @@ object StalkerHlsProxyManager {
                 val ctx = sess.playbackCtx
                 val portal = ctx.toPortal()
                 val item = ctx.toMediaItem()
-                val preferM3u8 = sess.linkType == LinkType.UPSTREAM_HLS ||
-                    sess.currentUrl.lowercase(Locale.US).contains(".m3u8")
+                val preferM3u8 = sess.preferHls ||
+                    sess.linkType == LinkType.UPSTREAM_HLS ||
+                    LiveHlsUrlResolver.isProbablyHlsUrl(sess.currentUrl)
                 val (updatedPortal, freshUrl) = runCatching {
                     sess.portalClient.resolvePlaybackUrl(
                         portal = portal,
@@ -1332,18 +1341,40 @@ object StalkerHlsProxyManager {
                 if (freshUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
                     return false
                 }
-                val freshHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
+                val seedHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
                     portal = updatedPortal,
                     streamUrl = freshUrl,
                     includeLiveSessionAuth = true
                 )
+                val effectiveUrl = if (preferM3u8) {
+                    runCatching {
+                        kotlinx.coroutines.runBlocking {
+                            LiveHlsUrlResolver.resolveWithTsFallback(
+                                originalUrl = freshUrl,
+                                headers = seedHeaders,
+                                fullHlsEnabled = true
+                            ).url
+                        }
+                    }.getOrDefault(freshUrl)
+                } else {
+                    freshUrl
+                }
+                val freshHeaders = if (effectiveUrl == freshUrl) {
+                    seedHeaders
+                } else {
+                    StalkerPortalClient.buildStreamPlaybackHeaders(
+                        portal = updatedPortal,
+                        streamUrl = effectiveUrl,
+                        includeLiveSessionAuth = true
+                    )
+                }
                 sess.playbackCtx = ctx.copy(
                     endpointUrl = updatedPortal.endpointUrl,
                     lastToken = updatedPortal.lastToken,
                     stbModel = updatedPortal.stbModel
                 )
                 sess.headers = freshHeaders
-                sess.currentUrl = freshUrl
+                sess.currentUrl = effectiveUrl
                 sess.lastLinkResolvedMs = System.currentTimeMillis()
                 return true
             }

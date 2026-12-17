@@ -7,7 +7,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
+import android.content.res.ColorStateList
 import androidx.annotation.StringRes
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
@@ -42,6 +44,11 @@ sealed class PlayerListRow {
     data class MatchSourceSetting(
         val mode: MatchSourceMode,
         val beinCategoryName: String,
+        val groupPos: SettingsGroupPosition = SettingsGroupPosition.MIDDLE
+    ) : PlayerListRow()
+
+    data class FullHlsModeSetting(
+        val enabled: Boolean,
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.BOTTOM
     ) : PlayerListRow()
 }
@@ -49,7 +56,8 @@ sealed class PlayerListRow {
 class PlayerAdapter(
     private val onPlayerSelected: (VideoPlayerApp) -> Unit,
     private val onStarterTabClick: () -> Unit = {},
-    private val onMatchSourceClick: () -> Unit = {}
+    private val onMatchSourceClick: () -> Unit = {},
+    private val onFullHlsModeToggle: (Boolean) -> Unit = {}
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private val items = mutableListOf<PlayerListRow>()
@@ -58,6 +66,7 @@ class PlayerAdapter(
     private var starterTab: StarterTab = StarterTab.FAVORITES
     private var matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT
     private var beinCategoryName: String = ""
+    private var fullHlsModeEnabled: Boolean = false
     private var searchQuery: String = ""
     private var boundContext: Context? = null
     private var lastRowClickAtMs: Long = Long.MIN_VALUE
@@ -72,12 +81,14 @@ class PlayerAdapter(
         private const val VIEW_TYPE_SETTING_MATCH_SOURCE = 5
         private const val VIEW_TYPE_HEADER = 6
         private const val VIEW_TYPE_FOOTER = 7
+        private const val VIEW_TYPE_SETTING_FULL_HLS = 8
         private const val ROW_CLICK_DEBOUNCE_MS = 220L
 
         const val TAG_PLAYER_BUILTIN = "setting_player_builtin"
         const val TAG_PLAYER_DEFAULT = "setting_player_default"
         const val TAG_STARTER_TAB = "setting_starter_tab"
         const val TAG_MATCH_SOURCE = "setting_matches_source"
+        const val TAG_FULL_HLS_MODE = "setting_full_hls_mode"
 
         private fun stableIdForRow(row: PlayerListRow): Long = when (row) {
             is PlayerListRow.SectionHeader -> (1L shl 32) or (row.titleRes.toLong() and 0xFFFFFFFFL)
@@ -92,6 +103,7 @@ class PlayerAdapter(
             }
             is PlayerListRow.StarterTabSetting -> 7L shl 32
             is PlayerListRow.MatchSourceSetting -> 8L shl 32
+            is PlayerListRow.FullHlsModeSetting -> 9L shl 32
         }
     }
 
@@ -121,6 +133,7 @@ class PlayerAdapter(
             }
             is PlayerListRow.StarterTabSetting -> TAG_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> TAG_MATCH_SOURCE
+            is PlayerListRow.FullHlsModeSetting -> TAG_FULL_HLS_MODE
             is PlayerListRow.SectionHeader, is PlayerListRow.SectionFooter -> null
         }
     }
@@ -143,6 +156,7 @@ class PlayerAdapter(
         starterTab: StarterTab = StarterTab.FAVORITES,
         matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT,
         beinCategoryName: String = "",
+        fullHlsModeEnabled: Boolean = false,
         query: String = searchQuery
     ) {
         this.rawPlayers = newList
@@ -150,6 +164,7 @@ class PlayerAdapter(
         this.starterTab = starterTab
         this.matchSourceMode = matchSourceMode
         this.beinCategoryName = beinCategoryName
+        this.fullHlsModeEnabled = fullHlsModeEnabled
         this.searchQuery = query.trim()
         dispatchDiffRebuild(boundContext)
     }
@@ -231,7 +246,18 @@ class PlayerAdapter(
             prepared.matches(
                 "${context.getString(R.string.setting_matches_source_title)} ${matchSourceMode.getDisplayName(context)} $beinCategoryName"
             )
-        val generalCount = (if (showStarter) 1 else 0) + (if (showMatchSource) 1 else 0)
+        val fullHlsStateText = if (context != null) {
+            context.getString(
+                if (fullHlsModeEnabled) R.string.setting_full_hls_mode_on else R.string.setting_full_hls_mode_off
+            )
+        } else ""
+        val showFullHls = prepared == null || context == null ||
+            prepared.matches(
+                "${context.getString(R.string.setting_full_hls_mode_title)} m3u8 m3u $fullHlsStateText"
+            )
+        val generalCount = (if (showStarter) 1 else 0) +
+            (if (showMatchSource) 1 else 0) +
+            (if (showFullHls) 1 else 0)
         if (generalCount > 0) {
             out.add(PlayerListRow.SectionHeader(R.string.settings_section_general))
             var idx = 0
@@ -248,6 +274,14 @@ class PlayerAdapter(
                     PlayerListRow.MatchSourceSetting(
                         mode = matchSourceMode,
                         beinCategoryName = beinCategoryName,
+                        groupPos = groupPositionFor(idx++, generalCount)
+                    )
+                )
+            }
+            if (showFullHls) {
+                out.add(
+                    PlayerListRow.FullHlsModeSetting(
+                        enabled = fullHlsModeEnabled,
                         groupPos = groupPositionFor(idx, generalCount)
                     )
                 )
@@ -288,6 +322,18 @@ class PlayerAdapter(
         }
     }
 
+    fun updateFullHlsMode(enabled: Boolean) {
+        this.fullHlsModeEnabled = enabled
+        val idx = items.indexOfFirst { it is PlayerListRow.FullHlsModeSetting }
+        if (idx >= 0) {
+            val prev = items[idx] as PlayerListRow.FullHlsModeSetting
+            items[idx] = prev.copy(enabled = enabled)
+            notifyItemChanged(idx)
+        } else {
+            dispatchDiffRebuild(boundContext)
+        }
+    }
+
     override fun getItemViewType(position: Int): Int {
         return when (items[position]) {
             is PlayerListRow.SectionHeader -> VIEW_TYPE_HEADER
@@ -295,6 +341,7 @@ class PlayerAdapter(
             is PlayerListRow.PlayerOption -> VIEW_TYPE_PLAYER
             is PlayerListRow.StarterTabSetting -> VIEW_TYPE_SETTING_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> VIEW_TYPE_SETTING_MATCH_SOURCE
+            is PlayerListRow.FullHlsModeSetting -> VIEW_TYPE_SETTING_FULL_HLS
         }
     }
 
@@ -314,6 +361,9 @@ class PlayerAdapter(
             VIEW_TYPE_SETTING_MATCH_SOURCE -> MatchSourceViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
             )
+            VIEW_TYPE_SETTING_FULL_HLS -> FullHlsModeViewHolder(
+                inflater.inflate(R.layout.item_player_row, parent, false)
+            )
             else -> PlayerViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
             )
@@ -327,6 +377,7 @@ class PlayerAdapter(
             is PlayerListRow.PlayerOption -> (holder as PlayerViewHolder).bind(row)
             is PlayerListRow.StarterTabSetting -> (holder as StarterTabViewHolder).bind(row)
             is PlayerListRow.MatchSourceSetting -> (holder as MatchSourceViewHolder).bind(row)
+            is PlayerListRow.FullHlsModeSetting -> (holder as FullHlsModeViewHolder).bind(row)
         }
     }
 
@@ -571,6 +622,65 @@ class PlayerAdapter(
                     tvValue.setTextColor(goldColor)
                 } else {
                     tvValue.setText(R.string.match_source_default_name)
+                    tvValue.setTextColor(secondaryColor)
+                }
+            }
+        }
+    }
+
+    inner class FullHlsModeViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val ivIcon: ImageView = itemView.findViewById(R.id.iv_player_icon)
+        private val tvName: TextView = itemView.findViewById(R.id.tv_player_name)
+        private val tvValue: TextView = itemView.findViewById(R.id.tv_player_selected)
+        private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
+        private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
+        private val swToggle: SwitchCompat = itemView.findViewById(R.id.sw_setting_toggle)
+        private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
+        private val goldColor = ContextCompat.getColor(itemView.context, R.color.zen_gold)
+        private val secondaryColor = ContextCompat.getColor(itemView.context, R.color.zen_text_secondary)
+
+        private var boundEnabled: Boolean = false
+        private var lastBoundEnabled: Boolean? = null
+        private var lastGroupPos: SettingsGroupPosition? = null
+
+        init {
+            installRowFeedback(itemView)
+            ivIcon.setImageResource(R.drawable.ic_stalker_live)
+            ivIcon.setColorFilter(goldColor)
+            tvName.setText(R.string.setting_full_hls_mode_title)
+            itemView.tag = TAG_FULL_HLS_MODE
+            ivCheck.visibility = View.GONE
+            ivChevron.visibility = View.GONE
+            tvValue.visibility = View.VISIBLE
+            swToggle.visibility = View.VISIBLE
+            swToggle.thumbTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(goldColor, 0xFFB0AAA0.toInt())
+            )
+            swToggle.trackTintList = ColorStateList(
+                arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                intArrayOf(0x66D4AF37.toInt(), 0xFF3A352E.toInt())
+            )
+            itemView.setOnClickListener {
+                if (!consumeRowClick()) return@setOnClickListener
+                val next = !boundEnabled
+                boundEnabled = next
+                updateFullHlsMode(next)
+                onFullHlsModeToggle(next)
+            }
+        }
+
+        fun bind(row: PlayerListRow.FullHlsModeSetting) {
+            boundEnabled = row.enabled
+            lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
+            if (lastBoundEnabled != row.enabled) {
+                lastBoundEnabled = row.enabled
+                swToggle.isChecked = row.enabled
+                if (row.enabled) {
+                    tvValue.setText(R.string.setting_full_hls_mode_on)
+                    tvValue.setTextColor(goldColor)
+                } else {
+                    tvValue.setText(R.string.setting_full_hls_mode_off)
                     tvValue.setTextColor(secondaryColor)
                 }
             }

@@ -24,9 +24,9 @@ pub fn compute_stream_cadence(
     let clamped_fps = raw_fps.clamp(15.0, 120.0);
     let unit_ms = 100.0 / clamped_fps;
     let frame_period_ms = 1000.0 / clamped_fps;
-    let multi_frame_safe_ms = (frame_period_ms * 4.5 + 38.0) as i64;
-    let jitter_safe_ms = max_observed_normal_gap_ms + 90;
-    let stuck_threshold_ms = multi_frame_safe_ms.max(jitter_safe_ms).clamp(140, 320);
+    let multi_frame_safe_ms = (frame_period_ms * 2.8 + 22.0) as i64;
+    let jitter_safe_ms = max_observed_normal_gap_ms + 50;
+    let stuck_threshold_ms = multi_frame_safe_ms.max(jitter_safe_ms).clamp(90, 210);
 
     Some(StreamCadenceResult {
         raw_fps,
@@ -61,8 +61,8 @@ pub fn evaluate_stream_health(
     consecutive_fix_count: i32,
     ultra_fast_enabled: bool,
 ) -> StreamHealthEvaluation {
-    // 20-second channel open grace period
-    if now_ms - channel_open_ms < 20_000 {
+    // 5-second channel open grace period
+    if now_ms - channel_open_ms < 5_000 {
         return StreamHealthEvaluation {
             should_act: false,
             action_type: 0,
@@ -87,9 +87,9 @@ pub fn evaluate_stream_health(
     let required_threshold_ms = if video_frames_stalled_in_ready {
         active_stuck_threshold_ms
     } else if ultra_fast_enabled && playback_state == 2 && buffered_ahead_ms >= 500 {
-        280
+        120
     } else {
-        450
+        220
     };
 
     let stuck_duration_ms = if video_frames_stalled_in_ready {
@@ -107,13 +107,14 @@ pub fn evaluate_stream_health(
         };
     }
 
-    // Cooldown check (5s anti-spam)
+    // Fast escalation: 400ms after a local seek nudge, 1.5s after a seamless refresh
     let elapsed_since_action = if last_action_ms > 0 {
         now_ms - last_action_ms
     } else {
         i64::MAX
     };
-    if elapsed_since_action < 5_000 {
+    let active_cooldown_ms = if consecutive_fix_count >= 1 { 400 } else { 1_500 };
+    if elapsed_since_action < active_cooldown_ms {
         return StreamHealthEvaluation {
             should_act: false,
             action_type: 0,
@@ -122,7 +123,7 @@ pub fn evaluate_stream_health(
         };
     }
 
-    if consecutive_fix_count >= 2 || stuck_duration_ms >= 1_600 {
+    if consecutive_fix_count >= 2 || stuck_duration_ms >= 650 {
         StreamHealthEvaluation {
             should_act: true,
             action_type: 2, // seamless refresh

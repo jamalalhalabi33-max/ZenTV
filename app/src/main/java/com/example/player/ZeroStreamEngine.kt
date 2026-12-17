@@ -124,7 +124,9 @@ class ZeroStreamEngine(
     private val onVodFatalError: ((String) -> Unit)? = null,
     private val portalHost: String? = null,
     private val initialSessionCookies: Map<String, String> = emptyMap(),
-    private val onRefreshLiveSource: (suspend () -> Pair<Uri, Map<String, String>>?)? = null
+    private val onRefreshLiveSource: (suspend () -> Pair<Uri, Map<String, String>>?)? = null,
+    private val onBeforeSeamlessRefresh: ((proceed: () -> Unit) -> Unit)? = null,
+    private val onDirectStartupError: ((PlaybackException) -> Boolean)? = null
 ) {
     private val tag = "ZeroStreamEngine"
     private val handler = Handler(Looper.getMainLooper())
@@ -1068,6 +1070,13 @@ class ZeroStreamEngine(
                     return
                 }
 
+                if (!StalkerHlsProxyManager.isLocalProxyUri(
+                        currentMediaItem?.localConfiguration?.uri ?: currentStreamUri
+                    ) && onDirectStartupError?.invoke(error) == true
+                ) {
+                    return
+                }
+
                 if (settings.zeroRefreshEngine) {
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastErrorTimestamp < 12_000L) {
@@ -1280,17 +1289,27 @@ class ZeroStreamEngine(
     private fun executeSeamlessRefresh(exo: ExoPlayer, item: MediaItem) {
         try {
             if (engineReleased || player == null || player != exo) return
-            val now = SystemClock.elapsedRealtime()
-            lastObservedPositionMs = -1L
-            lastObservedBufferedMs = -1L
-            lastPlaybackAdvanceElapsedMs = now
-            lastBufferAdvanceElapsedMs = now
-            streamFixingEngine?.onRefreshCompleted(now)
+            val applySwap = {
+                if (!engineReleased && player == exo) {
+                    val now = SystemClock.elapsedRealtime()
+                    lastObservedPositionMs = -1L
+                    lastObservedBufferedMs = -1L
+                    lastPlaybackAdvanceElapsedMs = now
+                    lastBufferAdvanceElapsedMs = now
+                    streamFixingEngine?.onRefreshCompleted(now)
 
-            // Keep existing ExoPlayer + attached Surface untouched so last rendered frame stays visible (0 black screen)
-            exo.setMediaSource(createConfiguredMediaSource(item), true)
-            exo.prepare()
-            exo.playWhenReady = true
+                    // Keep existing ExoPlayer + attached Surface untouched so last rendered frame stays visible (0 black screen)
+                    exo.setMediaSource(createConfiguredMediaSource(item), true)
+                    exo.prepare()
+                    exo.playWhenReady = true
+                }
+            }
+            val holdHook = onBeforeSeamlessRefresh
+            if (holdHook != null) {
+                holdHook.invoke(applySwap)
+            } else {
+                applySwap()
+            }
         } catch (e: Exception) {
             Log.e(tag, "Error during 0ms refresh: ${e.message}")
         }
@@ -1501,12 +1520,12 @@ class ZeroStreamEngine(
 
     companion object {
         private const val MAX_RECOVERY_TIERS = 2
-        private const val WATCHDOG_INTERVAL_MS = 1_000L
-        private const val MIN_WATCHDOG_REFRESH_GAP_MS = 8_000L
-        internal const val CHANNEL_OPEN_GRACE_PERIOD_MS = 20_000L
-        private const val DEAD_BUFFERING_STALL_MS = 20_000L
-        private const val MAX_BUFFERING_STALL_MS = 30_000L
-        private const val READY_FREEZE_STALL_MS = 20_000L
+        private const val WATCHDOG_INTERVAL_MS = 400L
+        private const val MIN_WATCHDOG_REFRESH_GAP_MS = 1_500L
+        internal const val CHANNEL_OPEN_GRACE_PERIOD_MS = 5_000L
+        private const val DEAD_BUFFERING_STALL_MS = 2_000L
+        private const val MAX_BUFFERING_STALL_MS = 3_500L
+        private const val READY_FREEZE_STALL_MS = 2_000L
 
         private val CODEC_NAME_REGEX = Regex("""Decoder(?:\s+init)?\s+failed:\s*([^\s,]+)""", RegexOption.IGNORE_CASE)
 
@@ -1536,32 +1555,32 @@ class ZeroStreamEngine(
                 isTvDevice && constrainedHeap -> LiveBufferConfig(
                     minBufferMs = 8_000,
                     maxBufferMs = 16_000,
-                    bufferForPlaybackMs = 800,
-                    bufferForPlaybackAfterRebufferMs = 350,
+                    bufferForPlaybackMs = 150,
+                    bufferForPlaybackAfterRebufferMs = 100,
                     targetBufferBytes = 10 * 1024 * 1024,
                     backBufferMs = 0
                 )
                 isTvDevice -> LiveBufferConfig(
                     minBufferMs = 12_000,
                     maxBufferMs = 24_000,
-                    bufferForPlaybackMs = 900,
-                    bufferForPlaybackAfterRebufferMs = 350,
+                    bufferForPlaybackMs = 150,
+                    bufferForPlaybackAfterRebufferMs = 100,
                     targetBufferBytes = 16 * 1024 * 1024,
                     backBufferMs = 0
                 )
                 constrainedHeap -> LiveBufferConfig(
                     minBufferMs = 10_000,
                     maxBufferMs = 20_000,
-                    bufferForPlaybackMs = 900,
-                    bufferForPlaybackAfterRebufferMs = 350,
+                    bufferForPlaybackMs = 150,
+                    bufferForPlaybackAfterRebufferMs = 100,
                     targetBufferBytes = 14 * 1024 * 1024,
                     backBufferMs = 1_000
                 )
                 else -> LiveBufferConfig(
                     minBufferMs = 15_000,
                     maxBufferMs = 30_000,
-                    bufferForPlaybackMs = 1_000,
-                    bufferForPlaybackAfterRebufferMs = 350,
+                    bufferForPlaybackMs = 200,
+                    bufferForPlaybackAfterRebufferMs = 100,
                     targetBufferBytes = 24 * 1024 * 1024,
                     backBufferMs = 2_000
                 )

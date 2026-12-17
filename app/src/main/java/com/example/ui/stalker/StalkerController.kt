@@ -2097,11 +2097,12 @@ class StalkerController(
         progressLoading.visibility = View.VISIBLE
         activity.lifecycleScope.launch {
             try {
+                val fullHlsEnabled = com.example.data.settings.SettingsManager(activity).isFullHlsModeEnabled()
                 val (updatedPortal, streamUrl) = withContext(Dispatchers.IO) {
                     stalkerClient.resolvePlaybackUrl(
                         portal = portal,
                         item = item,
-                        preferLiveM3u8 = false
+                        preferLiveM3u8 = fullHlsEnabled
                     ) { hs ->
                         db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
                     }
@@ -2118,12 +2119,31 @@ class StalkerController(
                 val isVod = item.kind == StalkerItemKind.MOVIE ||
                     item.kind == StalkerItemKind.EPISODE ||
                     item.mediaType != StalkerMediaType.ITV
-                val effectiveUpstreamUrl = streamUrl
-                val headers = StalkerPortalClient.buildStreamPlaybackHeaders(
+                val seedHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
                     portal = updatedPortal,
-                    streamUrl = effectiveUpstreamUrl,
+                    streamUrl = streamUrl,
                     includeLiveSessionAuth = !isVod
                 )
+                val effectiveUpstreamUrl = if (!isVod && fullHlsEnabled) {
+                    withContext(Dispatchers.IO) {
+                        com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                            originalUrl = streamUrl,
+                            headers = seedHeaders,
+                            fullHlsEnabled = true
+                        ).url
+                    }
+                } else {
+                    streamUrl
+                }
+                val headers = if (effectiveUpstreamUrl == streamUrl) {
+                    seedHeaders
+                } else {
+                    StalkerPortalClient.buildStreamPlaybackHeaders(
+                        portal = updatedPortal,
+                        streamUrl = effectiveUpstreamUrl,
+                        includeLiveSessionAuth = !isVod
+                    )
+                }
                 val proxied = if (!isVod) {
                     withContext(Dispatchers.IO) {
                         com.example.player.StalkerHlsProxyManager.prepareLiveStream(

@@ -74,7 +74,7 @@ class FastStreamFixingEngine(
             if (!started) return
             evaluate(SystemClock.elapsedRealtime())
             if (started) {
-                val interval = if (ultraFastEnabled && (fpsCalculated || calculatedFrameMs > 0.0)) {
+                val interval = if (ultraFastEnabled) {
                     ULTRA_FAST_CHECK_INTERVAL_MS
                 } else {
                     CHECK_INTERVAL_MS
@@ -174,7 +174,7 @@ class FastStreamFixingEngine(
                         val unitMs = 100.0 / clampedFps
                         calculatedFrameMs = unitMs
                         val framePeriodMs = 1000.0 / clampedFps
-                        val multiFrameSafeMs = (framePeriodMs * 4.5 + VSYNC_GUARD_MS).toLong()
+                        val multiFrameSafeMs = (framePeriodMs * 2.8 + VSYNC_GUARD_MS).toLong()
                         val jitterSafeMs = maxObservedNormalGapMs + NORMAL_JITTER_MARGIN_MS
                         ultraFastStuckThresholdMs = maxOf(multiFrameSafeMs, jitterSafeMs)
                             .coerceIn(MIN_ULTRA_FAST_THRESHOLD_MS, MAX_ULTRA_FAST_THRESHOLD_MS)
@@ -262,14 +262,14 @@ class FastStreamFixingEngine(
             if (hasVideoFrameSignal) {
                 lastPositionMs = currentPos
                 lastAdvanceElapsedMs = nowElapsedMs
-                if (!ultraFastEnabled || lastActionElapsedMs == 0L || nowElapsedMs - lastActionElapsedMs >= HEALTHY_PLAYBACK_RESET_MS) {
+                if (lastActionElapsedMs == 0L || nowElapsedMs - lastActionElapsedMs >= HEALTHY_PLAYBACK_RESET_MS) {
                     consecutiveFixCount = 0
                 }
                 return false
             } else if (currentPos != lastPositionMs) {
                 lastPositionMs = currentPos
                 lastAdvanceElapsedMs = nowElapsedMs
-                if (!ultraFastEnabled || lastActionElapsedMs == 0L || nowElapsedMs - lastActionElapsedMs >= HEALTHY_PLAYBACK_RESET_MS) {
+                if (lastActionElapsedMs == 0L || nowElapsedMs - lastActionElapsedMs >= HEALTHY_PLAYBACK_RESET_MS) {
                     consecutiveFixCount = 0
                 }
                 return false
@@ -341,14 +341,25 @@ class FastStreamFixingEngine(
             return false
         }
 
-        // Strict 5-second anti-spam lock: once a fix runs, do not fix again for 5 seconds
-        if (elapsedSinceAction < COOLDOWN_MS) {
+        // Fast escalation: 400ms after a local seek nudge (no 5s stall waiting on frozen seek),
+        // 1.5s cooldown after a full seamless refresh.
+        val activeCooldownMs = if (consecutiveFixCount >= 1) COOLDOWN_MS else REFRESH_COOLDOWN_MS
+        if (elapsedSinceAction < activeCooldownMs) {
             return false
         }
 
         return when {
+            consecutiveFixCount >= 1 && isProxiedStream() -> {
+                Log.w(tag, "Stuck frame on proxied stream (${stuckDurationMs}ms) -> triggering 0ms seamless refresh")
+                markRecoveryState(nowElapsedMs)
+                consecutiveFixCount = 0
+                onRecoveryActionTaken?.invoke(nowElapsedMs)
+                onSeamlessRefreshNeeded.invoke()
+                true
+            }
+
             consecutiveFixCount >= 2 || stuckDurationMs >= EXTENDED_STALL_THRESHOLD_MS -> {
-                Log.w(tag, "Persistent stuck frame (${stuckDurationMs}ms) -> triggering seamless refresh")
+                Log.w(tag, "Persistent stuck frame (${stuckDurationMs}ms) -> triggering 0ms seamless refresh")
                 markRecoveryState(nowElapsedMs)
                 consecutiveFixCount = 0
                 onRecoveryActionTaken?.invoke(nowElapsedMs)
@@ -368,7 +379,9 @@ class FastStreamFixingEngine(
                 true
             }
 
-            !(isProxiedStream() && consecutiveFixCount >= 1) && canSeekToDefaultForward(currentPos) -> {
+            !(ultraFastEnabled && consecutiveFixCount >= 1) &&
+                !(isProxiedStream() && consecutiveFixCount >= 1) &&
+                canSeekToDefaultForward(currentPos) -> {
                 runCatching {
                     player.seekToDefaultPosition()
                     player.play()
@@ -406,23 +419,24 @@ class FastStreamFixingEngine(
     }
 
     companion object {
-        const val CHECK_INTERVAL_MS = 150L
+        const val CHECK_INTERVAL_MS = 100L
         const val ULTRA_FAST_CHECK_INTERVAL_MS = 16L
-        const val STUCK_THRESHOLD_MS = 450L
-        const val ULTRA_FAST_BUFFER_STALL_MS = 280L
-        const val EXTENDED_STALL_THRESHOLD_MS = 1_600L
-        const val COOLDOWN_MS = 5_000L
-        const val HEALTHY_PLAYBACK_RESET_MS = 6_000L
+        const val STUCK_THRESHOLD_MS = 220L
+        const val ULTRA_FAST_BUFFER_STALL_MS = 120L
+        const val EXTENDED_STALL_THRESHOLD_MS = 650L
+        const val COOLDOWN_MS = 400L
+        const val REFRESH_COOLDOWN_MS = 1_500L
+        const val HEALTHY_PLAYBACK_RESET_MS = 1_200L
         const val BUFFER_AVAILABLE_THRESHOLD_MS = 500L
         const val MICRO_NUDGE_OFFSET_MS = 40L
-        const val CHANNEL_OPEN_GRACE_PERIOD_MS = 20_000L
-        const val INITIAL_GRACE_PERIOD_MS = 20_000L
-        const val FPS_SAMPLE_WINDOW_MS = 2_000L
-        const val FPS_SAMPLE_GAP_RESET_MS = 250L
+        const val CHANNEL_OPEN_GRACE_PERIOD_MS = 5_000L
+        const val INITIAL_GRACE_PERIOD_MS = 5_000L
+        const val FPS_SAMPLE_WINDOW_MS = 1_500L
+        const val FPS_SAMPLE_GAP_RESET_MS = 180L
         const val MIN_FPS_SAMPLE_FRAMES = 15
-        const val VSYNC_GUARD_MS = 38L
-        const val NORMAL_JITTER_MARGIN_MS = 90L
-        const val MIN_ULTRA_FAST_THRESHOLD_MS = 140L
-        const val MAX_ULTRA_FAST_THRESHOLD_MS = 320L
+        const val VSYNC_GUARD_MS = 22L
+        const val NORMAL_JITTER_MARGIN_MS = 50L
+        const val MIN_ULTRA_FAST_THRESHOLD_MS = 90L
+        const val MAX_ULTRA_FAST_THRESHOLD_MS = 210L
     }
 }

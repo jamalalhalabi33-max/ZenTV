@@ -997,8 +997,11 @@ class ExampleRobolectricTest {
             "http://panel.example.tv:8080/live/user1/pass1/9921.m3u8",
             sm.buildStreamIntent(xtreamNumericTs, isVod = false, forceLiveM3u8 = true)?.dataString
         )
-        // Non-numeric path without query ts param stays untouched even when forced
-        assertEquals(nonTsLiveUrl, sm.buildStreamIntent(nonTsLiveUrl, isVod = false, forceLiveM3u8 = true)?.dataString)
+        // Any .ts path converts cleanly to .m3u8 with fallback when forced
+        assertEquals(
+            "http://cdn.example.tv/live/stream_99.m3u8",
+            sm.buildStreamIntent(nonTsLiveUrl, isVod = false, forceLiveM3u8 = true)?.dataString
+        )
         // VOD movie/show never converts to m3u8
         assertEquals(vodTsParamUrl, sm.buildStreamIntent(vodTsParamUrl, isVod = true, forceLiveM3u8 = true)?.dataString)
 
@@ -3300,25 +3303,26 @@ class ExampleRobolectricTest {
             gridLm.onInterceptFocusSearch(bottomLeftCard, android.view.View.FOCUS_LEFT)
         )
 
-        val settings = com.example.data.settings.SettingsManager(context)
+        val themedContext = androidx.appcompat.view.ContextThemeWrapper(context, R.style.Theme_ZenTV)
+        val settings = com.example.data.settings.SettingsManager(themedContext)
         val playerAdapter = com.example.ui.adapter.PlayerAdapter(onPlayerSelected = {})
         playerAdapter.submitData(
             newList = settings.getInstalledVideoPlayers(),
             currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN
         )
         val linearLm = com.example.ui.util.TvLinearLayoutManager(
-            context = context,
+            context = themedContext,
             sidebarTargetProvider = { sidebarDummy },
             isPositionFocusable = { pos -> playerAdapter.isRowFocusable(pos) }
         )
-        val linearRv = androidx.recyclerview.widget.RecyclerView(context).apply {
+        val linearRv = androidx.recyclerview.widget.RecyclerView(themedContext).apply {
             layoutManager = linearLm
             adapter = playerAdapter
             measure(
                 android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
-                android.view.View.MeasureSpec.makeMeasureSpec(1600, android.view.View.MeasureSpec.EXACTLY)
+                android.view.View.MeasureSpec.makeMeasureSpec(2400, android.view.View.MeasureSpec.EXACTLY)
             )
-            layout(0, 0, 800, 1600)
+            layout(0, 0, 800, 2400)
         }
         val lastFocusablePos = (playerAdapter.itemCount - 1 downTo 0).first { playerAdapter.isRowFocusable(it) }
         val lastRowView = linearLm.findViewByPosition(lastFocusablePos)!!
@@ -6392,62 +6396,63 @@ class ExampleRobolectricTest {
 
         fixingEngine.start(10_000L)
 
-        // 2. Initial state before first frame: during 20s channel open grace period, evaluate strictly returns false
+        // 2. Initial state before first frame: during 5s channel open grace period, evaluate strictly returns false
         mockPlaybackState = androidx.media3.common.Player.STATE_BUFFERING
         assertFalse(fixingEngine.evaluate(10_500L))
-        assertFalse(fixingEngine.evaluate(29_999L))
+        assertFalse(fixingEngine.evaluate(14_999L))
 
-        // 3. First frame rendered and in STATE_READY after 20s grace period expires
+        // 3. First frame rendered and in STATE_READY after 5s grace period expires
         mockPlaybackState = androidx.media3.common.Player.STATE_READY
-        fixingEngine.onFrameRendered(30_000L)
+        fixingEngine.onFrameRendered(15_000L)
 
         // 4. Normal playback advancing: position changes on each check -> returns false (zero false positives)
         mockCurrentPosition = 10_100L
-        assertFalse(fixingEngine.evaluate(30_200L))
+        assertFalse(fixingEngine.evaluate(15_200L))
         mockCurrentPosition = 10_350L
-        assertFalse(fixingEngine.evaluate(30_450L))
+        assertFalse(fixingEngine.evaluate(15_450L))
 
-        // 5. Stuck frame at live edge (buffer < 500ms): position does not advance for >= 900ms (30_450 -> 31_400 = 950ms)
+        // 5. Stuck frame at live edge (buffer < 500ms): position does not advance for >= 220ms (15_450 -> 15_700 = 250ms)
         mockBufferedPosition = 10_500L
-        val fixedLiveEdge = fixingEngine.evaluate(31_400L)
-        assertTrue("Stuck frame at live edge after 20s must trigger instant snap to live edge", fixedLiveEdge)
+        val fixedLiveEdge = fixingEngine.evaluate(15_700L)
+        assertTrue("Stuck frame at live edge after 5s must trigger instant snap to live edge", fixedLiveEdge)
         assertEquals(1, seekToDefaultCalls)
         assertEquals(1, playCalls)
 
-        // 6. Strict 5-second anti-spam cooldown: ticks within 5s after fix return false
-        assertFalse(fixingEngine.evaluate(31_700L))
-        assertFalse(fixingEngine.evaluate(36_300L))
+        // 6. Strict 400ms fast escalation cooldown after local seek nudge
+        assertFalse(fixingEngine.evaluate(15_900L))
+        assertFalse(fixingEngine.evaluate(16_090L))
 
-        // Brief playback advance resets the per-stall timer without clearing consecutiveFixCount (< 6s healthy reset)
+        // Brief playback advance + rendered frame resets the per-stall timer without clearing consecutiveFixCount (< 1.2s healthy reset)
         mockCurrentPosition = 10_400L
-        assertFalse(fixingEngine.evaluate(36_350L))
+        fixingEngine.onVideoFrameRendered(16_150L)
+        assertFalse(fixingEngine.evaluate(16_150L))
 
-        // 7. Stuck frame with buffer available ahead (>= 500ms) after 5s cooldown expires (500ms new stall):
+        // 7. Stuck frame with buffer available ahead (>= 500ms) after 400ms cooldown expires:
         mockBufferedPosition = 11_500L
-        val fixedDecoderNudge = fixingEngine.evaluate(36_850L)
-        assertTrue("Stuck frame with buffer available ahead must trigger micro-nudge after 5s cooldown", fixedDecoderNudge)
+        val fixedDecoderNudge = fixingEngine.evaluate(16_400L)
+        assertTrue("Stuck frame with buffer available ahead must trigger micro-nudge after cooldown", fixedDecoderNudge)
         assertEquals(1, seekToCalls.size)
         assertEquals(10_400L + 40L, seekToCalls[0])
 
-        // 8. Persistent stall (consecutiveFixCount >= 2 after 5s cooldown expires) -> triggers seamless refresh
-        val fixedRefresh = fixingEngine.evaluate(41_900L)
+        // 8. Persistent stall (consecutiveFixCount >= 2 after 400ms cooldown expires) -> triggers seamless refresh
+        val fixedRefresh = fixingEngine.evaluate(16_850L)
         assertTrue("Persistent stuck frame after consecutive fixes must trigger seamless refresh", fixedRefresh)
         assertEquals(1, refreshCalls)
 
         // 9. User paused stream: playWhenReady = false -> evaluate returns false (no intervention)
         mockPlayWhenReady = false
-        assertFalse(fixingEngine.evaluate(42_000L))
+        assertFalse(fixingEngine.evaluate(17_000L))
 
         fixingEngine.stop()
     }
 
     @Test
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun `Ultra fast stream fixer and buffer configuration defaults to 350ms rebuffer`() {
+    fun `Ultra fast stream fixer and buffer configuration defaults to 100ms rebuffer`() {
         val config = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(
             constrainedHeap = false
         )
-        assertEquals(350, config.bufferForPlaybackAfterRebufferMs)
+        assertEquals(100, config.bufferForPlaybackAfterRebufferMs)
 
         // Fast recovery mode is always active and proxied streams escalate straight to seamless refresh
         var refreshes = 0
@@ -6475,11 +6480,11 @@ class ExampleRobolectricTest {
             isProxiedStream = { true }
         )
         fixingEngine.start(1_000L)
-        fixingEngine.onVideoFrameRendered(21_000L)
-        assertTrue(fixingEngine.evaluate(21_600L))
+        fixingEngine.onVideoFrameRendered(6_000L)
+        assertTrue(fixingEngine.evaluate(6_250L))
         assertEquals(1, seeks)
-        assertTrue(fixingEngine.evaluate(26_700L))
-        assertEquals("Proxied freeze must skip local seekToDefaultPosition and escalate to upstream refresh", 0, seekDefaults)
+        assertTrue(fixingEngine.evaluate(6_700L))
+        assertEquals("Proxied freeze must skip local seekToDefaultPosition and escalate within 400ms to upstream refresh", 0, seekDefaults)
         assertEquals(1, refreshes)
         fixingEngine.stop()
     }
@@ -6531,17 +6536,17 @@ class ExampleRobolectricTest {
         )
         engine.start(1_000L)
 
-        // During initial 20s channel-open grace period, evaluate() must strictly block ALL fixes
+        // During initial 5s channel-open grace period, evaluate() must strictly block ALL fixes
         assertFalse(engine.evaluate(1_300L))
         mockState = androidx.media3.common.Player.STATE_READY
         engine.onPlaybackReady(1_400L)
         engine.onVideoFrameRendered(1_450L)
-        assertFalse("Ultra-fast fixer must remain locked out before 20s", engine.evaluate(5_000L))
-        assertFalse("Ultra-fast fixer must remain locked out at 19.9s", engine.evaluate(20_999L))
+        assertFalse("Ultra-fast fixer must remain locked out before 5s", engine.evaluate(3_000L))
+        assertFalse("Ultra-fast fixer must remain locked out at 4.99s", engine.evaluate(5_999L))
         assertTrue(seekCalls.isEmpty() && seekToDefaultCalls == 0 && refreshCalls == 0)
 
-        // Simulate 2+ seconds of 50fps frames after 20s grace period with realistic 60Hz VSync pulldown (20ms + 33ms max gap)
-        var t = 21_400L
+        // Simulate 2+ seconds of 50fps frames after 5s grace period with realistic 60Hz VSync pulldown (20ms + 33ms max gap)
+        var t = 6_400L
         frameCallbackThreadActive = true
         for (i in 0..105) {
             t += if (i % 5 == 4) 33L else 20L
@@ -6552,8 +6557,8 @@ class ExampleRobolectricTest {
         assertTrue(engine.fpsCalculated)
         assertTrue("Calculated 100/fps must be near ~2.2ms", engine.calculatedFrameMs in 1.9..2.5)
         assertTrue(
-            "Ultra-fast threshold must calibrate to ~140-320ms (${engine.ultraFastStuckThresholdMs}ms)",
-            engine.ultraFastStuckThresholdMs in 140L..320L
+            "Ultra-fast threshold must calibrate to ~90-210ms (${engine.ultraFastStuckThresholdMs}ms)",
+            engine.ultraFastStuckThresholdMs in 90L..210L
         )
         assertFalse("Healthy playback + 33ms 60Hz pulldown must trigger zero fixes", engine.evaluate(t + 10L))
         assertTrue(seekCalls.isEmpty() && seekToDefaultCalls == 0 && refreshCalls == 0)
@@ -6561,43 +6566,42 @@ class ExampleRobolectricTest {
         // 1) Genuine frame stall beyond threshold -> triggers instant micro-nudge #1
         val stallDelta = engine.ultraFastStuckThresholdMs + 10L
         t += stallDelta
-        assertTrue("Freeze beyond threshold must trigger Fix #1 immediately after 20s", engine.evaluate(t))
+        assertTrue("Freeze beyond threshold must trigger Fix #1 immediately after 5s", engine.evaluate(t))
         assertEquals(1, seekCalls.size)
 
-        // 2) Strict 5-second anti-spam lock: any stall / repeated checks inside 5s after Fix #1 must NOT fix again
+        // 2) Fast escalation guard: ticks inside 400ms after Fix #1 must NOT spam fixes
         engine.onVideoFrameRendered(t + 30L)
         assertFalse("Must not spam fix 40ms after Fix #1", engine.evaluate(t + 40L))
-        assertFalse("Must not spam fix 220ms after Fix #1", engine.evaluate(t + 220L))
-        assertFalse("Must not spam fix 4.9s after Fix #1", engine.evaluate(t + 4_950L))
+        assertFalse("Must not spam fix 350ms after Fix #1", engine.evaluate(t + 350L))
         assertEquals(1, seekCalls.size)
         assertEquals(0, seekToDefaultCalls)
         assertEquals(0, refreshCalls)
 
-        // 3) Only after 5 full seconds pass can a second fix apply if still stuck (escalating to seamless refresh/live snap)
-        assertTrue("After 5s cooldown expires, persistent stall escalates cleanly", engine.evaluate(t + 5_000L))
+        // 3) After 400ms passes without recovery, persistent stall escalates immediately to 0ms refresh
+        assertTrue("After 400ms escalation window expires, persistent stall triggers refresh", engine.evaluate(t + 410L))
         assertEquals(1, seekCalls.size)
         assertEquals(1, refreshCalls)
 
-        // 4) After seamless refresh completes, fixing also respects 5s lock then recovers at ultra-fast speed
-        engine.onRefreshCompleted(t + 5_050L)
-        engine.onPlaybackReady(t + 5_060L)
-        engine.onVideoFrameRendered(t + 10_050L)
+        // 4) After seamless refresh completes, fixing respects 1.5s refresh cooldown then recovers at ultra-fast speed
+        engine.onRefreshCompleted(t + 450L)
+        engine.onPlaybackReady(t + 460L)
+        engine.onVideoFrameRendered(t + 2_000L)
         assertFalse(engine.fpsCalculated)
-        assertTrue("Post-refresh stalls after 5s must recover at ultra-fast speed", engine.evaluate(t + 10_050L + stallDelta))
+        assertTrue("Post-refresh stalls must recover at ultra-fast speed", engine.evaluate(t + 2_000L + stallDelta))
         assertEquals(2, seekCalls.size)
 
-        // 5) Opening a new channel resets the 20-second lockout cleanly
-        engine.resetForNewChannel(t + 11_000L)
-        engine.onPlaybackReady(t + 11_100L)
-        engine.onVideoFrameRendered(t + 11_150L)
-        assertFalse("Channel switch must enforce a fresh 20s lockout", engine.evaluate(t + 25_000L))
+        // 5) Opening a new channel resets the 5-second lockout cleanly
+        engine.resetForNewChannel(t + 3_000L)
+        engine.onPlaybackReady(t + 3_100L)
+        engine.onVideoFrameRendered(t + 3_150L)
+        assertFalse("Channel switch must enforce a fresh 5s lockout", engine.evaluate(t + 7_999L))
         assertEquals(2, seekCalls.size)
         engine.stop()
     }
 
     @Test
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun `FastStreamFixingEngine catches frozen video frames within 450ms and never seeks backwards`() {
+    fun `FastStreamFixingEngine catches frozen video frames within 220ms and never seeks backwards`() {
         var mockCurrentPosition = 10_000L
         var mockBufferedPosition = 11_000L
         var mockDefaultPositionMs = 9_500L // behind currentPosition -> must NOT trigger backward seekToDefaultPosition
@@ -6667,22 +6671,22 @@ class ExampleRobolectricTest {
         fixingEngine.start(1_000L)
         fixingEngine.onVideoFrameRendered(1_000L)
 
-        // First 20 seconds of channel opening strictly suppress frozen-frame intervention
+        // First 5 seconds of channel opening strictly suppress frozen-frame intervention
         mockCurrentPosition = 10_400L
         assertFalse(fixingEngine.evaluate(1_500L))
-        assertFalse(fixingEngine.evaluate(20_999L))
+        assertFalse(fixingEngine.evaluate(5_999L))
         assertEquals(0, seekToCalls.size)
 
-        // After 20s expires, video frame stops arriving even though audio clock keeps moving -> catches freeze at 500ms (>= 450ms)
-        fixingEngine.onVideoFrameRendered(21_000L)
-        assertTrue(fixingEngine.evaluate(21_500L))
+        // After 5s expires, video frame stops arriving even though audio clock keeps moving -> catches freeze at 250ms (>= 220ms)
+        fixingEngine.onVideoFrameRendered(6_000L)
+        assertTrue(fixingEngine.evaluate(6_250L))
         assertEquals(1, seekToCalls.size)
 
         // Live-edge freeze with defaultPosition behind currentPosition -> must NOT jump backwards via seekToDefaultPosition
         mockBufferedPosition = 10_420L // < 80ms ahead
         mockDefaultPositionMs = 9_500L
-        fixingEngine.onVideoFrameRendered(26_600L)
-        assertTrue(fixingEngine.evaluate(27_100L))
+        fixingEngine.onVideoFrameRendered(6_700L)
+        assertTrue(fixingEngine.evaluate(6_950L))
         assertEquals("Must not seek backwards via seekToDefaultPosition when already ahead of default edge", 0, seekToDefaultCalls)
         assertEquals(1, refreshCalls)
 
@@ -7069,12 +7073,12 @@ class ExampleRobolectricTest {
         )
         wd.start(1_000L)
         wd.onAudioSinkError()
-        assertFalse("Watchdog must stay locked out inside first 20s even on sink error", wd.evaluateHealth(10_000L))
-        assertFalse(wd.evaluateHealth(20_999L))
+        assertFalse("Watchdog must stay locked out inside first 5s even on sink error", wd.evaluateHealth(3_000L))
+        assertFalse(wd.evaluateHealth(5_999L))
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
         assertEquals(0, fallbackTriggers)
 
-        assertTrue("Watchdog recovers once 20s channel-open lockout expires", wd.evaluateHealth(21_000L))
+        assertTrue("Watchdog recovers once 5s channel-open lockout expires", wd.evaluateHealth(6_000L))
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
         assertEquals(1, fallbackTriggers)
         wd.stop()
@@ -7113,7 +7117,7 @@ class ExampleRobolectricTest {
                     .parameters.allowVideoMixedMimeTypeAdaptiveness
             )
 
-            // Attach proxied stalled ExoPlayer to verify ZeroStreamEngine.checkStreamHealth 20s lockout
+            // Attach proxied stalled ExoPlayer to verify ZeroStreamEngine.checkStreamHealth 5s lockout
             val stalledExo = java.lang.reflect.Proxy.newProxyInstance(
                 androidx.media3.exoplayer.ExoPlayer::class.java.classLoader,
                 arrayOf(androidx.media3.exoplayer.ExoPlayer::class.java)
@@ -7143,22 +7147,22 @@ class ExampleRobolectricTest {
             val openNow = android.os.SystemClock.elapsedRealtime()
             engine.channelOpenElapsedMs = openNow
 
-            // Buffering for 19.99s after channel open must not trigger normal watchdog recovery
-            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(14_000L))
+            // Buffering for 4.99s after channel open must not trigger normal watchdog recovery
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(3_000L))
             engine.checkStreamHealth(android.os.SystemClock.elapsedRealtime())
-            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(5_990L))
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(1_990L))
             engine.checkStreamHealth(android.os.SystemClock.elapsedRealtime())
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            assertEquals("Normal recovery must be locked out during first 20s", 0, refreshTriggers.get())
+            assertEquals("Normal recovery must be locked out during first 5s", 0, refreshTriggers.get())
 
-            // After 20s expires + DEAD_BUFFERING_STALL_MS (20_000ms) -> normal watchdog recovers
+            // After 5s expires + DEAD_BUFFERING_STALL_MS (2_000ms) -> normal watchdog recovers
             org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(20L))
             engine.checkStreamHealth(android.os.SystemClock.elapsedRealtime())
-            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(20_100L))
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(2_100L))
             engine.checkStreamHealth(android.os.SystemClock.elapsedRealtime())
-            assertTrue("Normal watchdog async refresh must fire after 20s lockout + stall", refreshLatch.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue("Normal watchdog async refresh must fire after 5s lockout + 2s stall", refreshLatch.await(2, java.util.concurrent.TimeUnit.SECONDS))
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            assertEquals("Normal recovery must activate after 20s channel-open window", 1, refreshTriggers.get())
+            assertEquals("Normal recovery must activate after 5s channel-open window", 1, refreshTriggers.get())
         } finally {
             engine.release()
         }
@@ -8517,4 +8521,141 @@ class ExampleRobolectricTest {
         assertEquals("Landscape rotation must immediately maximize height/width proportionally", 1920, surface.layoutParams.width)
         assertEquals("Landscape rotation must immediately fill 1080px height", 1080, surface.layoutParams.height)
     }
+
+    @Test
+    fun `Full HLS mode generates all parameter and path candidates, probes with TS fallback, and toggles cleanly in General settings`() =
+        kotlinx.coroutines.runBlocking {
+            try {
+                com.example.player.LiveHlsUrlResolver.clearStrategyCacheForTest()
+
+                // 1. Existing parameter replacement keeps surrounding parameters and converts to m3u8 / hls / m3u
+                val paramUrl = "https://panel.example.com/get?token=abc&output=ts&id=42"
+                val paramCandidates = com.example.player.LiveHlsUrlResolver.buildHlsCandidateUrls(paramUrl)
+                assertTrue(paramCandidates.contains("https://panel.example.com/get?token=abc&output=m3u8&id=42"))
+                assertTrue(paramCandidates.contains("https://panel.example.com/get?token=abc&output=hls&id=42"))
+                assertTrue(paramCandidates.contains("https://panel.example.com/get?token=abc&output=m3u&id=42"))
+
+                // 2. Links without explicit format parameters expand across extension, output, format, type, container & more
+                val plainUrl = "http://tv.example.com/live/alice/secret/101"
+                val plainCandidates = com.example.player.LiveHlsUrlResolver.buildHlsCandidateUrls(plainUrl)
+                assertTrue(plainCandidates.contains("http://tv.example.com/live/alice/secret/101.m3u8"))
+                assertTrue(plainCandidates.contains("http://tv.example.com/live/alice/secret/101.m3u"))
+                for (expectedQuery in listOf(
+                    "extension=m3u8", "extension=m3u", "extension=hls",
+                    "output=m3u8", "output=hls", "output=m3u",
+                    "format=m3u8", "format=hls",
+                    "type=hls",
+                    "container=m3u8", "container=hls",
+                    "stream_type=hls", "mode=hls", "protocol=hls", "playlist=m3u8"
+                )) {
+                    assertTrue("Missing $expectedQuery in $plainCandidates", plainCandidates.any { it.contains(expectedQuery) })
+                }
+
+                // 3. Localhost Stalkerhek HLS proxy URI is NEVER rewritten or broken
+                val proxyUrl = "http://127.0.0.1:43210/live/ch_1/index.m3u8"
+                assertTrue(com.example.player.LiveHlsUrlResolver.buildHlsCandidateUrls(proxyUrl).isEmpty())
+                val proxyResolved = com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                    originalUrl = proxyUrl,
+                    fullHlsEnabled = true
+                )
+                assertEquals(proxyUrl, proxyResolved.url)
+
+                // 4. Probe chooses working HLS endpoint when server supports e.g. container=hls, and caches per host
+                var containerHlsCalls = 0
+                com.example.player.LiveHlsUrlResolver.setProbeOverrideForTest { url, _ ->
+                    if (url.contains("container=hls")) {
+                        containerHlsCalls++
+                        true
+                    } else {
+                        false
+                    }
+                }
+                val tsChannel = "http://stream.example.org/play/ch77.ts?auth=xyz"
+                val hlsHit = com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                    originalUrl = tsChannel,
+                    fullHlsEnabled = true
+                )
+                assertTrue(hlsHit.isHls)
+                assertFalse(hlsHit.usedFallbackTs)
+                assertEquals("http://stream.example.org/play/ch77.ts?auth=xyz&container=hls", hlsHit.url)
+                assertEquals(1, containerHlsCalls)
+
+                // Second channel on same host uses cached winning strategy in 1 shot
+                val nextChannel = "http://stream.example.org/play/ch78.ts?auth=xyz"
+                val secondHit = com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                    originalUrl = nextChannel,
+                    fullHlsEnabled = true
+                )
+                assertEquals("http://stream.example.org/play/ch78.ts?auth=xyz&container=hls", secondHit.url)
+                assertEquals(2, containerHlsCalls)
+
+                // 5. When no HLS variant works -> cleanly falls back to original .ts URL
+                com.example.player.LiveHlsUrlResolver.setProbeOverrideForTest { _, _ -> false }
+                val fallbackChannel = "http://tsonly.example.net/live/u/p/555.ts"
+                val fallbackRes = com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                    originalUrl = fallbackChannel,
+                    fullHlsEnabled = true
+                )
+                assertFalse(fallbackRes.isHls)
+                assertTrue(fallbackRes.usedFallbackTs)
+                assertEquals(fallbackChannel, fallbackRes.url)
+
+                // 6. Settings UI toggle in General section + SettingsManager persistence + fallback extra
+                val context = androidx.appcompat.view.ContextThemeWrapper(
+                    ApplicationProvider.getApplicationContext(),
+                    R.style.Theme_ZenTV
+                )
+                val settings = com.example.data.settings.SettingsManager(context)
+                assertFalse(settings.isFullHlsModeEnabled())
+
+                var toggledCallback: Boolean? = null
+                val adapter = com.example.ui.adapter.PlayerAdapter(
+                    onPlayerSelected = {},
+                    onFullHlsModeToggle = { toggledCallback = it }
+                )
+                adapter.submitData(
+                    newList = settings.getInstalledVideoPlayers(),
+                    currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
+                    starterTab = com.example.data.settings.StarterTab.FAVORITES,
+                    matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT,
+                    fullHlsModeEnabled = false
+                )
+
+                val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
+                    itemAnimator = null
+                    layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
+                    this.adapter = adapter
+                    measure(
+                        android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                        android.view.View.MeasureSpec.makeMeasureSpec(2400, android.view.View.MeasureSpec.EXACTLY)
+                    )
+                    layout(0, 0, 800, 2400)
+                }
+                val toggleRow = rv.findViewWithTag<android.view.View>(
+                    com.example.ui.adapter.PlayerAdapter.TAG_FULL_HLS_MODE
+                )
+                assertNotNull("Full HLS mode toggle row must render inside General settings", toggleRow)
+                assertEquals(
+                    "Off",
+                    toggleRow.findViewById<android.widget.TextView>(R.id.tv_player_selected).text.toString()
+                )
+
+                toggleRow.performClick()
+                assertEquals(true, toggledCallback)
+                settings.setFullHlsModeEnabled(true)
+                assertTrue(settings.isFullHlsModeEnabled())
+
+                val liveIntent = settings.buildStreamIntent(
+                    streamUrl = "http://live.example.com/1234.ts",
+                    isVod = false
+                )!!
+                assertEquals("http://live.example.com/1234.m3u8", liveIntent.dataString)
+                assertEquals(
+                    "http://live.example.com/1234.ts",
+                    liveIntent.getStringExtra(com.example.player.PlayerActivity.EXTRA_FALLBACK_TS_URL)
+                )
+            } finally {
+                com.example.player.LiveHlsUrlResolver.setProbeOverrideForTest(null)
+            }
+        }
 }

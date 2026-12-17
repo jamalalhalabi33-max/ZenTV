@@ -236,6 +236,7 @@ class MainActivity : FragmentActivity() {
     private var openCategoryJob: Job? = null
     private var matchesLoadJob: Job? = null
     private var matchesTickerJob: Job? = null
+    private var channelPlayJob: Job? = null
     private val inFlightCategoryFavKeys = HashSet<String>()
     private val m3uCategoryCacheJobs = HashMap<String, Job>()
 
@@ -2909,7 +2910,11 @@ class MainActivity : FragmentActivity() {
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
             onStarterTabClick = { showStarterTabPickerDialog() },
-            onMatchSourceClick = { showMatchesSourcePickerDialog() }
+            onMatchSourceClick = { showMatchesSourcePickerDialog() },
+            onFullHlsModeToggle = { enabled ->
+                settingsManager.setFullHlsModeEnabled(enabled)
+                lastRenderedSettingsKey = buildCurrentSettingsKey()
+            }
         )
         rvPlayers.adapter = playerAdapter
     }
@@ -6399,12 +6404,20 @@ class MainActivity : FragmentActivity() {
                 when (target) {
                     is BeinChannelTarget.M3uChannelTarget -> {
                         val ch = target.channel
+                        val resolved = withContext(Dispatchers.IO) {
+                            com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                                originalUrl = ch.streamUrl,
+                                fullHlsEnabled = true
+                            )
+                        }
+                        if (isFinishing || isDestroyed) return@launch
                         val intent = settingsManager.buildStreamIntent(
-                            streamUrl = ch.streamUrl,
+                            streamUrl = resolved.url,
                             forceNewTask = true,
                             isVod = false,
                             streamTitle = ch.name,
-                            forceLiveM3u8 = true
+                            forceLiveM3u8 = true,
+                            fallbackTsUrl = resolved.originalUrl
                         )
                         if (intent != null) {
                             lastPlayedInMatches = true
@@ -6432,7 +6445,19 @@ class MainActivity : FragmentActivity() {
                             launchDefaultMatch(match, position)
                             return@launch
                         }
-                        val m3u8Url = settingsManager.applyLiveM3u8Preference(streamUrl, isVod = false, forceM3u8 = true)
+                        val seedHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
+                            updatedPortal,
+                            streamUrl,
+                            includeLiveSessionAuth = true
+                        )
+                        val resolved = withContext(Dispatchers.IO) {
+                            com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                                originalUrl = streamUrl,
+                                headers = seedHeaders,
+                                fullHlsEnabled = true
+                            )
+                        }
+                        val m3u8Url = resolved.url
                         val headers = StalkerPortalClient.buildStreamPlaybackHeaders(
                             updatedPortal,
                             m3u8Url,
@@ -6498,8 +6523,9 @@ class MainActivity : FragmentActivity() {
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
+        val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val query = currentSearchQuery.trim()
-        return "$currentPref|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$query|${players.size}"
+        return "$currentPref|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$fullHlsEnabled|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -6543,6 +6569,7 @@ class MainActivity : FragmentActivity() {
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
+        val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val query = currentSearchQuery.trim()
         val settingsKey = buildCurrentSettingsKey(players)
         if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
@@ -6553,6 +6580,7 @@ class MainActivity : FragmentActivity() {
                 starterTab = starterTab,
                 matchSourceMode = matchSourceMode,
                 beinCategoryName = beinCatName,
+                fullHlsModeEnabled = fullHlsEnabled,
                 query = query
             )
         }
@@ -6659,11 +6687,55 @@ class MainActivity : FragmentActivity() {
     // STREAM PLAYBACK & RETURN RESTORATION
     // ==========================================
     private fun playChannel(channel: Channel) {
+        channelPlayJob?.cancel()
+        channelPlayJob = null
+        val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
+        if (!fullHlsEnabled) {
+            launchChannelIntent(channel, resolvedUrl = channel.streamUrl, fallbackTsUrl = null, forceHls = false)
+            return
+        }
+
+        progressLoading.visibility = View.VISIBLE
+        channelPlayJob = lifecycleScope.launch {
+            try {
+                val resolved = withContext(Dispatchers.IO) {
+                    com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                        originalUrl = channel.streamUrl,
+                        fullHlsEnabled = true
+                    )
+                }
+                if (isFinishing || isDestroyed) return@launch
+                progressLoading.visibility = View.GONE
+                launchChannelIntent(
+                    channel = channel,
+                    resolvedUrl = resolved.url,
+                    fallbackTsUrl = resolved.originalUrl,
+                    forceHls = resolved.isHls
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (!isFinishing && !isDestroyed) {
+                    progressLoading.visibility = View.GONE
+                    launchChannelIntent(channel, resolvedUrl = channel.streamUrl, fallbackTsUrl = null, forceHls = false)
+                }
+            }
+        }
+    }
+
+    private fun launchChannelIntent(
+        channel: Channel,
+        resolvedUrl: String,
+        fallbackTsUrl: String?,
+        forceHls: Boolean
+    ) {
         val intent = settingsManager.buildStreamIntent(
-            streamUrl = channel.streamUrl,
+            streamUrl = resolvedUrl,
             forceNewTask = true,
             isVod = false,
-            streamTitle = channel.name
+            streamTitle = channel.name,
+            forceLiveM3u8 = forceHls,
+            fallbackTsUrl = fallbackTsUrl
         )
         if (intent == null) {
             Log.w("ZenTV", "No player intent available for channel ${channel.name}")

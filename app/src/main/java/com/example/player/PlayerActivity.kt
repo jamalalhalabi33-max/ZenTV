@@ -6,20 +6,25 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.Rational
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ImageView
 import androidx.activity.OnBackPressedCallback
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
@@ -96,6 +101,9 @@ class PlayerActivity : AppCompatActivity() {
 
     private var rawSurfaceView: SurfaceView? = null
     private var rawTextureView: TextureView? = null
+    private var freezeFrameOverlay: ImageView? = null
+    private var freezeFrameBitmap: Bitmap? = null
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
     private var vodPlayerView: PlayerView? = null
     private var aiSubtitleView: SubtitleView? = null
     private var rootContainer: FrameLayout? = null
@@ -113,6 +121,8 @@ class PlayerActivity : AppCompatActivity() {
     private var activeStalkerContext: StalkerPlaybackContext? = null
     private var activeProxySessionId: String? = null
     private var activeUpstreamUrl: String? = null
+    private var fallbackLiveTsUrl: String? = null
+    private var hasRenderedAnyLiveFrame = false
     private val stalkerPortalClient by lazy { StalkerPortalClient() }
     private val sharedLiveCueBuffer = LiveCueCaptureBuffer()
 
@@ -216,6 +226,12 @@ class PlayerActivity : AppCompatActivity() {
         isMatchPlayback = targetIntent?.getBooleanExtra(EXTRA_IS_MATCH, false) ?: false
         isVodPlayback = !isMatchPlayback && (targetIntent?.getBooleanExtra(EXTRA_IS_VOD, false) ?: false)
         forceLiveM3u8Playback = !isMatchPlayback && !isVodPlayback && (targetIntent?.getBooleanExtra(EXTRA_FORCE_M3U8, false) == true)
+        fallbackLiveTsUrl = if (!isMatchPlayback && !isVodPlayback) {
+            targetIntent?.getStringExtra(EXTRA_FALLBACK_TS_URL)?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        hasRenderedAnyLiveFrame = false
         activeTitle = targetIntent?.getStringExtra(EXTRA_TITLE)?.trim().orEmpty()
         activeExternalSubUrl = targetIntent?.getStringExtra(EXTRA_SUBTITLE_URL)?.trim()
         activeStalkerContext = StalkerPlaybackContext.fromJsonString(
@@ -308,10 +324,16 @@ class PlayerActivity : AppCompatActivity() {
                     isFocusableInTouchMode = true
                     keepScreenOn = true
                     useController = false
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setKeepContentOnPlayerReset(true)
+                    setShutterBackgroundColor(Color.TRANSPARENT)
                     setResizeMode(resizeMode)
                 }
             } else {
                 (layoutInflater.inflate(R.layout.view_vod_player_surface, container, false) as PlayerView).apply {
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setKeepContentOnPlayerReset(true)
+                    setShutterBackgroundColor(Color.TRANSPARENT)
                     setResizeMode(resizeMode)
                 }
             }
@@ -507,11 +529,14 @@ class PlayerActivity : AppCompatActivity() {
                     keepScreenOn = true
                     useController = false
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setKeepContentOnPlayerReset(true)
+                    setShutterBackgroundColor(Color.TRANSPARENT)
                     setResizeMode(resizeMode)
                 }
             } else {
                 (layoutInflater.inflate(R.layout.view_vod_player_surface, container, false) as PlayerView).apply {
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                    setKeepContentOnPlayerReset(true)
                     setShutterBackgroundColor(Color.TRANSPARENT)
                     setResizeMode(resizeMode)
                 }
@@ -703,8 +728,8 @@ class PlayerActivity : AppCompatActivity() {
                         withContext(Dispatchers.IO) {
                             val db = ZenDatabaseHelper.getInstance(applicationContext)
                             val latestPortal = db.getStalkerPortalById(currentCtx.portalId) ?: currentCtx.toPortal()
-                            val settingsMgr = PlayerUiSettingsManager(applicationContext)
-                            val preferM3u8 = forceLiveM3u8Playback
+                            val uiMgr = PlayerUiSettingsManager(applicationContext)
+                            val preferM3u8 = forceLiveM3u8Playback || uiMgr.isFullHlsModeEnabled()
                             val item = currentCtx.toMediaItem()
                             var (updatedPortal, freshUrl) = stalkerPortalClient.resolvePlaybackUrl(
                                 portal = latestPortal,
@@ -731,13 +756,29 @@ class PlayerActivity : AppCompatActivity() {
                                 freshUrl = retryPair.second
                             }
                             if (!freshUrl.isNullOrBlank() && StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
-                                val finalUrl = settingsMgr
-                                    .applyLiveM3u8Preference(freshUrl, isVod = false, forceM3u8 = forceLiveM3u8Playback)
-                                val freshHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
+                                val seedHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
                                     portal = updatedPortal,
-                                    streamUrl = finalUrl,
+                                    streamUrl = freshUrl,
                                     includeLiveSessionAuth = true
                                 )
+                                val finalUrl = if (preferM3u8) {
+                                    LiveHlsUrlResolver.resolveWithTsFallback(
+                                        originalUrl = freshUrl,
+                                        headers = seedHeaders,
+                                        fullHlsEnabled = true
+                                    ).url
+                                } else {
+                                    freshUrl
+                                }
+                                val freshHeaders = if (finalUrl == freshUrl) {
+                                    seedHeaders
+                                } else {
+                                    StalkerPortalClient.buildStreamPlaybackHeaders(
+                                        portal = updatedPortal,
+                                        streamUrl = finalUrl,
+                                        includeLiveSessionAuth = true
+                                    )
+                                }
                                 activeUpstreamUrl = finalUrl
                                 val refreshedProxyUrl = StalkerHlsProxyManager.updateLiveStream(
                                     context = applicationContext,
@@ -773,7 +814,36 @@ class PlayerActivity : AppCompatActivity() {
                             }
                         }
                     }
-                } else null
+                } else null,
+                onBeforeSeamlessRefresh = { proceed ->
+                    captureAndHoldLastLiveFrame(proceed)
+                },
+                onDirectStartupError = {
+                    val tsFallback = fallbackLiveTsUrl
+                    if (!isFinishing && !isDestroyed && !tsFallback.isNullOrBlank() &&
+                        !hasRenderedAnyLiveFrame && tsFallback != (activeStreamUri ?: streamUri).toString()
+                    ) {
+                        fallbackLiveTsUrl = null
+                        LiveHlsUrlResolver.invalidateCachedStrategyForUrl((activeStreamUri ?: streamUri).toString())
+                        val tsUri = Uri.parse(tsFallback)
+                        activeStreamUri = tsUri
+                        Log.w(tag, "Direct HLS URL failed before playback start; falling back to original .ts stream")
+                        mainHandler.post {
+                            if (!isFinishing && !isDestroyed) {
+                                startLiveTvPlayback(
+                                    streamUri = tsUri,
+                                    headers = activeHeaders.ifEmpty { headers },
+                                    forceSoftwareAudio = forceSoftwareAudio,
+                                    forceStereoPcm = forceStereoPcm,
+                                    recoveryTier = recoveryTier
+                                )
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                }
             )
             streamEngine = engine
             val exoPlayer = engine.initPlayer()
@@ -806,10 +876,25 @@ class PlayerActivity : AppCompatActivity() {
                 container.addView(textureView)
                 exoPlayer.setVideoTextureView(textureView)
             }
+            val overlay = ImageView(this).apply {
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                visibility = View.GONE
+                isClickable = false
+                isFocusable = false
+            }
+            freezeFrameOverlay = overlay
+            container.addView(overlay)
 
             exoPlayer.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
                     firstLiveFrameRendered = true
+                    hasRenderedAnyLiveFrame = true
+                    clearFreezeFrameOverlay()
                     if (currentVideoWidth > 0 && settings.autoFrameRate) {
                         val rawFps = exoPlayer.videoFormat?.frameRate ?: 0f
                         if (rawFps > 0f && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -872,7 +957,107 @@ class PlayerActivity : AppCompatActivity() {
         streamEngine = null
         rawSurfaceView = null
         rawTextureView = null
+        clearFreezeFrameOverlay()
+        freezeFrameOverlay = null
         container.removeAllViews()
+    }
+
+    private fun captureAndHoldLastLiveFrame(proceed: () -> Unit) {
+        if (isFinishing || isDestroyed) {
+            proceed()
+            return
+        }
+        val overlay = freezeFrameOverlay
+        if (overlay == null) {
+            proceed()
+            return
+        }
+        val tex = rawTextureView
+        if (tex != null && tex.isAvailable && tex.width > 0 && tex.height > 0) {
+            val bmp = runCatching { tex.bitmap }.getOrNull()
+            if (bmp != null) {
+                showFreezeFrameBitmap(overlay, tex, bmp)
+            }
+            proceed()
+            return
+        }
+        val surfView = rawSurfaceView
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
+            surfView != null &&
+            surfView.holder.surface.isValid &&
+            surfView.width > 0 &&
+            surfView.height > 0
+        ) {
+            val targetW = surfView.width.coerceAtMost(1280)
+            val targetH = (targetW.toFloat() * surfView.height / surfView.width.coerceAtLeast(1))
+                .toInt()
+                .coerceIn(1, 720)
+            val bmp = runCatching { Bitmap.createBitmap(targetW, targetH, Bitmap.Config.RGB_565) }.getOrNull()
+            if (bmp != null) {
+                var resumed = false
+                val resumeOnce = {
+                    if (!resumed) {
+                        resumed = true
+                        proceed()
+                    }
+                }
+                val timeoutGuard = Runnable { resumeOnce() }
+                mainHandler.postDelayed(timeoutGuard, 55L)
+                runCatching {
+                    PixelCopy.request(surfView, bmp, { copyResult ->
+                        mainHandler.removeCallbacks(timeoutGuard)
+                        if (copyResult == PixelCopy.SUCCESS && !isFinishing && !isDestroyed) {
+                            showFreezeFrameBitmap(overlay, surfView, bmp)
+                        } else {
+                            runCatching { bmp.recycle() }
+                        }
+                        resumeOnce()
+                    }, mainHandler)
+                }.onFailure {
+                    mainHandler.removeCallbacks(timeoutGuard)
+                    runCatching { bmp.recycle() }
+                    resumeOnce()
+                }
+                return
+            }
+        }
+        proceed()
+    }
+
+    private fun showFreezeFrameBitmap(overlay: ImageView, videoView: View, bitmap: Bitmap) {
+        val old = freezeFrameBitmap
+        freezeFrameBitmap = bitmap
+        overlay.layoutParams = FrameLayout.LayoutParams(
+            videoView.width.takeIf { it > 0 } ?: FrameLayout.LayoutParams.MATCH_PARENT,
+            videoView.height.takeIf { it > 0 } ?: FrameLayout.LayoutParams.MATCH_PARENT,
+            Gravity.CENTER
+        )
+        overlay.scaleType = ImageView.ScaleType.FIT_XY
+        overlay.setImageBitmap(bitmap)
+        overlay.visibility = View.VISIBLE
+        overlay.bringToFront()
+        if (old != null && old !== bitmap) {
+            runCatching { old.recycle() }
+        }
+        mainHandler.removeCallbacks(clearFreezeSafetyRunnable)
+        mainHandler.postDelayed(clearFreezeSafetyRunnable, 4_000L)
+    }
+
+    private val clearFreezeSafetyRunnable = Runnable {
+        clearFreezeFrameOverlay()
+    }
+
+    private fun clearFreezeFrameOverlay() {
+        mainHandler.removeCallbacks(clearFreezeSafetyRunnable)
+        val overlay = freezeFrameOverlay
+        if (overlay != null && overlay.visibility != View.GONE) {
+            overlay.visibility = View.GONE
+            overlay.setImageDrawable(null)
+        }
+        freezeFrameBitmap?.let { bmp ->
+            freezeFrameBitmap = null
+            runCatching { bmp.recycle() }
+        }
     }
 
     private fun showStandaloneDismissDialog(message: String) {
@@ -1220,6 +1405,7 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_SUBTITLE_URL = "extra_subtitle_url"
         const val EXTRA_STALKER_CONTEXT = "extra_stalker_context"
         const val EXTRA_FORCE_M3U8 = "extra_force_m3u8"
+        const val EXTRA_FALLBACK_TS_URL = "extra_fallback_ts_url"
         const val EXTRA_IS_MATCH = "extra_is_match"
         const val EXTRA_MATCH_WATCH_URL = "extra_match_watch_url"
         const val EXTRA_MATCH_EXTERNAL_ID = "extra_match_external_id"

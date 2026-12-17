@@ -61,6 +61,7 @@ class SettingsManager(private val context: Context) {
         private const val KEY_MATCH_SOURCE_MODE = "matches_source_mode"
         private const val KEY_BEIN_FAV_CAT_ID = "bein_fav_category_id"
         private const val KEY_BEIN_FAV_CAT_NAME = "bein_fav_category_name"
+        private const val KEY_FULL_HLS_MODE = "full_hls_mode"
         const val PACKAGE_BUILT_IN = "zentv_built_in_player"
 
         private val EXT_TS_REGEX = Regex("""([?&])(extension|output|type)=ts(?=&|$|#)""", RegexOption.IGNORE_CASE)
@@ -128,17 +129,19 @@ class SettingsManager(private val context: Context) {
             .apply()
     }
 
+    fun isFullHlsModeEnabled(): Boolean = prefs.getBoolean(KEY_FULL_HLS_MODE, false)
+
+    fun setFullHlsModeEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FULL_HLS_MODE, enabled).apply()
+    }
+
     fun applyLiveM3u8Preference(url: String, isVod: Boolean, forceM3u8: Boolean = false): String {
-        if (isVod || !forceM3u8) return url
-        val parsed = runCatching { Uri.parse(url) }.getOrNull()
-        if (com.example.player.StalkerHlsProxyManager.isLocalProxyUri(parsed)) return url
-        var updated = EXT_TS_REGEX.replace(url) { match ->
-            "${match.groupValues[1]}${match.groupValues[2]}=m3u8"
-        }
-        updated = NUMERIC_TS_PATH_REGEX.replace(updated) { match ->
-            "${match.groupValues[1]}.m3u8${match.groupValues[2]}"
-        }
-        return updated
+        val shouldPreferHls = forceM3u8 || isFullHlsModeEnabled()
+        return com.example.player.LiveHlsUrlResolver.rewriteUrlImmediate(
+            url = url,
+            isVod = isVod,
+            forceM3u8 = shouldPreferHls
+        )
     }
 
     fun setPreferredPlayer(player: VideoPlayerApp) {
@@ -250,11 +253,13 @@ class SettingsManager(private val context: Context) {
         streamTitle: String? = null,
         subtitleUrl: String? = null,
         stalkerContextJson: String? = null,
-        forceLiveM3u8: Boolean = false
+        forceLiveM3u8: Boolean = false,
+        fallbackTsUrl: String? = null
     ): Intent? {
         val cleanUrl = streamUrl.replace("\r", "").replace("\n", "").trim().replace(" ", "%20")
         if (cleanUrl.isEmpty()) return null
-        val effectiveUrl = applyLiveM3u8Preference(cleanUrl, isVod, forceM3u8 = forceLiveM3u8)
+        val effectiveForceHls = !isVod && (forceLiveM3u8 || isFullHlsModeEnabled())
+        val effectiveUrl = applyLiveM3u8Preference(cleanUrl, isVod, forceM3u8 = effectiveForceHls)
         val uri = try {
             Uri.parse(effectiveUrl)
         } catch (_: Exception) {
@@ -262,6 +267,14 @@ class SettingsManager(private val context: Context) {
         }
         val scheme = uri.scheme?.lowercase()
         if (scheme.isNullOrBlank()) return null
+
+        val cleanFallbackTs = fallbackTsUrl?.trim()
+            ?.takeIf { !isVod && it.isNotEmpty() && it != effectiveUrl }
+            ?: if (!isVod && effectiveUrl != cleanUrl && !com.example.player.LiveHlsUrlResolver.isLocalProxyUrl(cleanUrl)) {
+                cleanUrl
+            } else {
+                null
+            }
 
         val cleanHeaders = LinkedHashMap<String, String>(headers.size)
         for ((k, v) in headers) {
@@ -288,8 +301,11 @@ class SettingsManager(private val context: Context) {
                 if (!stalkerContextJson.isNullOrBlank()) {
                     putExtra(com.example.player.PlayerActivity.EXTRA_STALKER_CONTEXT, stalkerContextJson)
                 }
-                if (forceLiveM3u8) {
+                if (effectiveForceHls) {
                     putExtra(com.example.player.PlayerActivity.EXTRA_FORCE_M3U8, true)
+                }
+                if (!cleanFallbackTs.isNullOrBlank()) {
+                    putExtra(com.example.player.PlayerActivity.EXTRA_FALLBACK_TS_URL, cleanFallbackTs)
                 }
                 for ((key, value) in cleanHeaders) {
                     putExtra("header_$key", value)
