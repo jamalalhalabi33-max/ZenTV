@@ -80,6 +80,20 @@ class PlayerActivity : AppCompatActivity() {
     @androidx.annotation.VisibleForTesting
     internal fun getMatchEngine(): MatchExoPlayerEngine? = matchEngine
 
+    @androidx.annotation.VisibleForTesting
+    internal fun getVodPlayerView(): PlayerView? = vodPlayerView
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getRawSurfaceView(): SurfaceView? = rawSurfaceView
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getRootContainer(): FrameLayout? = rootContainer
+
+    @androidx.annotation.VisibleForTesting
+    internal fun triggerTestVideoSize(width: Int, height: Int, pixelRatio: Float = 1f) {
+        adjustAspectRatio(width, height, pixelRatio)
+    }
+
     private var rawSurfaceView: SurfaceView? = null
     private var rawTextureView: TextureView? = null
     private var vodPlayerView: PlayerView? = null
@@ -107,6 +121,7 @@ class PlayerActivity : AppCompatActivity() {
     private var forceLiveM3u8Playback = false
     private var currentVideoWidth = 0
     private var currentVideoHeight = 0
+    private var currentPixelWidthHeightRatio = 1f
     private var previousUncaughtHandler: Thread.UncaughtExceptionHandler? = null
     private var activeRecoveryTier = 0
 
@@ -128,6 +143,15 @@ class PlayerActivity : AppCompatActivity() {
             isFocusable = false
         }
         rootContainer = container
+        container.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val newW = right - left
+            val newH = bottom - top
+            val oldW = oldRight - oldLeft
+            val oldH = oldBottom - oldTop
+            if (newW > 0 && newH > 0 && (newW != oldW || newH != oldH)) {
+                onRootContainerBoundsChanged(newW, newH)
+            }
+        }
         setContentView(container)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -270,13 +294,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
 
-            val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            val isTv = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(this)
-            val resizeMode = if (isLandscape && !isTv) {
-                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
-            } else {
-                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-            }
+            val resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
 
             val pv = if (useTextureView) {
                 PlayerView(this).apply {
@@ -357,6 +375,13 @@ class PlayerActivity : AppCompatActivity() {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         currentVideoWidth = videoSize.width
                         currentVideoHeight = videoSize.height
+                        currentPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+                        if (!MobileScreenHelper.isTelevisionDevice(this@PlayerActivity)) {
+                            vodPlayerView?.apply {
+                                setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                                requestLayout()
+                            }
+                        }
                     }
                 }
             })
@@ -467,13 +492,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
 
-            val isLandscape = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-            val isTv = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(this)
-            val resizeMode = if (isLandscape && !isTv) {
-                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
-            } else {
-                androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-            }
+            val resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
 
             val pv = if (useTextureView) {
                 PlayerView(this).apply {
@@ -568,6 +587,13 @@ class PlayerActivity : AppCompatActivity() {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         currentVideoWidth = videoSize.width
                         currentVideoHeight = videoSize.height
+                        currentPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+                        if (!MobileScreenHelper.isTelevisionDevice(this@PlayerActivity)) {
+                            vodPlayerView?.apply {
+                                setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                                requestLayout()
+                            }
+                        }
                     }
                 }
             })
@@ -800,6 +826,7 @@ class PlayerActivity : AppCompatActivity() {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         currentVideoWidth = videoSize.width
                         currentVideoHeight = videoSize.height
+                        currentPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
                         adjustAspectRatio(
                             videoSize.width,
                             videoSize.height,
@@ -865,9 +892,22 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun setupCleanEdgeToEdge() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !MobileScreenHelper.isTelevisionDevice(this)) {
+            runCatching {
+                val lp = window.attributes
+                if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    window.attributes = lp
+                }
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val lp = window.attributes
+                if (lp.layoutInDisplayCutoutMode != WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES) {
+                    lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    window.attributes = lp
+                }
+            }
         }
 
         window.addFlags(
@@ -900,45 +940,118 @@ class PlayerActivity : AppCompatActivity() {
             )
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!MobileScreenHelper.isTelevisionDevice(this)) {
+            setupCleanEdgeToEdge()
+            applyMobileContainScalingNow()
+        }
+    }
+
+    private fun onRootContainerBoundsChanged(newW: Int, newH: Int) {
+        if (MobileScreenHelper.isTelevisionDevice(this)) {
+            applyLiveAspectRatioForBounds(newW, newH, immediateLayout = false)
+            return
+        }
+        vodPlayerView?.let { pv ->
+            pv.setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
+            pv.measure(
+                View.MeasureSpec.makeMeasureSpec(newW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(newH, View.MeasureSpec.EXACTLY)
+            )
+            pv.layout(0, 0, newW, newH)
+            pv.videoSurfaceView?.requestLayout()
+        }
+        applyLiveAspectRatioForBounds(newW, newH, immediateLayout = true)
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun applyMobileContainScalingNow() {
+        vodPlayerView?.let { pv ->
+            pv.setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
+            pv.requestLayout()
+        }
+        val container = rootContainer
+        val cw = container?.width ?: 0
+        val ch = container?.height ?: 0
+        if (cw > 0 && ch > 0) {
+            applyLiveAspectRatioForBounds(cw, ch, immediateLayout = false)
+        } else {
+            adjustAspectRatio(currentVideoWidth, currentVideoHeight, currentPixelWidthHeightRatio)
+        }
+    }
+
     private fun adjustAspectRatio(videoWidth: Int, videoHeight: Int, pixelWidthHeightRatio: Float) {
         if (videoWidth <= 0 || videoHeight <= 0) return
+        currentVideoWidth = videoWidth
+        currentVideoHeight = videoHeight
+        currentPixelWidthHeightRatio = if (pixelWidthHeightRatio > 0f) pixelWidthHeightRatio else 1f
+
+        val container = rootContainer ?: return
+        val containerWidth = container.width
+        val containerHeight = container.height
+        if (containerWidth > 0 && containerHeight > 0) {
+            applyLiveAspectRatioForBounds(containerWidth, containerHeight, immediateLayout = false)
+            return
+        }
+
+        val videoView: View = rawSurfaceView ?: rawTextureView ?: return
+        videoView.post {
+            val cw = rootContainer?.width ?: 0
+            val ch = rootContainer?.height ?: 0
+            if (cw > 0 && ch > 0) {
+                applyLiveAspectRatioForBounds(cw, ch, immediateLayout = false)
+            }
+        }
+    }
+
+    private fun applyLiveAspectRatioForBounds(
+        containerWidth: Int,
+        containerHeight: Int,
+        immediateLayout: Boolean
+    ) {
+        if (containerWidth <= 0 || containerHeight <= 0) return
+        if (currentVideoWidth <= 0 || currentVideoHeight <= 0) return
         val videoView: View = rawSurfaceView ?: rawTextureView ?: return
 
-        videoView.post {
-            val containerWidth = rootContainer?.width ?: 0
-            val containerHeight = rootContainer?.height ?: 0
-            if (containerWidth <= 0 || containerHeight <= 0) return@post
+        val effectivePixelRatio = if (currentPixelWidthHeightRatio > 0f) currentPixelWidthHeightRatio else 1f
+        val videoRatio = (currentVideoWidth.toFloat() * effectivePixelRatio) / currentVideoHeight.toFloat()
+        val containerRatio = containerWidth.toFloat() / containerHeight.toFloat()
 
-            val effectivePixelRatio = if (pixelWidthHeightRatio > 0f) pixelWidthHeightRatio else 1f
-            val videoRatio = (videoWidth.toFloat() * effectivePixelRatio) / videoHeight.toFloat()
-            val containerRatio = containerWidth.toFloat() / containerHeight.toFloat()
+        val targetW: Int
+        val targetH: Int
+        if (videoRatio > containerRatio) {
+            targetW = containerWidth
+            targetH = (containerWidth / videoRatio).toInt().coerceAtLeast(1)
+        } else {
+            targetW = (containerHeight * videoRatio).toInt().coerceAtLeast(1)
+            targetH = containerHeight
+        }
 
-            val targetW: Int
-            val targetH: Int
-            if (videoRatio > containerRatio) {
-                targetW = containerWidth
-                targetH = (containerWidth / videoRatio).toInt()
-            } else {
-                targetW = (containerHeight * videoRatio).toInt()
-                targetH = containerHeight
-            }
-
-            val lp = videoView.layoutParams as? FrameLayout.LayoutParams ?: return@post
-            val alreadyFullMatchParent = targetW == containerWidth &&
-                targetH == containerHeight &&
-                lp.width == FrameLayout.LayoutParams.MATCH_PARENT &&
-                lp.height == FrameLayout.LayoutParams.MATCH_PARENT
-            val sizeDeltaSignificant = lp.width <= 0 || lp.height <= 0 ||
-                kotlin.math.abs(lp.width - targetW) > 2 ||
-                kotlin.math.abs(lp.height - targetH) > 2
-            if (!alreadyFullMatchParent &&
-                (sizeDeltaSignificant || lp.gravity != android.view.Gravity.CENTER)
-            ) {
-                lp.width = targetW
-                lp.height = targetH
-                lp.gravity = android.view.Gravity.CENTER
-                videoView.layoutParams = lp
-            }
+        val lp = videoView.layoutParams as? FrameLayout.LayoutParams ?: return
+        val alreadyFullMatchParent = targetW == containerWidth &&
+            targetH == containerHeight &&
+            lp.width == FrameLayout.LayoutParams.MATCH_PARENT &&
+            lp.height == FrameLayout.LayoutParams.MATCH_PARENT
+        val sizeDeltaSignificant = lp.width <= 0 || lp.height <= 0 ||
+            kotlin.math.abs(lp.width - targetW) > 1 ||
+            kotlin.math.abs(lp.height - targetH) > 1
+        if (!alreadyFullMatchParent &&
+            (sizeDeltaSignificant || lp.gravity != android.view.Gravity.CENTER)
+        ) {
+            lp.width = targetW
+            lp.height = targetH
+            lp.gravity = android.view.Gravity.CENTER
+            videoView.layoutParams = lp
+        }
+        if (immediateLayout) {
+            val left = ((containerWidth - targetW) / 2).coerceAtLeast(0)
+            val top = ((containerHeight - targetH) / 2).coerceAtLeast(0)
+            videoView.measure(
+                View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(targetH, View.MeasureSpec.EXACTLY)
+            )
+            videoView.layout(left, top, left + targetW, top + targetH)
         }
     }
 

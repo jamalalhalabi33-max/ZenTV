@@ -8257,4 +8257,264 @@ class ExampleRobolectricTest {
         }
         assertFalse("Matches loading view must have zero text views", hasAnyTextView(loaderContainer))
     }
+
+    @Test
+    fun `TsAssembler detects multi-packet AUD SEI IDR keyframes and computes PTS segment durations across fast server bursts`() {
+        val assemblerCls = Class.forName("com.example.player.StalkerHlsProxyManager\$LocalFallbackHlsServer\$TsAssembler")
+        val ctor = assemblerCls.getDeclaredConstructor().apply { isAccessible = true }
+        val pushMethod = assemblerCls.getDeclaredMethod("push", ByteArray::class.java, Int::class.javaPrimitiveType).apply {
+            isAccessible = true
+        }
+        val flushMethod = assemblerCls.getDeclaredMethod("flushReady").apply { isAccessible = true }
+        val startedField = assemblerCls.getDeclaredField("hasStartedKeyframe").apply { isAccessible = true }
+        val assembler = ctor.newInstance()
+
+        fun patPacket(): ByteArray {
+            val pkt = ByteArray(188) { 0xFF.toByte() }
+            pkt[0] = 0x47; pkt[1] = 0x40; pkt[2] = 0x00; pkt[3] = 0x10; pkt[4] = 0x00
+            pkt[5] = 0x00; pkt[6] = 0xB0.toByte(); pkt[7] = 13
+            pkt[8] = 0x00; pkt[9] = 0x01; pkt[10] = 0xC1.toByte()
+            pkt[13] = 0x00; pkt[14] = 0x01; pkt[15] = 0xE1.toByte(); pkt[16] = 0x00
+            return pkt
+        }
+
+        fun pmtH264Packet(): ByteArray {
+            val pkt = ByteArray(188) { 0xFF.toByte() }
+            pkt[0] = 0x47; pkt[1] = 0x41; pkt[2] = 0x00; pkt[3] = 0x10; pkt[4] = 0x00
+            pkt[5] = 0x02; pkt[6] = 0xB0.toByte(); pkt[7] = 18
+            pkt[8] = 0x00; pkt[9] = 0x01; pkt[10] = 0xC1.toByte()
+            pkt[15] = 0xF0.toByte(); pkt[16] = 0x00
+            pkt[17] = 0x1B // H.264 stream_type
+            pkt[18] = 0xE1.toByte(); pkt[19] = 0x01 // video PID 0x0101
+            pkt[20] = 0xF0.toByte(); pkt[21] = 0x00
+            return pkt
+        }
+
+        fun encodePts(pkt: ByteArray, offset: Int, pts90k: Long) {
+            pkt[offset] = (0x21 or (((pts90k ushr 29) and 0x0E).toInt())).toByte()
+            pkt[offset + 1] = ((pts90k ushr 22) and 0xFF).toByte()
+            pkt[offset + 2] = (0x01 or (((pts90k ushr 14) and 0xFE).toInt())).toByte()
+            pkt[offset + 3] = ((pts90k ushr 7) and 0xFF).toByte()
+            pkt[offset + 4] = (0x01 or (((pts90k shl 1) and 0xFE).toInt())).toByte()
+        }
+
+        fun videoPesStart(pts90k: Long, esPayload: ByteArray): ByteArray {
+            val pkt = ByteArray(188) { 0xFF.toByte() }
+            pkt[0] = 0x47; pkt[1] = 0x41; pkt[2] = 0x01; pkt[3] = 0x10
+            // PES header with 5-byte PTS
+            pkt[4] = 0x00; pkt[5] = 0x00; pkt[6] = 0x01; pkt[7] = 0xE0.toByte()
+            pkt[8] = 0x00; pkt[9] = 0x00; pkt[10] = 0x80.toByte(); pkt[11] = 0x80.toByte(); pkt[12] = 0x05
+            encodePts(pkt, 13, pts90k)
+            System.arraycopy(esPayload, 0, pkt, 18, minOf(esPayload.size, 170))
+            return pkt
+        }
+
+        fun contPacket(pid: Int, payload: ByteArray): ByteArray {
+            val pkt = ByteArray(188) { 0xFF.toByte() }
+            pkt[0] = 0x47
+            pkt[1] = ((pid ushr 8) and 0x1F).toByte()
+            pkt[2] = (pid and 0xFF).toByte()
+            pkt[3] = 0x10
+            System.arraycopy(payload, 0, pkt, 4, minOf(payload.size, 184))
+            return pkt
+        }
+
+        val burst = java.io.ByteArrayOutputStream()
+        burst.write(patPacket())
+        burst.write(pmtH264Packet())
+
+        // Frame 0 @ PTS 0: AUD (0x09) + SEI (0x06) in pkt1, SPS (0x67) + IDR (0x65) in pkt3 (interleaved audio pkt2)
+        burst.write(videoPesStart(0L, byteArrayOf(0x00, 0x00, 0x01, 0x09, 0x10, 0x00, 0x00, 0x01, 0x06, 0x05)))
+        burst.write(contPacket(0x0102, ByteArray(184) { 0x11 }))
+        burst.write(contPacket(0x0101, byteArrayOf(0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, 0x00, 0x00, 0x01, 0x65)))
+
+        // 25 P-frame packets (~2s of GOP filler at PTS 9000..171000)
+        for (idx in 1..25) {
+            burst.write(videoPesStart(idx * 7200L, byteArrayOf(0x00, 0x00, 0x01, 0x41, 0x9A.toByte())))
+        }
+
+        // Keyframe @ PTS 2.0s (180_000): AUD + SEI in pkt1, IDR in pkt2 -> must cut BEFORE AUD+SEI cleanly!
+        burst.write(videoPesStart(180_000L, byteArrayOf(0x00, 0x00, 0x01, 0x09, 0x10, 0x00, 0x00, 0x01, 0x06, 0x05)))
+        burst.write(contPacket(0x0101, byteArrayOf(0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x00, 0x01, 0x65)))
+        for (idx in 1..12) {
+            burst.write(videoPesStart(180_000L + idx * 7200L, byteArrayOf(0x00, 0x00, 0x01, 0x41, 0x9A.toByte())))
+        }
+
+        val stream = burst.toByteArray()
+        val segments = pushMethod.invoke(assembler, stream, stream.size) as List<*>
+        assertTrue("Multi-packet AUD+SEI+SPS+IDR must unlock keyframe gate", startedField.getBoolean(assembler))
+        assertEquals("2.0s PTS burst must cut cleanly into seg/0 inside single instant push", 1, segments.size)
+
+        val seg0 = segments[0]!!
+        val durField = seg0.javaClass.getDeclaredField("durationSec").apply { isAccessible = true }
+        val durSec = durField.getFloat(seg0)
+        assertTrue("PTS segment duration must be ~2.0s even when sent in 0ms burst (was $durSec)", durSec in 1.8f..2.2f)
+
+        val seg1 = flushMethod.invoke(assembler)
+        assertNotNull("Second segment must remain cleanly buffered until flush", seg1)
+    }
+
+    @Test
+    fun `StalkerHlsProxyManager opens only one upstream HTTP request for raw TS stream via handoff`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val requestCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val stopFeed = java.util.concurrent.atomic.AtomicBoolean(false)
+
+        fun patPacket(): ByteArray = ByteArray(188) { 0xFF.toByte() }.apply {
+            this[0] = 0x47; this[1] = 0x40; this[2] = 0x00; this[3] = 0x10; this[4] = 0x00
+            this[5] = 0x00; this[6] = 0xB0.toByte(); this[7] = 13; this[8] = 0x00; this[9] = 0x01
+            this[10] = 0xC1.toByte(); this[13] = 0x00; this[14] = 0x01; this[15] = 0xE1.toByte(); this[16] = 0x00
+        }
+
+        fun pmtPacket(): ByteArray = ByteArray(188) { 0xFF.toByte() }.apply {
+            this[0] = 0x47; this[1] = 0x41; this[2] = 0x00; this[3] = 0x10; this[4] = 0x00
+            this[5] = 0x02; this[6] = 0xB0.toByte(); this[7] = 18; this[8] = 0x00; this[9] = 0x01
+            this[10] = 0xC1.toByte(); this[15] = 0xF0.toByte(); this[16] = 0x00
+            this[17] = 0x1B; this[18] = 0xE1.toByte(); this[19] = 0x01; this[20] = 0xF0.toByte(); this[21] = 0x00
+        }
+
+        fun keyFramePacket(): ByteArray = ByteArray(188) { 0xFF.toByte() }.apply {
+            this[0] = 0x47; this[1] = 0x41; this[2] = 0x01; this[3] = 0x30; this[4] = 0x01; this[5] = 0x40
+            val pes = byteArrayOf(0x00, 0x00, 0x01, 0xE0.toByte(), 0x00, 0x00, 0x80.toByte(), 0x00, 0x00, 0x00, 0x00, 0x01, 0x65)
+            System.arraycopy(pes, 0, this, 6, pes.size)
+        }
+
+        val ss = java.net.ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
+        val acceptThread = Thread {
+            while (!ss.isClosed) {
+                try {
+                    val sock = ss.accept()
+                    Thread {
+                        sock.use { s ->
+                            val reader = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
+                            while (true) {
+                                val h = reader.readLine() ?: break
+                                if (h.isEmpty()) break
+                            }
+                            requestCount.incrementAndGet()
+                            val out = s.getOutputStream()
+                            out.write("HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\nConnection: close\r\n\r\n".toByteArray(Charsets.US_ASCII))
+                            out.write(patPacket())
+                            out.write(pmtPacket())
+                            repeat(25) { idx ->
+                                out.write(if (idx == 0) keyFramePacket() else ByteArray(188) { i -> if (i == 0) 0x47 else if (i == 1) 0x41 else if (i == 2) 0x01 else 0x10 })
+                            }
+                            out.flush()
+                            while (!stopFeed.get() && !ss.isClosed) {
+                                Thread.sleep(50)
+                            }
+                        }
+                    }.apply { isDaemon = true }.start()
+                } catch (_: Throwable) {
+                    if (ss.isClosed) break
+                }
+            }
+        }.apply { isDaemon = true; start() }
+
+        var sessionId: String? = null
+        try {
+            val portal = com.example.data.stalker.StalkerPortal(
+                id = "portal_single_conn",
+                name = "Single Conn Portal",
+                portalUrl = "http://127.0.0.1:${ss.localPort}/portal.php",
+                endpointUrl = "http://127.0.0.1:${ss.localPort}/server/load.php",
+                macAddress = "00:1A:79:55:66:77",
+                serialNumber = "S1",
+                deviceId = "D1",
+                lastToken = "T1"
+            )
+            val item = com.example.data.stalker.StalkerMediaItem(
+                id = "ch_single",
+                portalId = portal.id,
+                mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
+                name = "Single Socket Live",
+                cmd = "ffmpeg http://localhost/ch/single.ts"
+            )
+            val proxied = com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                context = context,
+                portal = portal,
+                item = item,
+                resolvedUrl = "http://127.0.0.1:${ss.localPort}/live/single.ts",
+                headers = emptyMap()
+            )
+            assertNotNull(proxied)
+            sessionId = proxied!!.sessionId
+            Thread.sleep(200L)
+            assertEquals("Raw TS proxy must probe & stream on strictly 1 upstream HTTP connection", 1, requestCount.get())
+        } finally {
+            stopFeed.set(true)
+            com.example.player.StalkerHlsProxyManager.stopSession(sessionId)
+            runCatching { ss.close() }
+            runCatching { acceptThread.interrupt() }
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w915dp-h411dp-land")
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun `PlayerActivity uses contain scaling in mobile landscape across VOD, Matches, and instant Live TV rotation`() {
+        val vodIntent = android.content.Intent(
+            ApplicationProvider.getApplicationContext(),
+            com.example.player.PlayerActivity::class.java
+        ).apply {
+            data = android.net.Uri.parse("https://example.com/movie.mkv")
+            putExtra(com.example.player.PlayerActivity.EXTRA_IS_VOD, true)
+            putExtra(com.example.player.PlayerActivity.EXTRA_TITLE, "Test Movie")
+        }
+        val vodController = org.robolectric.Robolectric.buildActivity(
+            com.example.player.PlayerActivity::class.java,
+            vodIntent
+        ).setup()
+        val vodActivity = vodController.get()
+        assertEquals(
+            "VOD / Series player in mobile landscape must use RESIZE_MODE_FIT (contain, no stretch/crop)",
+            androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            vodActivity.getVodPlayerView()!!.resizeMode
+        )
+
+        val matchIntent = android.content.Intent(
+            ApplicationProvider.getApplicationContext(),
+            com.example.player.PlayerActivity::class.java
+        ).apply {
+            putExtra(com.example.player.PlayerActivity.EXTRA_IS_MATCH, true)
+            putExtra(com.example.player.PlayerActivity.EXTRA_MATCH_WATCH_URL, "https://example.com/match/1")
+            putExtra(com.example.player.PlayerActivity.EXTRA_TITLE, "Test Match")
+        }
+        val matchController = org.robolectric.Robolectric.buildActivity(
+            com.example.player.PlayerActivity::class.java,
+            matchIntent
+        ).setup()
+        val matchActivity = matchController.get()
+        assertEquals(
+            "Match player in mobile landscape must use RESIZE_MODE_FIT (contain, no stretch/crop)",
+            androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT,
+            matchActivity.getVodPlayerView()!!.resizeMode
+        )
+
+        val liveIntent = android.content.Intent(
+            ApplicationProvider.getApplicationContext(),
+            com.example.player.PlayerActivity::class.java
+        ).apply {
+            data = android.net.Uri.parse("http://127.0.0.1:9999/live/test/index.m3u8")
+        }
+        val liveController = org.robolectric.Robolectric.buildActivity(
+            com.example.player.PlayerActivity::class.java,
+            liveIntent
+        ).setup()
+        val liveActivity = liveController.get()
+        val container = liveActivity.getRootContainer()!!
+        val surface = liveActivity.getRawSurfaceView()!!
+
+        // Portrait bounds: 1080 x 2200 with 16:9 video -> 1080 x 607
+        container.layout(0, 0, 1080, 2200)
+        liveActivity.triggerTestVideoSize(1920, 1080, 1f)
+        assertEquals(1080, surface.layoutParams.width)
+        assertEquals(607, surface.layoutParams.height)
+
+        // Instant synchronous rotation to Landscape bounds: 2200 x 1080 -> must scale to 1920 x 1080 (object-fit: contain)
+        container.layout(0, 0, 2200, 1080)
+        assertEquals("Landscape rotation must immediately maximize height/width proportionally", 1920, surface.layoutParams.width)
+        assertEquals("Landscape rotation must immediately fill 1080px height", 1080, surface.layoutParams.height)
+    }
 }

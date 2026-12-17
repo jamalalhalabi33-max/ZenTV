@@ -335,8 +335,13 @@ class ZeroStreamEngine(
             ?: cleanHeaders["user-agent"]
             ?: "ZeroStream/2.2 (Linux; Android; ExoPlayer/1.5.1)"
 
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(if (isVodContent) 20_000_000L else 6_000_000L)
+            .build()
+
         val httpFactory = OkHttpDataSource.Factory(okHttp)
             .setUserAgent(userAgent)
+            .setTransferListener(bandwidthMeter)
 
         if (cleanHeaders.isNotEmpty()) {
             httpFactory.setDefaultRequestProperties(cleanHeaders)
@@ -468,10 +473,6 @@ class ZeroStreamEngine(
             }
         }
 
-        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
-            .setInitialBitrateEstimate(if (isVodContent) 20_000_000L else 6_000_000L)
-            .build()
-
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -537,12 +538,9 @@ class ZeroStreamEngine(
                         consecutiveFastRefreshCount = 0
                     }
                     lastFastRefreshElapsedMs = now
-                    val isProxied = StalkerHlsProxyManager.isLocalProxyUri(
-                        currentMediaItem?.localConfiguration?.uri ?: currentStreamUri
-                    )
                     triggerZeroMsRefresh(
                         forceImmediate = true,
-                        resolveFreshUrl = isProxied || consecutiveFastRefreshCount >= 1
+                        resolveFreshUrl = consecutiveFastRefreshCount >= 1
                     )
                 },
                 onRecoveryActionTaken = { actionElapsedMs ->
@@ -1219,7 +1217,7 @@ class ZeroStreamEngine(
         val isProxiedLive = !isVodContent && StalkerHlsProxyManager.isLocalProxyUri(activeUri)
         val resolver = onRefreshLiveSource
         val scope = engineScope
-        if (!isVodContent && (resolveFreshUrl || isProxiedLive) && (resolver != null || isProxiedLive)) {
+        if (!isVodContent && resolveFreshUrl && (resolver != null || isProxiedLive)) {
             if (!asyncRefreshInFlight.compareAndSet(false, true)) {
                 return
             }

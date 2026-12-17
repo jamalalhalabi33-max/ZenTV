@@ -308,10 +308,13 @@ object StalkerHlsProxyManager {
             @Volatile var stopped: Boolean = false
             @Volatile var lastAccessMs: Long = System.currentTimeMillis()
             @Volatile var pumpRunning: Boolean = false
+            @Volatile var lastPushWasFlush: Boolean = false
             val upstreamGeneration = AtomicInteger(0)
             val activePumpCall = AtomicReference<Call?>(null)
+            val probeLock = Any()
             val ringLock = Any()
             val segments = ArrayDeque<TsSegment>()
+            var ringBytes: Long = 0L
             var nextSeq = 0
             var seqOffset = 0
             var lastEmittedSeq = 0
@@ -332,6 +335,16 @@ object StalkerHlsProxyManager {
                 }
             }
         }
+
+        private class PreOpenedTsConnection(
+            val generation: Int,
+            val response: Response,
+            val finalUrl: String,
+            val call: Call,
+            val stream: InputStream,
+            val initialBuf: ByteArray,
+            val initialRead: Int
+        )
 
         private val sessions = ConcurrentHashMap<String, SessionState>()
         private val executor = Executors.newCachedThreadPool { r ->
@@ -408,6 +421,11 @@ object StalkerHlsProxyManager {
                 old.stopped = true
                 old.cancelActiveUpstreamCall()
             }
+            executor.execute {
+                if (!session.stopped && session.mode == Mode.UNKNOWN) {
+                    ensureProbed(session)
+                }
+            }
             return "http://127.0.0.1:$port/live/$sessionId/index.m3u8"
         }
 
@@ -447,7 +465,9 @@ object StalkerHlsProxyManager {
                 sess.initialProbedPlaylist = null
                 sess.lastValidPlaylist = null
                 sess.staleReplayCount = 0
+                sess.lastPushWasFlush = false
                 sess.segments.clear()
+                sess.ringBytes = 0L
             }
         }
 
@@ -473,7 +493,10 @@ object StalkerHlsProxyManager {
 
         private fun handleClientSocket(socket: Socket) {
             socket.use { sock ->
-                runCatching { sock.soTimeout = 15_000 }
+                runCatching {
+                    sock.soTimeout = 15_000
+                    sock.tcpNoDelay = true
+                }
                 val input = BufferedInputStream(sock.getInputStream())
                 val reqLine = readAsciiLine(input) ?: return
                 var hostHeader = "127.0.0.1:$boundPort"
@@ -533,16 +556,25 @@ object StalkerHlsProxyManager {
             }
         }
 
+        private fun ensureProbed(sess: SessionState) {
+            if (sess.mode != Mode.UNKNOWN || sess.stopped) return
+            synchronized(sess.probeLock) {
+                if (sess.mode == Mode.UNKNOWN && !sess.stopped) {
+                    probeSessionLocked(sess)
+                }
+            }
+        }
+
         private fun handleIndexPlaylist(sess: SessionState, host: String, out: OutputStream) {
             if (sess.mode == Mode.UNKNOWN) {
-                probeSession(sess)
+                ensureProbed(sess)
             }
             when (sess.mode) {
                 Mode.RAW_TS -> serveTsPlaylist(sess, host, out)
                 Mode.UPSTREAM_HLS -> serveUpstreamPlaylist(sess, null, host, out)
                 Mode.UNKNOWN -> {
                     refreshStalkerUpstream(sess, forceRefresh = true)
-                    probeSession(sess)
+                    ensureProbed(sess)
                     when (sess.mode) {
                         Mode.RAW_TS -> serveTsPlaylist(sess, host, out)
                         Mode.UPSTREAM_HLS -> serveUpstreamPlaylist(sess, null, host, out)
@@ -620,19 +652,28 @@ object StalkerHlsProxyManager {
             writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
         }
 
-        private fun probeSession(sess: SessionState) {
+        private fun probeSessionLocked(sess: SessionState) {
             val url = sess.currentUrl
-            if (url.isBlank()) return
-            val opened = runCatching { openUpstreamWithRedirects(sess, url) }.getOrNull() ?: return
+            if (url.isBlank() || sess.stopped) return
+            val myGen = sess.upstreamGeneration.get()
+            val opened = runCatching {
+                openUpstreamWithRedirects(sess, url, trackAsPumpCall = true)
+            }.getOrNull() ?: return
             val (resp, finalUrl) = opened
-            resp.use { r ->
-                if (!r.isSuccessful) return
-                val ct = r.header("Content-Type").orEmpty().lowercase(Locale.US)
-                val body = r.body ?: return
+            val trackedCall = sess.activePumpCall.get()
+            var handoffTaken = false
+            try {
+                if (!resp.isSuccessful || sess.stopped || myGen != sess.upstreamGeneration.get()) {
+                    return
+                }
+                val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
+                val body = resp.body ?: return
                 val stream = body.byteStream()
-                val buf = ByteArray(512)
+                val buf = ByteArray(1024)
                 val read = stream.read(buf)
-                if (read <= 0) return
+                if (read <= 0 || sess.stopped || myGen != sess.upstreamGeneration.get()) {
+                    return
+                }
                 val head = String(buf, 0, minOf(read, 64), Charsets.UTF_8).trimStart('\uFEFF').trimStart()
                 val looksHls = head.startsWith("#EXTM3U") ||
                     ((ct.contains("mpegurl") || ct.contains("x-mpegurl")) && buf[0] != 0x47.toByte())
@@ -655,9 +696,63 @@ object StalkerHlsProxyManager {
                     sess.mode = Mode.UPSTREAM_HLS
                 } else {
                     sess.mode = Mode.RAW_TS
-                    ensureTsPumpStarted(sess)
+                    if (trackedCall != null) {
+                        handoffTaken = startTsPumpWithInitial(
+                            sess = sess,
+                            myGen = myGen,
+                            resp = resp,
+                            finalUrl = finalUrl,
+                            call = trackedCall,
+                            stream = stream,
+                            initialBuf = buf,
+                            initialRead = read
+                        )
+                    }
+                    if (!handoffTaken) {
+                        ensureTsPumpStarted(sess)
+                    }
+                }
+            } finally {
+                if (!handoffTaken) {
+                    runCatching { resp.close() }
+                    if (trackedCall != null) {
+                        sess.activePumpCall.compareAndSet(trackedCall, null)
+                    }
                 }
             }
+        }
+
+        private fun startTsPumpWithInitial(
+            sess: SessionState,
+            myGen: Int,
+            resp: Response,
+            finalUrl: String,
+            call: Call,
+            stream: InputStream,
+            initialBuf: ByteArray,
+            initialRead: Int
+        ): Boolean {
+            synchronized(sess.ringLock) {
+                if (sess.pumpRunning || sess.stopped || myGen != sess.upstreamGeneration.get()) {
+                    return false
+                }
+                sess.pumpRunning = true
+            }
+            executor.execute {
+                runTsPumpLoop(
+                    sess = sess,
+                    preOpened = PreOpenedTsConnection(
+                        generation = myGen,
+                        response = resp,
+                        finalUrl = finalUrl,
+                        call = call,
+                        stream = stream,
+                        initialBuf = initialBuf,
+                        initialRead = initialRead
+                    )
+                )
+            }
+            return true
         }
 
         private fun ensureTsPumpStarted(sess: SessionState) {
@@ -666,34 +761,89 @@ object StalkerHlsProxyManager {
                 sess.pumpRunning = true
             }
             executor.execute {
-                runTsPumpLoop(sess)
+                runTsPumpLoop(sess, preOpened = null)
             }
         }
 
-        private fun runTsPumpLoop(sess: SessionState) {
+        private fun pushSegmentsLocked(sess: SessionState, ready: List<TsSegment>, fromFlush: Boolean) {
+            val constrainedMem = Runtime.getRuntime().maxMemory() <= 384L * 1024L * 1024L
+            val maxSegments = if (constrainedMem) 8 else 10
+            val maxRingBytes = if (constrainedMem) 10L * 1024L * 1024L else 18L * 1024L * 1024L
+            synchronized(sess.ringLock) {
+                sess.lastPushWasFlush = fromFlush
+                val discOnce = sess.injectDiscontinuityOnce
+                if (discOnce) sess.injectDiscontinuityOnce = false
+                for (idx in ready.indices) {
+                    val seg = ready[idx]
+                    val seq = sess.nextSeq++
+                    val markDisc = seg.discontinuity || (idx == 0 && discOnce)
+                    val stored = if (markDisc == seg.discontinuity) {
+                        seg.copy(seq = seq)
+                    } else {
+                        TsSegment(seq, seg.durationSec, true, seg.data)
+                    }
+                    sess.segments.addLast(stored)
+                    sess.ringBytes += stored.data.size.toLong()
+                    while (sess.segments.size > maxSegments ||
+                        (sess.segments.size > 3 && sess.ringBytes > maxRingBytes)
+                    ) {
+                        val dropped = sess.segments.removeFirst()
+                        sess.ringBytes = (sess.ringBytes - dropped.data.size.toLong()).coerceAtLeast(0L)
+                    }
+                }
+            }
+        }
+
+        private fun runTsPumpLoop(sess: SessionState, preOpened: PreOpenedTsConnection?) {
             val assembler = TsAssembler()
             var failures = 0
             val buf = ByteArray(16 * 1024)
+            var pendingPreOpened = preOpened
             try {
                 while (!sess.stopped &&
                     sess.mode == Mode.RAW_TS &&
                     System.currentTimeMillis() - sess.lastAccessMs <= 120_000L
                 ) {
-                    val myGen = sess.upstreamGeneration.get()
-                    val opened = runCatching {
-                        openUpstreamWithRedirects(sess, sess.currentUrl, trackAsPumpCall = true)
-                    }.getOrNull()
-                    if (sess.stopped || myGen != sess.upstreamGeneration.get() || sess.mode != Mode.RAW_TS) {
-                        assembler.markDiscontinuity()
-                        continue
+                    val handed = pendingPreOpened
+                    pendingPreOpened = null
+
+                    val myGen: Int
+                    val resp: Response
+                    val finalUrl: String
+                    if (handed != null) {
+                        if (sess.stopped ||
+                            handed.generation != sess.upstreamGeneration.get() ||
+                            sess.mode != Mode.RAW_TS
+                        ) {
+                            runCatching { handed.response.close() }
+                            sess.activePumpCall.compareAndSet(handed.call, null)
+                            assembler.markDiscontinuity()
+                            continue
+                        }
+                        myGen = handed.generation
+                        resp = handed.response
+                        finalUrl = handed.finalUrl
+                        sess.activePumpCall.set(handed.call)
+                    } else {
+                        myGen = sess.upstreamGeneration.get()
+                        val opened = runCatching {
+                            openUpstreamWithRedirects(sess, sess.currentUrl, trackAsPumpCall = true)
+                        }.getOrNull()
+                        if (sess.stopped || myGen != sess.upstreamGeneration.get() || sess.mode != Mode.RAW_TS) {
+                            opened?.first?.let { runCatching { it.close() } }
+                            assembler.markDiscontinuity()
+                            continue
+                        }
+                        if (opened == null) {
+                            failures++
+                            refreshStalkerUpstream(sess, forceRefresh = failures >= 2)
+                            Thread.sleep((200L * failures.coerceAtMost(5)))
+                            continue
+                        }
+                        resp = opened.first
+                        finalUrl = opened.second
                     }
-                    if (opened == null) {
-                        failures++
-                        refreshStalkerUpstream(sess, forceRefresh = failures >= 2)
-                        Thread.sleep((200L * failures.coerceAtMost(5)))
-                        continue
-                    }
-                    val (resp, finalUrl) = opened
+
                     var switchedToHls = false
                     var bytesReadConn = 0L
                     resp.use { r ->
@@ -704,14 +854,24 @@ object StalkerHlsProxyManager {
                             return@use
                         }
                         val ct = r.header("Content-Type").orEmpty().lowercase(Locale.US)
-                        if (ct.contains("mpegurl") || ct.contains("x-mpegurl")) {
+                        if (handed == null && (ct.contains("mpegurl") || ct.contains("x-mpegurl"))) {
                             sess.currentUrl = finalUrl
                             sess.mode = Mode.UPSTREAM_HLS
                             switchedToHls = true
                             return@use
                         }
                         failures = 0
-                        val stream = r.body?.byteStream() ?: return@use
+                        val stream = handed?.stream ?: r.body?.byteStream() ?: return@use
+
+                        if (handed != null && handed.initialRead > 0) {
+                            bytesReadConn += handed.initialRead
+                            val readyInit = assembler.push(handed.initialBuf, handed.initialRead)
+                            if (readyInit.isNotEmpty()) {
+                                sess.touch()
+                                pushSegmentsLocked(sess, readyInit, fromFlush = false)
+                            }
+                        }
+
                         while (!sess.stopped &&
                             myGen == sess.upstreamGeneration.get() &&
                             sess.mode == Mode.RAW_TS &&
@@ -737,22 +897,7 @@ object StalkerHlsProxyManager {
                             val ready = assembler.push(buf, n)
                             if (ready.isNotEmpty()) {
                                 sess.touch()
-                                synchronized(sess.ringLock) {
-                                    val discOnce = sess.injectDiscontinuityOnce
-                                    if (discOnce) sess.injectDiscontinuityOnce = false
-                                    for (idx in ready.indices) {
-                                        val seg = ready[idx]
-                                        val seq = sess.nextSeq++
-                                        val markDisc = seg.discontinuity || (idx == 0 && discOnce)
-                                        sess.segments.addLast(
-                                            if (markDisc == seg.discontinuity) seg.copy(seq = seq)
-                                            else TsSegment(seq, seg.durationSec, true, seg.data)
-                                        )
-                                        while (sess.segments.size > 6) {
-                                            sess.segments.removeFirst()
-                                        }
-                                    }
-                                }
+                                pushSegmentsLocked(sess, ready, fromFlush = false)
                             }
                         }
                     }
@@ -760,13 +905,7 @@ object StalkerHlsProxyManager {
                     sess.activePumpCall.set(null)
                     if (myGen == sess.upstreamGeneration.get()) {
                         assembler.flushReady()?.let { flushed ->
-                            synchronized(sess.ringLock) {
-                                val seq = sess.nextSeq++
-                                sess.segments.addLast(flushed.copy(seq = seq))
-                                while (sess.segments.size > 6) {
-                                    sess.segments.removeFirst()
-                                }
-                            }
+                            pushSegmentsLocked(sess, listOf(flushed), fromFlush = true)
                         }
                     }
                     assembler.markDiscontinuity()
@@ -782,6 +921,7 @@ object StalkerHlsProxyManager {
                     Thread.sleep(120L)
                 }
             } finally {
+                pendingPreOpened?.let { runCatching { it.response.close() } }
                 sess.activePumpCall.set(null)
                 synchronized(sess.ringLock) {
                     sess.pumpRunning = false
@@ -792,6 +932,7 @@ object StalkerHlsProxyManager {
         private fun serveTsPlaylist(sess: SessionState, host: String, out: OutputStream) {
             ensureTsPumpStarted(sess)
             val deadline = System.currentTimeMillis() + 6_000L
+            var initialSingleSegDeadline = 0L
             while (!sess.stopped) {
                 if (sess.mode != Mode.RAW_TS) {
                     when (sess.mode) {
@@ -806,8 +947,25 @@ object StalkerHlsProxyManager {
                         Mode.RAW_TS -> {}
                     }
                 }
-                val snap = synchronized(sess.ringLock) { sess.segments.toList() }
+                val (snap, wasFlush, pumpActive, nextSeqVal) = synchronized(sess.ringLock) {
+                    Quad(
+                        sess.segments.toList(),
+                        sess.lastPushWasFlush,
+                        sess.pumpRunning,
+                        sess.nextSeq
+                    )
+                }
                 if (snap.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    if (snap.size == 1 && nextSeqVal == 1 && !wasFlush && pumpActive && snap[0].durationSec < 2.2f) {
+                        if (initialSingleSegDeadline == 0L) {
+                            initialSingleSegDeadline = now + 300L
+                        }
+                        if (now < initialSingleSegDeadline) {
+                            Thread.sleep(40)
+                            continue
+                        }
+                    }
                     val firstSeq = snap[0].seq
                     val targetDur = snap.maxOf { kotlin.math.ceil(it.durationSec.toDouble()).toInt().coerceAtLeast(2) }.coerceAtLeast(3)
                     val m3u8 = buildString {
@@ -831,10 +989,12 @@ object StalkerHlsProxyManager {
                     writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
                     return
                 }
-                Thread.sleep(100)
+                Thread.sleep(60)
             }
             writeSimpleStatus(out, 410)
         }
+
+        private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
         private fun serveUpstreamPlaylist(
             sess: SessionState,
@@ -1033,12 +1193,14 @@ object StalkerHlsProxyManager {
                 val ctx = sess.playbackCtx
                 val portal = ctx.toPortal()
                 val item = ctx.toMediaItem()
+                val preferM3u8 = sess.mode == Mode.UPSTREAM_HLS ||
+                    sess.currentUrl.lowercase(Locale.US).contains(".m3u8")
                 val (updatedPortal, freshUrl) = runCatching {
                     sess.portalClient.resolvePlaybackUrl(
                         portal = portal,
                         item = item,
                         forceSessionRefresh = forceRefresh,
-                        preferLiveM3u8 = true
+                        preferLiveM3u8 = preferM3u8
                     )
                 }.getOrNull() ?: return false
                 if (freshUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
@@ -1061,12 +1223,16 @@ object StalkerHlsProxyManager {
         }
 
         private class TsAssembler {
+            private enum class PesNalStatus { NONE, PENDING_AUD_SEI, KEYFRAME, NON_KEYFRAME }
+
             private var carryBuf = ByteArray(32 * 1024)
             private var carryLen = 0
             private val pktScratch = ByteArray(188)
             private val currentSeg = ByteArrayOutputStream(256 * 1024)
             private var segStartedMs = System.currentTimeMillis()
             private var waitKeyStartedMs = System.currentTimeMillis()
+            private var segStartPts90k: Long = -1L
+            private var lastVideoPts90k: Long = -1L
             private var nextDiscontinuity = false
             private var hasStartedKeyframe = false
             private var lastPat: ByteArray? = null
@@ -1077,14 +1243,30 @@ object StalkerHlsProxyManager {
             private var hasPatInCurrent = false
             private var hasPmtInCurrent = false
 
+            // Stateful cross-packet NAL / staging state for clean AUD/SEI -> SPS/IDR cuts
+            private var stagingMode = 0 // 0 = idle, 1 = staging startup candidate, 2 = staging segment cut candidate
+            private val stagedPackets = ArrayList<ByteArray>(MAX_STAGED_PACKETS)
+            private var stagedFirstPts90k: Long = -1L
+            private var activePesPid: Int = -1
+            private var inVideoPes = false
+            private var nalZeroCount = 0
+            private var sawStartCodePrefix = false
+
             fun markDiscontinuity() {
                 nextDiscontinuity = true
                 hasStartedKeyframe = false
                 waitKeyStartedMs = System.currentTimeMillis()
+                segStartPts90k = -1L
+                lastVideoPts90k = -1L
                 carryLen = 0
                 currentSeg.reset()
                 hasPatInCurrent = false
                 hasPmtInCurrent = false
+                clearStaging()
+                activePesPid = -1
+                inVideoPes = false
+                nalZeroCount = 0
+                sawStartCodePrefix = false
             }
 
             fun push(bytes: ByteArray, len: Int): List<TsSegment> {
@@ -1126,6 +1308,12 @@ object StalkerHlsProxyManager {
                 return out
             }
 
+            private fun clearStaging() {
+                stagingMode = 0
+                stagedPackets.clear()
+                stagedFirstPts90k = -1L
+            }
+
             private fun processPacket(pkt: ByteArray, out: MutableList<TsSegment>) {
                 val pusi = (pkt[1].toInt() and 0x40) != 0
                 val pid = ((pkt[1].toInt() and 0x1F) shl 8) or (pkt[2].toInt() and 0xFF)
@@ -1155,39 +1343,199 @@ object StalkerHlsProxyManager {
                 }
 
                 val nowMs = System.currentTimeMillis()
-                val isVideoPkt = videoPid >= 0 && pid == videoPid
-                val isVideoKeyframe = hasPayload && pusi && isVideoKeyframePacket(pkt, payloadOffset, isVideoPkt)
-                val isSyncBoundary = isRai || isVideoKeyframe
+                val isKnownVideoPid = videoPid >= 0 && pid == videoPid
+                val isVideoPesStart = hasPayload && pusi && isVideoPesHeader(pkt, payloadOffset, isKnownVideoPid)
+                val packetPts90k = if (isVideoPesStart) extractPesPts90k(pkt, payloadOffset) else -1L
+                if (packetPts90k >= 0L) {
+                    lastVideoPts90k = packetPts90k
+                }
 
-                // Drop orphaned mid-GOP P/B packets on channel open or reconnect until the first keyframe
-                // arrives so decoders never datamosh during the first 1-3 seconds.
+                // Update cross-packet ES / NAL classification
+                var nalStatus = PesNalStatus.NONE
+                if (isVideoPesStart) {
+                    inVideoPes = true
+                    activePesPid = pid
+                    nalZeroCount = 0
+                    sawStartCodePrefix = false
+                    val pesHeaderLen = if (payloadOffset + 8 < 188) (pkt[payloadOffset + 8].toInt() and 0xFF) else 0
+                    val esStart = payloadOffset + 9 + pesHeaderLen
+                    nalStatus = if (esStart < 188) {
+                        scanEsBytesForNal(pkt, esStart, 188)
+                    } else {
+                        PesNalStatus.PENDING_AUD_SEI
+                    }
+                    if (isRai) {
+                        nalStatus = PesNalStatus.KEYFRAME
+                    }
+                } else if (hasPayload && isKnownVideoPid && pusi) {
+                    // Unrecognized/non-PES packet on video PID ends prior PES scan
+                    inVideoPes = false
+                    activePesPid = -1
+                    nalZeroCount = 0
+                    sawStartCodePrefix = false
+                } else if (hasPayload && inVideoPes && !pusi && pid == activePesPid) {
+                    if (stagingMode != 0) {
+                        nalStatus = scanEsBytesForNal(pkt, payloadOffset, 188)
+                        if (isRai) nalStatus = PesNalStatus.KEYFRAME
+                    }
+                }
+
+                // -----------------------------------------------------------------
+                // Phase 1: Waiting for the first clean video keyframe
+                // -----------------------------------------------------------------
                 if (!hasStartedKeyframe) {
                     if (pid == 0x0000 || pid == pmtPid) {
                         return
                     }
-                    if (isSyncBoundary || (nowMs - waitKeyStartedMs >= 2_500L)) {
-                        hasStartedKeyframe = true
-                        segStartedMs = nowMs
-                    } else {
+                    if (isRai) {
+                        val combined = mutableListOf<ByteArray>()
+                        if (stagingMode == 1 && stagedPackets.isNotEmpty()) {
+                            combined.addAll(stagedPackets)
+                        }
+                        combined.add(pkt.copyOf())
+                        clearStaging()
+                        unlockOnKeyframe(combined, stagedFirstPts90k.takeIf { it >= 0L } ?: packetPts90k, nowMs)
                         return
+                    }
+                    if (isVideoPesStart) {
+                        // Start of a new video frame PES -> evaluate or replace staged startup candidate
+                        clearStaging()
+                        when (nalStatus) {
+                            PesNalStatus.KEYFRAME -> {
+                                unlockOnKeyframe(listOf(pkt.copyOf()), packetPts90k, nowMs)
+                                return
+                            }
+                            PesNalStatus.PENDING_AUD_SEI -> {
+                                stagingMode = 1
+                                stagedFirstPts90k = packetPts90k
+                                stagedPackets.add(pkt.copyOf())
+                                return
+                            }
+                            else -> {
+                                val canDesperationUnlock = (nowMs - waitKeyStartedMs >= 6_000L) &&
+                                    (videoPid < 0 || isKnownVideoPid)
+                                if (canDesperationUnlock) {
+                                    unlockOnKeyframe(listOf(pkt.copyOf()), packetPts90k, nowMs)
+                                }
+                                return
+                            }
+                        }
+                    }
+                    if (stagingMode == 1) {
+                        stagedPackets.add(pkt.copyOf())
+                        if (nalStatus == PesNalStatus.KEYFRAME) {
+                            val packets = stagedPackets.toList()
+                            val startPts = stagedFirstPts90k
+                            clearStaging()
+                            unlockOnKeyframe(packets, startPts, nowMs)
+                            return
+                        } else if (nalStatus == PesNalStatus.NON_KEYFRAME || stagedPackets.size >= MAX_STAGED_PACKETS) {
+                            clearStaging()
+                        }
+                    }
+                    return
+                }
+
+                // -----------------------------------------------------------------
+                // Phase 2: Segmenting active stream on clean IDR + PAT/PMT boundaries
+                // -----------------------------------------------------------------
+                val mediaElapsedMs = computeCurrentMediaElapsedMs(nowMs, packetPts90k)
+                val patPmtReady = (lastPat != null && lastPmt != null) || mediaElapsedMs >= 2_500L
+
+                if (stagingMode == 2) {
+                    if (isVideoPesStart || (pid != 0 && pid != pmtPid && pusi && isRai)) {
+                        // A brand-new PES/sync arrived before staging resolved -> flush prior staged packets cleanly
+                        flushStagedIntoCurrent(nowMs, stagedFirstPts90k)
+                    } else {
+                        stagedPackets.add(pkt.copyOf())
+                        when {
+                            nalStatus == PesNalStatus.KEYFRAME -> {
+                                val cutPts = stagedFirstPts90k.takeIf { it >= 0L } ?: packetPts90k
+                                val packets = stagedPackets.toList()
+                                clearStaging()
+                                finalizeSegment(cutPts)?.let { out.add(it) }
+                                beginSegmentWithPackets(packets, cutPts, nowMs)
+                                return
+                            }
+                            nalStatus == PesNalStatus.NON_KEYFRAME || stagedPackets.size >= MAX_STAGED_PACKETS -> {
+                                flushStagedIntoCurrent(nowMs, stagedFirstPts90k)
+                                return
+                            }
+                            else -> return
+                        }
                     }
                 }
 
-                val elapsed = nowMs - segStartedMs
                 val curSize = currentSeg.size()
-                val shouldCut = when {
-                    curSize >= 1_400_000 -> true
-                    elapsed >= 1_400L && curSize >= 188 * 20 && isSyncBoundary -> true
-                    elapsed >= 4_500L && curSize >= 188 * 20 && pusi -> true
-                    elapsed >= 5_500L && curSize >= 188 * 20 -> true
-                    else -> false
-                }
-                if (shouldCut) {
-                    finalizeSegment()?.let { out.add(it) }
+                val minPtsElapsed = 1_600L
+                val isCleanKeyBoundary = isRai || (isVideoPesStart && nalStatus == PesNalStatus.KEYFRAME)
+                val isCutCandidate = isVideoPesStart && nalStatus == PesNalStatus.PENDING_AUD_SEI
+
+                val canTryCut = patPmtReady && curSize >= 188 * 20
+                val forceCutSizeCap = curSize >= 4_000_000 && (videoPid < 0 || isKnownVideoPid) && pusi
+                val hardOomCut = curSize >= 7_000_000
+                val longEmergencyCut = mediaElapsedMs >= 8_500L && (videoPid < 0 || isKnownVideoPid) && pusi
+
+                if (canTryCut && isCutCandidate && mediaElapsedMs >= minPtsElapsed) {
+                    stagingMode = 2
+                    stagedFirstPts90k = packetPts90k
+                    stagedPackets.clear()
+                    stagedPackets.add(pkt.copyOf())
+                    return
                 }
 
+                val shouldCutImmediate = when {
+                    hardOomCut -> true
+                    canTryCut && forceCutSizeCap -> true
+                    canTryCut && mediaElapsedMs >= minPtsElapsed && isCleanKeyBoundary -> true
+                    canTryCut && longEmergencyCut -> true
+                    else -> false
+                }
+                if (shouldCutImmediate) {
+                    finalizeSegment(packetPts90k)?.let { out.add(it) }
+                }
+
+                appendPacketToCurrent(pkt, pid, packetPts90k, nowMs)
+            }
+
+            private fun unlockOnKeyframe(packets: List<ByteArray>, startPts90k: Long, nowMs: Long) {
+                hasStartedKeyframe = true
+                segStartedMs = nowMs
+                segStartPts90k = startPts90k
+                if (startPts90k >= 0L) lastVideoPts90k = startPts90k
+                for (p in packets) {
+                    val pPid = ((p[1].toInt() and 0x1F) shl 8) or (p[2].toInt() and 0xFF)
+                    appendPacketToCurrent(p, pPid, startPts90k, nowMs)
+                }
+            }
+
+            private fun beginSegmentWithPackets(packets: List<ByteArray>, startPts90k: Long, nowMs: Long) {
+                segStartedMs = nowMs
+                segStartPts90k = startPts90k
+                if (startPts90k >= 0L) lastVideoPts90k = startPts90k
+                for (p in packets) {
+                    val pPid = ((p[1].toInt() and 0x1F) shl 8) or (p[2].toInt() and 0xFF)
+                    appendPacketToCurrent(p, pPid, startPts90k, nowMs)
+                }
+            }
+
+            private fun flushStagedIntoCurrent(nowMs: Long, firstPts90k: Long) {
+                if (stagedPackets.isEmpty()) {
+                    clearStaging()
+                    return
+                }
+                val packets = stagedPackets.toList()
+                clearStaging()
+                for (p in packets) {
+                    val pPid = ((p[1].toInt() and 0x1F) shl 8) or (p[2].toInt() and 0xFF)
+                    appendPacketToCurrent(p, pPid, firstPts90k, nowMs)
+                }
+            }
+
+            private fun appendPacketToCurrent(pkt: ByteArray, pid: Int, packetPts90k: Long, nowMs: Long) {
                 if (currentSeg.size() == 0) {
                     segStartedMs = nowMs
+                    segStartPts90k = packetPts90k
                     hasPatInCurrent = false
                     hasPmtInCurrent = false
                     if (pid != 0) {
@@ -1200,24 +1548,54 @@ object StalkerHlsProxyManager {
                             hasPmtInCurrent = true
                         }
                     }
+                } else if (segStartPts90k < 0L && packetPts90k >= 0L) {
+                    segStartPts90k = packetPts90k
                 }
                 if (pid == 0) hasPatInCurrent = true else if (pid == pmtPid) hasPmtInCurrent = true
                 currentSeg.write(pkt)
             }
 
+            private fun computeCurrentMediaElapsedMs(nowMs: Long, currentPts90k: Long): Long {
+                val refPts = if (currentPts90k >= 0L) currentPts90k else lastVideoPts90k
+                val ptsElapsed = ptsDeltaMs(segStartPts90k, refPts)
+                if (ptsElapsed >= 0L) {
+                    return ptsElapsed
+                }
+                return (nowMs - segStartedMs).coerceAtLeast(0L)
+            }
+
+            private fun ptsDeltaMs(startPts90k: Long, endPts90k: Long): Long {
+                if (startPts90k < 0L || endPts90k < 0L) return -1L
+                val mod = 1L shl 33
+                val diff = (endPts90k - startPts90k + mod) % mod
+                if (diff > 90_000L * 30L) return -1L
+                return diff / 90L
+            }
+
             fun flushReady(): TsSegment? {
+                if (stagingMode == 2 && stagedPackets.isNotEmpty()) {
+                    flushStagedIntoCurrent(System.currentTimeMillis(), stagedFirstPts90k)
+                } else {
+                    clearStaging()
+                }
                 return if (currentSeg.size() >= 188 * 10) {
-                    finalizeSegment()
+                    finalizeSegment(lastVideoPts90k)
                 } else {
                     currentSeg.reset()
                     null
                 }
             }
 
-            private fun finalizeSegment(): TsSegment? {
+            private fun finalizeSegment(endPts90k: Long = -1L): TsSegment? {
                 val curSize = currentSeg.size()
                 if (curSize == 0) return null
-                val dur = ((System.currentTimeMillis() - segStartedMs).coerceAtLeast(500L) / 1000f).coerceIn(0.5f, 6.0f)
+                val ptsDurMs = ptsDeltaMs(segStartPts90k, if (endPts90k >= 0L) endPts90k else lastVideoPts90k)
+                val durMs = if (ptsDurMs in 500L..10_000L) {
+                    ptsDurMs
+                } else {
+                    (System.currentTimeMillis() - segStartedMs).coerceAtLeast(500L)
+                }
+                val dur = (durMs / 1000f).coerceIn(0.5f, 10.0f)
                 val disc = nextDiscontinuity
                 nextDiscontinuity = false
                 val payload = if (hasPatInCurrent && hasPmtInCurrent) {
@@ -1244,6 +1622,7 @@ object StalkerHlsProxyManager {
                 hasPatInCurrent = false
                 hasPmtInCurrent = false
                 segStartedMs = System.currentTimeMillis()
+                segStartPts90k = -1L
                 return TsSegment(0, dur, disc, payload)
             }
 
@@ -1294,9 +1673,8 @@ object StalkerHlsProxyManager {
                 return null
             }
 
-            private fun isVideoKeyframePacket(pkt: ByteArray, payloadOffset: Int, isKnownVideoPid: Boolean): Boolean {
-                if (payloadOffset + 12 >= 188) return false
-                // PES start code 00 00 01 + video stream_id (0xE0..0xEF)
+            private fun isVideoPesHeader(pkt: ByteArray, payloadOffset: Int, isKnownVideoPid: Boolean): Boolean {
+                if (payloadOffset + 9 >= 188) return false
                 if (pkt[payloadOffset] != 0x00.toByte() ||
                     pkt[payloadOffset + 1] != 0x00.toByte() ||
                     pkt[payloadOffset + 2] != 0x01.toByte()
@@ -1306,42 +1684,88 @@ object StalkerHlsProxyManager {
                 val streamId = pkt[payloadOffset + 3].toInt() and 0xFF
                 if (streamId !in 0xE0..0xEF) return false
                 if (videoPid >= 0 && !isKnownVideoPid) return false
+                return true
+            }
 
-                val pesHeaderLen = pkt[payloadOffset + 8].toInt() and 0xFF
-                val esStart = payloadOffset + 9 + pesHeaderLen
-                if (esStart + 4 >= 188) return false
+            private fun extractPesPts90k(pkt: ByteArray, payloadOffset: Int): Long {
+                if (payloadOffset + 14 > 188) return -1L
+                val ptsDtsFlags = pkt[payloadOffset + 7].toInt() and 0xC0
+                if ((ptsDtsFlags and 0x80) == 0) return -1L
+                val b9 = pkt[payloadOffset + 9].toLong() and 0x0EL
+                val b10 = pkt[payloadOffset + 10].toLong() and 0xFFL
+                val b11 = pkt[payloadOffset + 11].toLong() and 0xFEL
+                val b12 = pkt[payloadOffset + 12].toLong() and 0xFFL
+                val b13 = (pkt[payloadOffset + 13].toLong() and 0xFEL) ushr 1
+                return (b9 shl 29) or (b10 shl 22) or (b11 shl 14) or (b12 shl 7) or b13
+            }
 
-                val effectiveType = when {
-                    videoStreamType != 0 -> videoStreamType
-                    else -> 0
-                }
-                var i = esStart
-                while (i + 3 < 188) {
-                    if (pkt[i] == 0x00.toByte() && pkt[i + 1] == 0x00.toByte() && pkt[i + 2] == 0x01.toByte()) {
-                        val nalHdr = pkt[i + 3].toInt() and 0xFF
-                        when (effectiveType) {
-                            0x1B -> {
-                                val avcType = nalHdr and 0x1F
-                                if (avcType == 5 || avcType == 7) return true
-                            }
-                            0x24 -> {
-                                val hevcType = (nalHdr ushr 1) and 0x3F
-                                if (hevcType in 16..21 || hevcType == 32 || hevcType == 33) return true
-                            }
-                            0 -> {
-                                val avcType = nalHdr and 0x1F
-                                val hevcType = (nalHdr ushr 1) and 0x3F
-                                if (avcType == 5 || avcType == 7 || hevcType in 16..21 || hevcType == 32 || hevcType == 33) {
-                                    return true
-                                }
-                            }
-                        }
-                        i += 3
-                    } else {
+            private fun scanEsBytesForNal(pkt: ByteArray, start: Int, end: Int): PesNalStatus {
+                var result = PesNalStatus.PENDING_AUD_SEI
+                var i = start
+                while (i < end) {
+                    val b = pkt[i].toInt() and 0xFF
+                    if (sawStartCodePrefix) {
+                        sawStartCodePrefix = false
+                        nalZeroCount = 0
+                        val classified = classifyNalUnit(b)
+                        if (classified == PesNalStatus.KEYFRAME) return PesNalStatus.KEYFRAME
+                        if (classified == PesNalStatus.NON_KEYFRAME) return PesNalStatus.NON_KEYFRAME
+                        result = PesNalStatus.PENDING_AUD_SEI
                         i++
+                        continue
+                    }
+                    when (b) {
+                        0 -> nalZeroCount = (nalZeroCount + 1).coerceAtMost(3)
+                        1 -> {
+                            if (nalZeroCount >= 2) {
+                                sawStartCodePrefix = true
+                            }
+                            nalZeroCount = 0
+                        }
+                        else -> nalZeroCount = 0
+                    }
+                    i++
+                }
+                return result
+            }
+
+            private fun classifyNalUnit(nalHdr: Int): PesNalStatus {
+                return when (videoStreamType) {
+                    0x1B -> {
+                        val avcType = nalHdr and 0x1F
+                        when {
+                            avcType == 5 || avcType == 7 || avcType == 8 -> PesNalStatus.KEYFRAME
+                            avcType in 1..4 -> PesNalStatus.NON_KEYFRAME
+                            else -> PesNalStatus.PENDING_AUD_SEI
+                        }
+                    }
+                    0x24 -> {
+                        val hevcType = (nalHdr ushr 1) and 0x3F
+                        when {
+                            hevcType in 16..21 || hevcType == 32 || hevcType == 33 || hevcType == 34 -> PesNalStatus.KEYFRAME
+                            hevcType in 0..15 -> PesNalStatus.NON_KEYFRAME
+                            else -> PesNalStatus.PENDING_AUD_SEI
+                        }
+                    }
+                    0x01, 0x02 -> {
+                        when (nalHdr) {
+                            0xB3, 0xB8 -> PesNalStatus.KEYFRAME
+                            else -> PesNalStatus.PENDING_AUD_SEI
+                        }
+                    }
+                    else -> {
+                        val avcType = nalHdr and 0x1F
+                        val hevcType = (nalHdr ushr 1) and 0x3F
+                        when {
+                            avcType == 5 || avcType == 7 || hevcType in 16..21 || hevcType == 32 || hevcType == 33 -> PesNalStatus.KEYFRAME
+                            else -> PesNalStatus.PENDING_AUD_SEI
+                        }
                     }
                 }
-                return false
+            }
+
+            private companion object {
+                private const val MAX_STAGED_PACKETS = 12
             }
         }
 
