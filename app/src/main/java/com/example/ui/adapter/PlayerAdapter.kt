@@ -699,7 +699,7 @@ class PlayerAdapter(
 
         init {
             installRowFeedback(itemView)
-            ivIcon.setImageResource(R.drawable.ic_stalker_live)
+            ivIcon.setImageResource(R.drawable.ic_hls)
             ivIcon.setColorFilter(goldColor)
             tvName.setText(R.string.setting_full_hls_mode_title)
             itemView.tag = TAG_FULL_HLS_MODE
@@ -744,7 +744,7 @@ class PlayerAdapter(
 
         init {
             installRowFeedback(itemView)
-            ivIcon.setImageResource(R.drawable.ic_tune)
+            ivIcon.setImageResource(R.drawable.ic_lan)
             ivIcon.setColorFilter(goldColor)
             tvName.setText(R.string.setting_stalkerhek_title)
             itemView.tag = TAG_STALKERHEK

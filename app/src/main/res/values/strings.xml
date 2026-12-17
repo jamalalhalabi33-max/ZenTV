@@ -43,7 +43,7 @@
     <string name="settings_section_playback">Player</string>
     <string name="settings_section_general">General</string>
     <string name="settings_footer_playback">Use the built-in player or open streams in another app.</string>
-    <string name="settings_footer_general">Pick your opening tab and match feed.</string>
+    <string name="settings_footer_general">Choose your start screen, match source, and stream options.</string>
     <string name="vod_error_playback">Couldn\'t play this video</string>
     <string name="vod_soundtrack">Audio</string>
     <string name="vod_subtitles">Subtitles</string>
@@ -76,7 +76,7 @@
     <string name="fav_image_dialog_hint">Paste an image URL (PNG, SVG, WebP, JPG)…</string>
     <string name="fav_image_invalid_url">That doesn\'t look like a valid image link.</string>
     <string name="setting_matches_source_title">Match source</string>
-    <string name="setting_full_hls_mode_title">Full HLS mode</string>
+    <string name="setting_full_hls_mode_title">HLS mode</string>
     <string name="setting_full_hls_mode_on">On</string>
     <string name="setting_full_hls_mode_off">Off</string>
     <string name="setting_stalkerhek_title">Stalkerhek</string>

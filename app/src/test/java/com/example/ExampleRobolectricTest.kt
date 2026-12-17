@@ -8626,7 +8626,11 @@ class ExampleRobolectricTest {
                 val toggleRow = rv.findViewWithTag<android.view.View>(
                     com.example.ui.adapter.PlayerAdapter.TAG_FULL_HLS_MODE
                 )
-                assertNotNull("Full HLS mode toggle row must render inside General settings", toggleRow)
+                assertNotNull("HLS mode toggle row must render inside General settings", toggleRow)
+                assertEquals(
+                    "HLS mode",
+                    toggleRow.findViewById<android.widget.TextView>(R.id.tv_player_name).text.toString()
+                )
                 assertEquals(
                     android.view.View.GONE,
                     toggleRow.findViewById<android.widget.TextView>(R.id.tv_player_selected).visibility
@@ -8634,6 +8638,9 @@ class ExampleRobolectricTest {
                 val swView = toggleRow.findViewById<android.view.View>(R.id.sw_setting_toggle)
                 assertTrue(swView is com.google.android.material.materialswitch.MaterialSwitch)
                 assertFalse((swView as com.google.android.material.materialswitch.MaterialSwitch).isChecked)
+
+                val generalFooter = context.getString(R.string.settings_footer_general)
+                assertEquals("Choose your start screen, match source, and stream options.", generalFooter)
 
                 toggleRow.performClick()
                 assertEquals(true, toggledCallback)
