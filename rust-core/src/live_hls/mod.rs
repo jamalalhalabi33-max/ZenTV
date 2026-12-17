@@ -1191,7 +1191,7 @@ async fn serve_upstream_hls_playlist(
                     if !ct.contains("mpegurl") && body_bytes.as_ref().starts_with(&[0x47]) {
                         *sess.current_url.write().await = final_url;
                         *sess.mode.write().await = SessionMode::RawTsSegmenter;
-                        return serve_raw_ts_playlist(st, sess, host).await;
+                        return Box::pin(serve_raw_ts_playlist(st, sess, host)).await;
                     }
                 }
 
