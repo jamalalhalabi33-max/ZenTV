@@ -18,35 +18,44 @@ class AddSourceTypeDialog(
     private val onCancelled: () -> Unit = {}
 ) {
     private val dialog: Dialog = Dialog(context, R.style.Theme_ZenTV_Dialog)
+    private val btnM3u: View
+    private var dismissing = false
 
     init {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_add_source_type, null)
         dialog.setContentView(view)
 
-        val btnM3u: View = view.findViewById(R.id.btn_source_type_m3u)
+        btnM3u = view.findViewById(R.id.btn_source_type_m3u)
         val btnStalker: View = view.findViewById(R.id.btn_source_type_stalker)
         val btnCancel: Button = view.findViewById(R.id.btn_source_type_cancel)
 
         FocusUtils.applyFocusHighlight(btnM3u, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnM3u)
+        FocusUtils.applyDpadPressFeedback(btnM3u, pressFactor = 0.96f)
         FocusUtils.applyFocusHighlight(btnStalker, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnStalker)
+        FocusUtils.applyDpadPressFeedback(btnStalker, pressFactor = 0.96f)
         FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnCancel)
+        FocusUtils.applyDpadPressFeedback(btnCancel, pressFactor = 0.95f)
 
         var chosen = false
         btnM3u.setOnClickListener {
+            if (dismissing) return@setOnClickListener
+            dismissing = true
             chosen = true
-            dialog.dismiss()
-            onSelectM3u()
+            ZenMotion.dismissDialogSmooth(dialog) { onSelectM3u() }
         }
         btnStalker.setOnClickListener {
+            if (dismissing) return@setOnClickListener
+            dismissing = true
             chosen = true
-            dialog.dismiss()
-            onSelectStalker()
+            ZenMotion.dismissDialogSmooth(dialog) { onSelectStalker() }
         }
         btnCancel.setOnClickListener {
-            dialog.dismiss()
+            if (dismissing) return@setOnClickListener
+            dismissing = true
+            ZenMotion.dismissDialogSmooth(dialog)
         }
         dialog.setOnDismissListener {
             if (!chosen) onCancelled()
@@ -62,5 +71,6 @@ class AddSourceTypeDialog(
             val targetWidth = minOf((480 * dm.density).toInt(), (dm.widthPixels * 0.90f).toInt())
             window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
+        btnM3u.post { btnM3u.requestFocus() }
     }
 }

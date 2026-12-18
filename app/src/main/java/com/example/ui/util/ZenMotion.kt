@@ -1157,6 +1157,80 @@ object ZenMotion {
     }
 
     /**
+     * Smooth, zero-FBO-on-TV fade+subtle-drop dismissal for dialogs so switching between
+     * modal steps (e.g. Add Source -> Add Playlist / Stalker) feels cohesive instead of abrupt.
+     */
+    fun dismissDialogSmooth(dialog: Dialog?, onDismissed: (() -> Unit)? = null) {
+        if (dialog == null || !dialog.isShowing) {
+            onDismissed?.invoke()
+            return
+        }
+        val window = dialog.window
+        val decor = window?.decorView
+        if (window == null || decor == null) {
+            try { dialog.dismiss() } catch (_: Exception) {}
+            onDismissed?.invoke()
+            return
+        }
+        val isTv = MobileScreenHelper.isTelevisionDevice(decor.context)
+        val target = if (isTv) {
+            window.findViewById<View>(android.R.id.content) ?: decor
+        } else {
+            decor
+        }
+        if (target.getTag(R.id.tag_zero_scale_anim) != null && !ValueAnimator.areAnimatorsEnabled()) {
+            cancelViewZeroScale(target)
+        }
+        target.animate().cancel()
+        val shiftPx = (if (isTv) 6f else 8f) * decor.resources.displayMetrics.density
+        val durMs = if (isTv) 125L else 145L
+        var finished = false
+        val complete = {
+            if (!finished) {
+                finished = true
+                if (!isTv && target.layerType != View.LAYER_TYPE_NONE) {
+                    target.setLayerType(View.LAYER_TYPE_NONE, null)
+                }
+                try {
+                    if (dialog.isShowing) dialog.dismiss()
+                } catch (_: Exception) {
+                }
+                onDismissed?.invoke()
+            }
+        }
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            target.animate()
+                .alpha(0f)
+                .translationY(shiftPx)
+                .setDuration(durMs)
+                .setInterpolator(EASE_OUT_INTERPOLATOR)
+                .withEndAction { complete() }
+                .start()
+        } else {
+            val startAlpha = target.alpha
+            val startY = target.translationY
+            var handleRef: ZeroScaleAnimHandle? = null
+            val handle = animateZeroScale(
+                durationMs = durMs,
+                interpolator = EASE_OUT_INTERPOLATOR,
+                onUpdate = { _, p ->
+                    target.alpha = (startAlpha * (1f - p)).coerceIn(0f, 1f)
+                    target.translationY = startY + (shiftPx - startY) * p
+                },
+                onEnd = {
+                    handleRef?.let { clearViewZeroScaleIfSame(target, it) }
+                    complete()
+                },
+                onCancel = {
+                    complete()
+                }
+            )
+            handleRef = handle
+            trackViewZeroScale(target, handle)
+        }
+    }
+
+    /**
      * Crossfades navigation chrome alpha on rotation.
      */
     fun crossfadeChrome(view: View?) {

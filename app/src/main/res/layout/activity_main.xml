@@ -444,6 +444,8 @@
             android:id="@+id/content_top_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:gravity="center_vertical"
             android:minHeight="46dp"
             android:orientation="horizontal">
@@ -492,12 +494,13 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:fontFamily="@font/unbounded"
-                    android:gravity="center_vertical"
+                    android:gravity="left|center_vertical"
                     android:includeFontPadding="false"
                     android:maxLines="1"
                     android:paddingStart="0dp"
                     android:paddingEnd="0dp"
                     android:text="@string/nav_home"
+                    android:textAlignment="gravity"
                     android:textColor="@color/zen_text_primary"
                     android:textSize="18sp"
                     android:textStyle="bold" />

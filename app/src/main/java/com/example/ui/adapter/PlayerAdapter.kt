@@ -2,10 +2,13 @@ package com.example.ui.adapter
 
 import android.content.Context
 import android.os.SystemClock
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -551,7 +554,7 @@ class PlayerAdapter(
                     ivIcon.setImageDrawable(player.icon)
                 }
                 player.isSystemDefault -> {
-                    ivIcon.setImageResource(R.drawable.ic_tune)
+                    ivIcon.setImageResource(R.drawable.ic_settings_video_camera)
                     ivIcon.setColorFilter(goldColor)
                 }
                 else -> {
@@ -582,8 +585,10 @@ class PlayerAdapter(
 
         init {
             installRowFeedback(itemView)
+            ivIcon.setImageResource(R.drawable.ic_fit_screen)
             ivIcon.setColorFilter(goldColor)
             tvName.setText(R.string.setting_starter_tab_title)
+            applyTitleValueRowLayout(tvName, tvValue)
             itemView.tag = TAG_STARTER_TAB
             ivCheck.visibility = View.GONE
             ivChevron.visibility = View.VISIBLE
@@ -600,13 +605,6 @@ class PlayerAdapter(
             val tab = row.starterTab
             if (lastTab != tab) {
                 lastTab = tab
-                val tabIconRes = when (tab) {
-                    StarterTab.HOME -> R.drawable.ic_nav_home
-                    StarterTab.FAVORITES -> R.drawable.ic_nav_favorites
-                    StarterTab.MATCHES -> R.drawable.ic_nav_matches
-                    StarterTab.SETTINGS -> R.drawable.ic_nav_settings
-                }
-                ivIcon.setImageResource(tabIconRes)
                 tvValue.text = tab.getDisplayName(ctx)
             }
             lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
@@ -632,6 +630,7 @@ class PlayerAdapter(
             ivIcon.setImageResource(R.drawable.ic_nav_matches)
             ivIcon.setColorFilter(goldColor)
             tvName.setText(R.string.setting_matches_source_title)
+            applyTitleValueRowLayout(tvName, tvValue)
             itemView.tag = TAG_MATCH_SOURCE
             ivCheck.visibility = View.GONE
             ivChevron.visibility = View.VISIBLE
@@ -665,6 +664,31 @@ class PlayerAdapter(
                 }
             }
         }
+    }
+
+    /**
+     * Apple HIG labeled-value row rule: keep the leading title intact on one line and
+     * let the trailing value occupy remaining width with graceful end-truncation.
+     */
+    private fun applyTitleValueRowLayout(tvName: TextView, tvValue: TextView) {
+        (tvName.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+            lp.weight = 0f
+            tvName.layoutParams = lp
+        }
+        tvName.maxLines = 1
+        tvName.isSingleLine = true
+        tvName.ellipsize = TextUtils.TruncateAt.END
+
+        (tvValue.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+            lp.width = 0
+            lp.weight = 1f
+            tvValue.layoutParams = lp
+        }
+        tvValue.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        tvValue.maxLines = 1
+        tvValue.isSingleLine = true
+        tvValue.ellipsize = TextUtils.TruncateAt.END
     }
 
     private fun applyM3SwitchColors(swToggle: MaterialSwitch, goldColor: Int) {

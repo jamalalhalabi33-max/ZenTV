@@ -138,6 +138,17 @@ object FocusUtils {
         var downY = 0f
         var pressedScaled = false
 
+        view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) = Unit
+            override fun onViewDetachedFromWindow(v: View) {
+                pressedScaled = false
+                ZenMotion.cancelViewZeroScale(v)
+                v.animate().cancel()
+                if (v.scaleX != 1.0f) v.scaleX = 1.0f
+                if (v.scaleY != 1.0f) v.scaleY = 1.0f
+            }
+        })
+
         view.setOnTouchListener { v, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {

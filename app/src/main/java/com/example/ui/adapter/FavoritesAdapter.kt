@@ -22,6 +22,7 @@ import com.example.ui.FavoriteCategoryPalette
 import com.example.ui.util.ArabicTypography
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
+import com.example.ui.util.ZenMotion
 
 sealed class FavoriteListItem {
     abstract val stableId: String
@@ -209,6 +210,14 @@ class FavoritesAdapter(
         }
     }
 
+    override fun onViewDetachedFromWindow(holder: RecyclerView.ViewHolder) {
+        super.onViewDetachedFromWindow(holder)
+        FocusUtils.clearAnimations(holder.itemView)
+        if (holder is FavCategoryViewHolder) {
+            holder.resetScaleImmediate()
+        }
+    }
+
     class SectionGapViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView)
 
     class HeaderViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -316,6 +325,32 @@ class FavoritesAdapter(
             tvName.setTextColor(if (preset.isDefault) defaultTitleColor else preset.titleTextColor)
         }
 
+        private fun syncScaleToFocus() {
+            val isTv = MobileScreenHelper.isTelevisionDevice(itemView.context)
+            val focused = itemView.hasFocus()
+            val targetCard = if (isTv && focused) 1.03f else 1.0f
+            val targetText = if (isTv && focused) 1.1f else 1.0f
+            if (!focused) {
+                ZenMotion.cancelViewZeroScale(itemView)
+                itemView.animate().cancel()
+                tvName.animate().cancel()
+            }
+            if (!focused && (itemView.scaleX != targetCard || itemView.scaleY != targetCard)) {
+                itemView.scaleX = targetCard
+                itemView.scaleY = targetCard
+            }
+            if (!focused && (tvName.scaleX != targetText || tvName.scaleY != targetText)) {
+                tvName.scaleX = targetText
+                tvName.scaleY = targetText
+            }
+        }
+
+        fun resetScaleImmediate() {
+            tvName.animate().cancel()
+            tvName.scaleX = 1.0f
+            tvName.scaleY = 1.0f
+        }
+
         fun bind(item: FavoriteListItem.CategoryItem) {
             boundStalkerFav = null
             val cat = item.category
@@ -325,6 +360,7 @@ class FavoritesAdapter(
                 ArabicTypography.setText(tvName, item.displayTitle, bold = true)
             }
             applyPalette(cat.colorKey, cat.isAllChannels)
+            syncScaleToFocus()
         }
 
         fun bindStalker(fav: StalkerFavorite) {
@@ -335,6 +371,7 @@ class FavoritesAdapter(
                 ArabicTypography.setText(tvName, fav.name, bold = true)
             }
             applyPalette(fav.colorKey, isAllChannels = false)
+            syncScaleToFocus()
         }
 
         fun recycle() {
@@ -342,9 +379,7 @@ class FavoritesAdapter(
             boundStalkerFav = null
             lastBoundName = null
             lastVisualSignature = null
-            tvName.animate().cancel()
-            tvName.scaleX = 1.0f
-            tvName.scaleY = 1.0f
+            resetScaleImmediate()
         }
     }
 

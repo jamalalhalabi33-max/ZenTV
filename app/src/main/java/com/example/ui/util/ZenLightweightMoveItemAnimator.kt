@@ -212,7 +212,7 @@ class ZenLightweightMoveItemAnimator : SimpleItemAnimator() {
             }
             anim.setDuration(MOVE_DURATION_MS)
                 .setStartDelay(MOVE_START_DELAY_MS)
-                .setInterpolator(ZenMotion.SPRING_APPLE_GLIDE_INTERPOLATOR)
+                .setInterpolator(ZenMotion.SPRING_SMOOTH_INTERPOLATOR)
                 .translationX(0f)
                 .translationY(0f)
                 .setListener(object : AnimatorListenerAdapter() {
@@ -235,7 +235,7 @@ class ZenLightweightMoveItemAnimator : SimpleItemAnimator() {
             }
             val handle = ZenMotion.animateZeroScale(
                 durationMs = MOVE_DURATION_MS,
-                interpolator = ZenMotion.SPRING_APPLE_GLIDE_INTERPOLATOR,
+                interpolator = ZenMotion.SPRING_SMOOTH_INTERPOLATOR,
                 startDelayMs = MOVE_START_DELAY_MS,
                 onUpdate = { _, p ->
                     view.translationX = startX * (1f - p)
@@ -342,9 +342,9 @@ class ZenLightweightMoveItemAnimator : SimpleItemAnimator() {
     }
 
     companion object {
-        const val REMOVE_DURATION_MS = 160L
-        const val MOVE_DURATION_MS = 240L
-        private const val MOVE_START_DELAY_MS = 40L
-        private const val REMOVE_END_SCALE = 0.92f
+        const val REMOVE_DURATION_MS = 240L
+        const val MOVE_DURATION_MS = 340L
+        private const val MOVE_START_DELAY_MS = 65L
+        private const val REMOVE_END_SCALE = 0.94f
     }
 }

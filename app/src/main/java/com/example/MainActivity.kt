@@ -1176,8 +1176,8 @@ class MainActivity : FragmentActivity() {
                 topMargin = 0
                 bottomMargin = 0
             }
-            btnAddPlaylist.translationX = dpToPx(5f).toFloat()
-            btnAddPlaylist.translationY = dpToPx(4f).toFloat()
+            btnAddPlaylist.translationX = 0f
+            btnAddPlaylist.translationY = 0f
             btnAddPlaylist.minimumWidth = actionSquarePx
             btnAddPlaylist.minimumHeight = actionSquarePx
             if (::contentTopBar.isInitialized && contentTopBar is ViewGroup) {
@@ -1960,6 +1960,8 @@ class MainActivity : FragmentActivity() {
         }
         if (::vNavSlidingPill.isInitialized) {
             vNavSlidingPill.animate().cancel()
+            vNavSlidingPill.scaleX = 1f
+            vNavSlidingPill.scaleY = 1f
             if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
                 vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
             }
@@ -2146,12 +2148,26 @@ class MainActivity : FragmentActivity() {
             ZenMotion.SPRING_APPLE_PILL_INTERPOLATOR
         }
 
+        val pillStretchAmt = if (isPortrait) {
+            (0.045f + 0.035f * (tabsCrossed - 1f).coerceIn(0f, 2f)).coerceAtMost(0.11f)
+        } else {
+            0f
+        }
+        if (isPortrait) {
+            vNavSlidingPill.pivotX = targetW * 0.5f
+            vNavSlidingPill.pivotY = targetH * 0.5f
+        }
+
         val applyStep: (Float) -> Unit = { p ->
             val curPillX = pillStartX + deltaX * p
             vNavSlidingPill.translationX = curPillX
             vNavSlidingPill.translationY = pillStartY + deltaY * p
 
             if (isPortrait) {
+                val flight = kotlin.math.sin(p.coerceIn(0f, 1f) * Math.PI).toFloat()
+                vNavSlidingPill.scaleX = 1f + pillStretchAmt * flight
+                vNavSlidingPill.scaleY = 1f - (pillStretchAmt * 0.55f) * flight
+
                 val pillCenterX = curPillX + halfPillW
                 val distToTarget = kotlin.math.abs(pillCenterX - targetCenterX)
                 val rawArrive = (1f - distToTarget / arrivalZonePx).coerceIn(0f, 1f)
@@ -2228,6 +2244,8 @@ class MainActivity : FragmentActivity() {
                         if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
                             vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
                         }
+                        vNavSlidingPill.scaleX = 1f
+                        vNavSlidingPill.scaleY = 1f
                         if (pillSpringAnimator === animation) {
                             pillSpringAnimator = null
                             isNavPillAnimating = false
@@ -2258,6 +2276,8 @@ class MainActivity : FragmentActivity() {
                     if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
                         vNavSlidingPill.setLayerType(View.LAYER_TYPE_NONE, null)
                     }
+                    vNavSlidingPill.scaleX = 1f
+                    vNavSlidingPill.scaleY = 1f
                     pillZeroScaleAnim = null
                     isNavPillAnimating = false
                 }
@@ -5051,11 +5071,13 @@ class MainActivity : FragmentActivity() {
         if (contentFlipper.clipToPadding != !allowChildBleed) {
             contentFlipper.clipToPadding = !allowChildBleed
         }
-        if (mainContentContainer.clipChildren != !allowChildBleed) {
-            mainContentContainer.clipChildren = !allowChildBleed
+        // Keep mainContentContainer unclipped so top-bar action squares never clip on landscape or TV;
+        // mobile bouncy overscroll stays strictly clipped inside contentFlipper and each RecyclerView.
+        if (mainContentContainer.clipChildren) {
+            mainContentContainer.clipChildren = false
         }
-        if (mainContentContainer.clipToPadding != !allowChildBleed) {
-            mainContentContainer.clipToPadding = !allowChildBleed
+        if (mainContentContainer.clipToPadding) {
+            mainContentContainer.clipToPadding = false
         }
         if (::rvPlaylists.isInitialized && rvPlaylists.clipChildren != !allowChildBleed) rvPlaylists.clipChildren = !allowChildBleed
         if (::rvCategories.isInitialized && rvCategories.clipChildren != !allowChildBleed) rvCategories.clipChildren = !allowChildBleed
@@ -5224,6 +5246,8 @@ class MainActivity : FragmentActivity() {
 
         lifecycleScope.launch {
             try {
+                // Let the remove + smooth reposition animation finish before hitting SQLite / disk cache.
+                kotlinx.coroutines.delay(420L)
                 val removedLogos = withContext(Dispatchers.IO) {
                     db.deletePlaylist(playlist.id)
                 }
@@ -5271,9 +5295,13 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        stalkerController.deletePortalPublic(portal) {
-            cachedPortals = null
-            deletingSourceIds.remove(itemId)
+        lifecycleScope.launch {
+            // Defer portal DB deletion & logo eviction until after the 65ms+340ms move animation completes.
+            kotlinx.coroutines.delay(420L)
+            stalkerController.deletePortalPublic(portal) {
+                cachedPortals = null
+                deletingSourceIds.remove(itemId)
+            }
         }
     }
 

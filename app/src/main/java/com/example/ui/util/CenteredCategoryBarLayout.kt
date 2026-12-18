@@ -86,8 +86,15 @@ class CenteredCategoryBarLayout @JvmOverloads constructor(
         )
         val desiredH = maxOf(suggestedMinimumHeight, paddingTop + paddingBottom + contentH)
 
+        val measuredW = if (layoutParams?.width == LayoutParams.MATCH_PARENT &&
+            widthMode != MeasureSpec.UNSPECIFIED
+        ) {
+            widthSize
+        } else {
+            resolveSize(desiredW, widthMeasureSpec)
+        }
         setMeasuredDimension(
-            resolveSize(desiredW, widthMeasureSpec),
+            measuredW,
             resolveSize(desiredH, heightMeasureSpec)
         )
     }

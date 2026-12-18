@@ -28,6 +28,7 @@ class AddStalkerPortalDialog(
 
     private val dialog: Dialog = Dialog(context, R.style.Theme_ZenTV_Dialog)
     private var savedSubmitted = false
+    private var dismissing = false
 
     private val etUrl: EditText
     private val etMac: EditText
@@ -49,10 +50,12 @@ class AddStalkerPortalDialog(
         if (initialMac.isNotBlank()) etMac.setText(initialMac)
         if (initialName.isNotBlank()) etName.setText(initialName)
 
-        FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 2f)
+        FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnCancel)
-        FocusUtils.applyFocusHighlight(btnSave, scale = 1.0f, elevationDp = 2f)
+        FocusUtils.applyDpadPressFeedback(btnCancel, pressFactor = 0.95f)
+        FocusUtils.applyFocusHighlight(btnSave, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnSave)
+        FocusUtils.applyDpadPressFeedback(btnSave, pressFactor = 0.95f)
 
         wireFieldNavigation(etUrl, upTarget = btnSave, downTarget = etMac) {
             etMac.requestFocus()
@@ -66,11 +69,14 @@ class AddStalkerPortalDialog(
         }
 
         btnCancel.setOnClickListener {
+            if (dismissing) return@setOnClickListener
+            dismissing = true
             hideKeyboard(it)
-            dialog.dismiss()
+            ZenMotion.dismissDialogSmooth(dialog)
         }
 
         btnSave.setOnClickListener {
+            if (dismissing) return@setOnClickListener
             submitPortalForm()
         }
 
@@ -141,9 +147,11 @@ class AddStalkerPortalDialog(
         }
 
         savedSubmitted = true
+        dismissing = true
         hideKeyboard(btnSave)
-        dialog.dismiss()
-        onAddPortal(name, normalizedUrl, normalizedMac)
+        ZenMotion.dismissDialogSmooth(dialog) {
+            onAddPortal(name, normalizedUrl, normalizedMac)
+        }
     }
 
     private fun hideKeyboard(view: View) {
@@ -167,7 +175,7 @@ class AddStalkerPortalDialog(
             val maxHeight = (dm.heightPixels * 0.90f).toInt()
             window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
             window.decorView.post {
-                if (window.decorView.height > maxHeight) {
+                if (dialog.isShowing && window.decorView.height > maxHeight) {
                     window.setLayout(targetWidth, maxHeight)
                 }
             }
