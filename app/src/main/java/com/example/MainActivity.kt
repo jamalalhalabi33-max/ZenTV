@@ -334,6 +334,8 @@ class MainActivity : FragmentActivity() {
     private var activeOutgoingTabChild: View? = null
     private var lastVisualTabIndex = -1
     private val deletingSourceIds = HashSet<String>()
+    private var lastHeaderNavDepth = 0
+    private var lastHeaderNavKey: String? = null
     private var lastMainTitleSizeSp = -1f
     private var homeSourcesVersion = 0
     private var lastRenderedHomeKey: String? = null
@@ -389,6 +391,7 @@ class MainActivity : FragmentActivity() {
             }
         }
         MobileScreenHelper.applySplashImmersive(window)
+        ZenMotion.warmUp()
         setContentView(R.layout.activity_main)
 
         db = ZenDatabaseHelper.getInstance(this)
@@ -2675,16 +2678,17 @@ class MainActivity : FragmentActivity() {
                 updateMobileTabVisuals(TAB_FAVORITES)
                 updateContentTopBar()
                 setFlipperChildSafely(TAB_HOME, prevChild = prevTab, animate = false)
-                val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
-                ZenMotion.animateDrillOpen(rvStalker, isTvNow)
-                ZenMotion.animateButtonPopIn(btnPlaylistBack)
+                // Do NOT start drill open animation here before StalkerController commits items;
+                // StalkerController triggers animateDrillWhenReady right when items are ready so
+                // even the very first cold open animates smoothly at 60fps.
+                rvStalker.alpha = 0f
             },
             onContentFocusReady = { endContentFocusLock() },
             onReturnToFavorites = {
                 clearHomeFavoriteSessionState()
                 val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
                 selectTab(TAB_FAVORITES, focusTarget = false, animateTabSlide = false)
-                ZenMotion.animateDrillClose(rvFavorites, isTvNow)
+                ZenMotion.animateDrillWhenReady(rvFavorites, isTvNow, forward = false)
                 if (lastSelectedFavPos >= 0 || lastSelectedFavId != null) {
                     loadFavorites(
                         focusGrid = true,
@@ -2699,11 +2703,13 @@ class MainActivity : FragmentActivity() {
             onExitPortalToRoot = { exitPortalId ->
                 resetSearchQuerySilently()
                 clearHomeFavoriteSessionState()
+                val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
                 loadPlaylists(
                     focusGrid = true,
                     restorePlaylistId = exitPortalId ?: lastSelectedPlaylistId,
                     restorePosition = lastSelectedPlaylistPos
                 )
+                ZenMotion.animateDrillWhenReady(rvPlaylists, isTvNow, forward = false)
             },
             onPortalsChanged = { addedPortalId ->
                 cachedPortals = null
@@ -4456,6 +4462,7 @@ class MainActivity : FragmentActivity() {
                 tvPlaylistEmptySub.visibility = View.GONE
             }
             rvPlaylists.visibility = View.GONE
+            ZenMotion.animateEmptyStateFadeIn(layoutPlaylistEmpty)
             if (focusGrid && (currentFocus == null || (etSearchQuery.hasFocus() && !etSearchQuery.isCursorVisible))) {
                 deactivateSearchCursor()
                 navTabHome.requestFocus()
@@ -4574,6 +4581,8 @@ class MainActivity : FragmentActivity() {
                 restoreCategoryPos = targetCatPos,
                 restoreCategoryName = targetCatName
             )
+            val isTvNow = MobileScreenHelper.isTelevisionDevice(this@MainActivity)
+            ZenMotion.animateDrillWhenReady(rvCategories, isTvNow, forward = true)
         }
     }
 
@@ -4604,6 +4613,7 @@ class MainActivity : FragmentActivity() {
             layoutPlaylistEmpty.visibility = View.VISIBLE
             tvPlaylistEmpty.text = if (query.isNotEmpty()) getString(R.string.empty_search) else getString(R.string.empty_channels)
             tvPlaylistEmptySub.visibility = View.GONE
+            ZenMotion.animateEmptyStateFadeIn(layoutPlaylistEmpty)
         } else {
             layoutPlaylistEmpty.visibility = View.GONE
             rvCategories.visibility = View.VISIBLE
@@ -4680,6 +4690,8 @@ class MainActivity : FragmentActivity() {
 
             updateContentTopBar()
             loadChannelsForActiveSelection(focusGrid = true, knownTotalCount = knownCount)
+            val isTvNow = MobileScreenHelper.isTelevisionDevice(this@MainActivity)
+            ZenMotion.animateDrillWhenReady(rvChannels, isTvNow, forward = true)
         }
     }
 
@@ -4759,7 +4771,7 @@ class MainActivity : FragmentActivity() {
             activeCategory = null
             val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
             selectTab(1, focusTarget = false, animateTabSlide = false)
-            ZenMotion.animateDrillClose(rvFavorites, isTvNow)
+            ZenMotion.animateDrillWhenReady(rvFavorites, isTvNow, forward = false)
             loadFavorites(
                 focusGrid = true,
                 restorePosition = lastSelectedFavPos,
@@ -4767,6 +4779,7 @@ class MainActivity : FragmentActivity() {
             )
             return
         }
+        val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
         if (browseLevel == 2) {
             val prevCatName = activeCategory ?: lastSelectedCategoryName ?: getString(R.string.category_all)
             val prevCatPos = lastSelectedCategoryPos
@@ -4785,18 +4798,21 @@ class MainActivity : FragmentActivity() {
                     restoreCategoryPos = prevCatPos,
                     restoreCategoryName = prevCatName
                 )
+                ZenMotion.animateDrillWhenReady(rvCategories, isTvNow, forward = false)
             } else if (playlist != null) {
                 openPlaylist(
                     playlist = playlist,
                     restoreCategoryPos = prevCatPos,
                     restoreCategoryName = prevCatName
                 )
+                ZenMotion.animateDrillWhenReady(rvCategories, isTvNow, forward = false)
             } else {
                 loadPlaylists(
                     focusGrid = true,
                     restorePlaylistId = lastSelectedPlaylistId,
                     restorePosition = lastSelectedPlaylistPos
                 )
+                ZenMotion.animateDrillWhenReady(rvPlaylists, isTvNow, forward = false)
             }
         } else if (browseLevel == 1) {
             loadPlaylists(
@@ -4804,6 +4820,7 @@ class MainActivity : FragmentActivity() {
                 restorePlaylistId = activePlaylist?.id ?: lastSelectedPlaylistId,
                 restorePosition = lastSelectedPlaylistPos
             )
+            ZenMotion.animateDrillWhenReady(rvPlaylists, isTvNow, forward = false)
         }
     }
 
@@ -4964,6 +4981,8 @@ class MainActivity : FragmentActivity() {
                 }
             }
             TAB_FAVORITES -> {
+                lastHeaderNavDepth = 0
+                lastHeaderNavKey = null
                 if (contentTopBar.visibility != View.GONE) contentTopBar.visibility = View.GONE
                 setMainTitleHeight(ViewGroup.LayoutParams.WRAP_CONTENT)
                 if (!tvMainTitle.text.isNullOrEmpty()) tvMainTitle.text = ""
@@ -4971,6 +4990,8 @@ class MainActivity : FragmentActivity() {
                 if (tvBreadcrumbBadge.visibility != View.GONE) tvBreadcrumbBadge.visibility = View.GONE
             }
             TAB_MATCHES -> {
+                lastHeaderNavDepth = 0
+                lastHeaderNavKey = null
                 if (contentTopBar.visibility != View.GONE) contentTopBar.visibility = View.GONE
                 setMainTitleHeight(ViewGroup.LayoutParams.WRAP_CONTENT)
                 if (!tvMainTitle.text.isNullOrEmpty()) tvMainTitle.text = ""
@@ -4978,11 +4999,35 @@ class MainActivity : FragmentActivity() {
                 if (tvBreadcrumbBadge.visibility != View.GONE) tvBreadcrumbBadge.visibility = View.GONE
             }
             TAB_SETTINGS -> {
+                lastHeaderNavDepth = 0
+                lastHeaderNavKey = null
                 if (contentTopBar.visibility != View.GONE) contentTopBar.visibility = View.GONE
                 setMainTitleHeight(ViewGroup.LayoutParams.WRAP_CONTENT)
                 if (!tvMainTitle.text.isNullOrEmpty()) tvMainTitle.text = ""
                 if (btnPlaylistBack.visibility != View.GONE) btnPlaylistBack.visibility = View.GONE
                 if (tvBreadcrumbBadge.visibility != View.GONE) tvBreadcrumbBadge.visibility = View.GONE
+            }
+        }
+        // Subtle Apple directional sync between header title/back pill and list push/pop motion
+        if (currentTab == TAB_HOME) {
+            val curDepth = if (homeMode == HomeMode.STALKER) stalkerController.level else browseLevel
+            val curTitle = tvMainTitle.text?.toString().orEmpty()
+            val curKey = "${homeMode.name}:$curDepth:$curTitle"
+            if (curDepth == 0) {
+                lastHeaderNavDepth = 0
+                lastHeaderNavKey = null
+            } else if (!isRestoringUi && curKey != lastHeaderNavKey) {
+                val prevDepth = lastHeaderNavDepth
+                val isFirstReveal = prevDepth == 0
+                val forward = curDepth >= prevDepth
+                lastHeaderNavDepth = curDepth
+                lastHeaderNavKey = curKey
+                if (contentTopBar.visibility == View.VISIBLE) {
+                    ZenMotion.animateHeaderTitleShift(tvMainTitle, forward = forward, isTv = isTv)
+                    if (isFirstReveal && btnPlaylistBack.visibility == View.VISIBLE) {
+                        ZenMotion.animateButtonPopIn(btnPlaylistBack)
+                    }
+                }
             }
         }
         updateContentViewportInsets()
@@ -4996,6 +5041,29 @@ class MainActivity : FragmentActivity() {
         val isShortLandscape = !isTv && MobileScreenHelper.isShortLandscape(this, cfg)
 
         val topBarVisible = contentTopBar.visibility == View.VISIBLE
+        // On mobile, clip content_flipper and main_content_container strictly so bouncy overscroll
+        // and scrolled-off cards can NEVER bleed behind top headers (e.g., "← Favorites  Alwan Sports").
+        // On TV, keep clipChildren=false so 1.03x focus scaling on cards never clips.
+        val allowChildBleed = isTv
+        if (contentFlipper.clipChildren != !allowChildBleed) {
+            contentFlipper.clipChildren = !allowChildBleed
+        }
+        if (contentFlipper.clipToPadding != !allowChildBleed) {
+            contentFlipper.clipToPadding = !allowChildBleed
+        }
+        if (mainContentContainer.clipChildren != !allowChildBleed) {
+            mainContentContainer.clipChildren = !allowChildBleed
+        }
+        if (mainContentContainer.clipToPadding != !allowChildBleed) {
+            mainContentContainer.clipToPadding = !allowChildBleed
+        }
+        if (::rvPlaylists.isInitialized && rvPlaylists.clipChildren != !allowChildBleed) rvPlaylists.clipChildren = !allowChildBleed
+        if (::rvCategories.isInitialized && rvCategories.clipChildren != !allowChildBleed) rvCategories.clipChildren = !allowChildBleed
+        if (::rvChannels.isInitialized && rvChannels.clipChildren != !allowChildBleed) rvChannels.clipChildren = !allowChildBleed
+        if (::rvStalker.isInitialized && rvStalker.clipChildren != !allowChildBleed) rvStalker.clipChildren = !allowChildBleed
+        if (::rvFavorites.isInitialized && rvFavorites.clipChildren != !allowChildBleed) rvFavorites.clipChildren = !allowChildBleed
+        if (::rvMatches.isInitialized && rvMatches.clipChildren != !allowChildBleed) rvMatches.clipChildren = !allowChildBleed
+        if (::rvPlayers.isInitialized && rvPlayers.clipChildren != !allowChildBleed) rvPlayers.clipChildren = !allowChildBleed
         val sidePad = dpToPx(
             when {
                 isTv -> 18f
@@ -5667,7 +5735,8 @@ class MainActivity : FragmentActivity() {
         favCat: FavoriteCategory,
         focusGrid: Boolean,
         restorePosition: Int = RecyclerView.NO_POSITION,
-        restoreChannelId: String? = null
+        restoreChannelId: String? = null,
+        animateOpen: Boolean = false
     ) {
         pagingJob?.cancel()
         countJob?.cancel()
@@ -5678,6 +5747,14 @@ class MainActivity : FragmentActivity() {
         }
         if (tvBreadcrumbBadge.visibility != View.GONE) {
             tvBreadcrumbBadge.visibility = View.GONE
+        }
+        val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
+        if (animateOpen) {
+            // Hold off-screen cleanly while IO runs so old items never flash before the push spring
+            ZenMotion.cancelPendingPreDrawAnim(rvChannels)
+            ZenMotion.cancelViewZeroScale(rvChannels)
+            rvChannels.animate().cancel()
+            rvChannels.alpha = 0f
         }
         displayCachedFavJob = lifecycleScope.launch {
             val channels = withContext(Dispatchers.IO) {
@@ -5699,6 +5776,7 @@ class MainActivity : FragmentActivity() {
                 tvPlaylistEmpty.text = if (query != null) getString(R.string.empty_search) else getString(R.string.empty_channels)
                 tvPlaylistEmptySub.visibility = View.GONE
                 rvChannels.visibility = View.GONE
+                ZenMotion.animateEmptyStateFadeIn(layoutPlaylistEmpty)
                 if (focusGrid && btnPlaylistBack.visibility == View.VISIBLE) {
                     btnPlaylistBack.requestFocus()
                 }
@@ -5707,6 +5785,9 @@ class MainActivity : FragmentActivity() {
                 layoutPlaylistEmpty.visibility = View.GONE
                 rvChannels.visibility = View.VISIBLE
                 cachedCategoryAdapter.submitList(channels) {
+                    if (animateOpen && !isFinishing && !isDestroyed) {
+                        ZenMotion.animateDrillWhenReady(rvChannels, isTvNow, forward = true)
+                    }
                     if (!isFinishing && !isDestroyed && rvChannels.isAttachedToWindow) {
                         val targetPos = when {
                             restoreChannelId != null -> channels.indexOfFirst { it.id == restoreChannelId }
@@ -5797,11 +5878,15 @@ class MainActivity : FragmentActivity() {
             resetSearchQuerySilently()
             updateMobileChromeForTab(TAB_HOME)
             updateMobileTabVisuals(if (fromFavoritesTab) TAB_FAVORITES else TAB_HOME)
+            showingCachedFavoriteCategory = favCat
+            updateContentTopBar()
             if (fromFavoritesTab) {
                 setFlipperChildSafely(TAB_HOME, prevChild = prevTab, animate = false)
-                val isTvNow = MobileScreenHelper.isTelevisionDevice(this@MainActivity)
-                ZenMotion.animateDrillOpen(rvChannels, isTvNow)
-                ZenMotion.animateButtonPopIn(btnPlaylistBack)
+                // Hide stale content cleanly until IO + adapter submit complete so first open is locked 60fps
+                ZenMotion.cancelPendingPreDrawAnim(rvChannels)
+                ZenMotion.cancelViewZeroScale(rvChannels)
+                rvChannels.animate().cancel()
+                rvChannels.alpha = 0f
             } else {
                 setFlipperChildSafely(TAB_HOME, prevChild = prevTab, animate = true)
             }
@@ -5822,9 +5907,7 @@ class MainActivity : FragmentActivity() {
                 return@launch
             }
 
-            showingCachedFavoriteCategory = favCat
-            updateContentTopBar()
-            displayCachedM3uFavoriteCategory(favCat, focusGrid = true)
+            displayCachedM3uFavoriteCategory(favCat, focusGrid = true, animateOpen = true)
         }
     }
 

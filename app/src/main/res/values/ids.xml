@@ -2,4 +2,5 @@
 <resources>
     <item name="tag_non_arabic_typeface" type="id" />
     <item name="tag_zero_scale_anim" type="id" />
+    <item name="tag_pending_predraw_anim" type="id" />
 </resources>

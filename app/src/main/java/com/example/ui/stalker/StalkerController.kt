@@ -32,6 +32,7 @@ import com.example.ui.adapter.StalkerListItem
 import com.example.ui.dialog.AddStalkerPortalDialog
 import com.example.ui.util.MobileScreenHelper
 import com.example.ui.util.TvGridLayoutManager
+import com.example.ui.util.ZenMotion
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -115,6 +116,7 @@ class StalkerController(
     private var loadingMore = false
     private var totalItems = 0
     private var activeSearchQuery = ""
+    private var pendingDrillForward: Boolean? = null
     private var fetchJob: Job? = null
     private var pageJob: Job? = null
     private var searchFilterJob: Job? = null
@@ -475,6 +477,14 @@ class StalkerController(
         activeSeason = null
         hasMore = false
         loadingMore = false
+        pendingDrillForward = null
+        ZenMotion.cancelPendingPreDrawAnim(rvStalker)
+        ZenMotion.cancelViewZeroScale(rvStalker)
+        rvStalker.animate().cancel()
+        rvStalker.alpha = 1f
+        rvStalker.translationX = 0f
+        rvStalker.scaleX = 1f
+        rvStalker.scaleY = 1f
         rvStalker.visibility = View.GONE
         onBadgeUpdate(null)
     }
@@ -697,17 +707,23 @@ class StalkerController(
             StalkerListItem.SectionRow(StalkerMediaType.SERIES, activity.getString(R.string.stalker_section_series_sub))
         )
         unfilteredSections = sections
+        val isBackToPortal = restoreSectionType != null
+        pendingDrillForward = !isBackToPortal
         val displaySections = SearchMatcher.filterAndRank(sections, activeSearchQuery) {
             "${it.mediaType.label} ${it.subtitle}"
         }
         if (displaySections.isEmpty()) {
+            pendingDrillForward = null
+            rvStalker.alpha = 1f
             layoutEmpty.visibility = View.VISIBLE
             rvStalker.visibility = View.GONE
             adapter.submitList(emptyList())
+            ZenMotion.animateEmptyStateFadeIn(layoutEmpty)
         } else {
             layoutEmpty.visibility = View.GONE
             rvStalker.visibility = View.VISIBLE
             adapter.submitList(displaySections) {
+                consumeDrillAnimation()
                 if (!activity.isFinishing && !activity.isDestroyed && rvStalker.isAttachedToWindow && activeSearchQuery.isEmpty()) {
                     val targetPos = restoreSectionType?.let { adapter.findPositionBySection(it) } ?: 0
                     val safePos = if (targetPos in displaySections.indices) targetPos else 0
@@ -723,6 +739,25 @@ class StalkerController(
         }
         onTopBarUpdate()
         onStateChanged?.invoke()
+    }
+
+    private fun prepareDrillTransition(forward: Boolean) {
+        pendingDrillForward = forward
+        ZenMotion.cancelPendingPreDrawAnim(rvStalker)
+        ZenMotion.cancelViewZeroScale(rvStalker)
+        rvStalker.animate().cancel()
+        rvStalker.alpha = 0f
+    }
+
+    private fun consumeDrillAnimation() {
+        val dir = pendingDrillForward ?: return
+        pendingDrillForward = null
+        if (!activity.isFinishing && !activity.isDestroyed) {
+            ZenMotion.animateDrillWhenReady(rvStalker, MobileScreenHelper.isTelevisionDevice(activity), forward = dir)
+        } else {
+            rvStalker.alpha = 1f
+            rvStalker.translationX = 0f
+        }
     }
 
     fun openSection(
@@ -757,6 +792,8 @@ class StalkerController(
         hasMore = false
         loadingMore = false
         (rvStalker.layoutManager as? GridLayoutManager)?.spanSizeLookup?.invalidateSpanIndexCache()
+        val isBackToSection = restoreCategoryId != null || restoreCategoryPos != RecyclerView.NO_POSITION
+        prepareDrillTransition(forward = !isBackToSection)
         onBadgeUpdate(null)
         onTopBarUpdate()
         onStateChanged?.invoke()
@@ -819,14 +856,18 @@ class StalkerController(
                 onBadgeUpdate(null)
                 updateAdapterImageHeaders(StalkerPortalClient.buildImageHeaders(latestPortal))
                 if (displayCats.isEmpty()) {
+                    pendingDrillForward = null
+                    rvStalker.alpha = 1f
                     layoutEmpty.visibility = View.VISIBLE
                     rvStalker.visibility = View.GONE
                     adapter.submitList(emptyList())
+                    ZenMotion.animateEmptyStateFadeIn(layoutEmpty)
                     onContentFocusReady?.invoke()
                 } else {
                     layoutEmpty.visibility = View.GONE
                     rvStalker.visibility = View.VISIBLE
                     adapter.submitList(displayCats.map { StalkerListItem.CategoryRow(it) }) {
+                        consumeDrillAnimation()
                         if (expectedGen == loadGeneration &&
                             !activity.isFinishing &&
                             !activity.isDestroyed &&
@@ -861,6 +902,8 @@ class StalkerController(
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 if (expectedGen == loadGeneration) {
+                    pendingDrillForward = null
+                    rvStalker.alpha = 1f
                     progressLoading.visibility = View.GONE
                     Log.w("StalkerController", "Failed to load ${mediaType.label}: ${e.message ?: "Error"}")
                 }
@@ -907,6 +950,7 @@ class StalkerController(
             unfilteredLevel3TotalItems = 0
             unfilteredLevel3ContextKey = ""
             (rvStalker.layoutManager as? GridLayoutManager)?.spanSizeLookup?.invalidateSpanIndexCache()
+            prepareDrillTransition(forward = true)
             onTopBarUpdate()
             onStateChanged?.invoke()
 
@@ -1315,6 +1359,8 @@ class StalkerController(
                 if (expectedGen == loadGeneration) {
                     progressLoading.visibility = View.GONE
                     loadingMore = false
+                    pendingDrillForward = null
+                    rvStalker.alpha = 1f
                     Log.w("StalkerController", "Error loading Level 3 catalog: ${e.message}")
                 }
             }
@@ -1329,9 +1375,12 @@ class StalkerController(
         restoreScrollPos: Int = RecyclerView.NO_POSITION
     ) {
         if (windowItems.isEmpty()) {
+            pendingDrillForward = null
+            rvStalker.alpha = 1f
             layoutEmpty.visibility = View.VISIBLE
             rvStalker.visibility = View.GONE
             adapter.submitList(emptyList())
+            ZenMotion.animateEmptyStateFadeIn(layoutEmpty)
             if (focusGrid) {
                 topBarTargetProvider?.invoke()?.requestFocus()
             }
@@ -1342,6 +1391,7 @@ class StalkerController(
         rvStalker.visibility = View.VISIBLE
         val rows = windowItems.map { StalkerListItem.MediaRow(it) }
         adapter.submitList(rows) {
+            consumeDrillAnimation()
             resetAndTriggerInitialPosterPreload()
             if (expectedGen != loadGeneration || activity.isFinishing || activity.isDestroyed) {
                 onContentFocusReady?.invoke()
@@ -2097,9 +2147,12 @@ class StalkerController(
                 onBadgeUpdate(null)
 
                 if (loadedItems.isEmpty()) {
+                    pendingDrillForward = null
+                    rvStalker.alpha = 1f
                     layoutEmpty.visibility = View.VISIBLE
                     rvStalker.visibility = View.GONE
                     adapter.submitList(emptyList())
+                    ZenMotion.animateEmptyStateFadeIn(layoutEmpty)
                 } else {
                     layoutEmpty.visibility = View.GONE
                     rvStalker.visibility = View.VISIBLE
@@ -2109,6 +2162,7 @@ class StalkerController(
                         val rows = loadedItems.map { StalkerListItem.MediaRow(it) }
                         (rvStalker.layoutManager as? GridLayoutManager)?.spanSizeLookup?.invalidateSpanIndexCache()
                         adapter.submitList(rows) {
+                            consumeDrillAnimation()
                             resetAndTriggerInitialPosterPreload()
                             if (expectedGen != loadGeneration || activity.isFinishing || activity.isDestroyed) {
                                 return@submitList
@@ -2153,6 +2207,8 @@ class StalkerController(
                 if (expectedGen == loadGeneration) {
                     progressLoading.visibility = View.GONE
                     loadingMore = false
+                    pendingDrillForward = null
+                    rvStalker.alpha = 1f
                     Log.w("StalkerController", "Error loading Stalker list: ${e.message}")
                 }
             }
@@ -2392,12 +2448,14 @@ class StalkerController(
             unfilteredContainerContextKey = buildContainerContextKey()
             hasMore = false
             loadingMore = false
+            prepareDrillTransition(forward = true)
             onBadgeUpdate(null)
             onTopBarUpdate()
             onStateChanged?.invoke()
             layoutEmpty.visibility = View.GONE
             rvStalker.visibility = View.VISIBLE
             adapter.submitList(episodes.map { StalkerListItem.MediaRow(it) }) {
+                consumeDrillAnimation()
                 resetAndTriggerInitialPosterPreload()
                 if (!activity.isFinishing && !activity.isDestroyed && rvStalker.isAttachedToWindow) {
                     rvStalker.scrollToPosition(0)
@@ -2411,6 +2469,7 @@ class StalkerController(
             level = 4
             activeShow = item
             activeSeason = null
+            prepareDrillTransition(forward = true)
             onTopBarUpdate()
             onStateChanged?.invoke()
             loadItemsPage(
@@ -2714,9 +2773,12 @@ class StalkerController(
             onStateChanged?.invoke()
 
             if (cached.isEmpty()) {
+                pendingDrillForward = null
+                rvStalker.alpha = 1f
                 layoutEmpty.visibility = View.VISIBLE
                 rvStalker.visibility = View.GONE
                 adapter.submitList(emptyList())
+                ZenMotion.animateEmptyStateFadeIn(layoutEmpty)
                 if (focusGrid) {
                     topBarTargetProvider?.invoke()?.requestFocus()
                 }
@@ -2725,7 +2787,11 @@ class StalkerController(
                 layoutEmpty.visibility = View.GONE
                 rvStalker.visibility = View.VISIBLE
                 (rvStalker.layoutManager as? GridLayoutManager)?.spanSizeLookup?.invalidateSpanIndexCache()
+                if (pendingDrillForward == null) {
+                    pendingDrillForward = (restoreId == null && restoreScrollPos == RecyclerView.NO_POSITION)
+                }
                 adapter.submitList(cached.map { StalkerListItem.MediaRow(it) }) {
+                    consumeDrillAnimation()
                     resetAndTriggerInitialPosterPreload()
                     if (expectedGen == loadGeneration &&
                         !activity.isFinishing &&
@@ -3462,6 +3528,7 @@ class StalkerController(
                 val restorePos = lastSeasonPos
                 activeSeason = null
                 val show = activeShow
+                prepareDrillTransition(forward = false)
                 onTopBarUpdate()
                 if (show != null) {
                     loadItemsPage(
@@ -3481,6 +3548,7 @@ class StalkerController(
                 activeShow = null
                 activeSeason = null
                 level = 3
+                prepareDrillTransition(forward = false)
                 onTopBarUpdate()
                 val cachedFavId = showingCachedFavCategoryId
                 adapter.hideFavoriteStars = cachedFavId != null || (activeCategory?.isFavorite == true)

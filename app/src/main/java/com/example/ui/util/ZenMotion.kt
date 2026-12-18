@@ -16,10 +16,12 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.animation.Interpolator
 import android.view.animation.PathInterpolator
 import androidx.recyclerview.widget.RecyclerView
 import com.example.R
+import android.graphics.Rect
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
@@ -214,6 +216,22 @@ object ZenMotion {
     const val RUBBER_BAND_CONSTANT = 0.55f
 
     private const val LUT_STEPS = 64
+
+    /**
+     * Eagerly initializes all precomputed spring LUTs during startup so the very first
+     * tap/open/close animation has zero class-init or trig-table latency on low-end CPUs.
+     */
+    fun warmUp() {
+        SPRING_SMOOTH_INTERPOLATOR.getInterpolation(0.5f)
+        SPRING_SNAPPY_INTERPOLATOR.getInterpolation(0.5f)
+        SPRING_BOUNCY_INTERPOLATOR.getInterpolation(0.5f)
+        SPRING_APPLE_GLIDE_INTERPOLATOR.getInterpolation(0.5f)
+        SPRING_APPLE_PILL_INTERPOLATOR.getInterpolation(0.5f)
+        SPRING_KEYBOARD_INTERPOLATOR.getInterpolation(0.5f)
+        MOBILE_NAV_GLIDE_INTERPOLATOR.getInterpolation(0.5f)
+        DECELERATE_INTERPOLATOR.getInterpolation(0.5f)
+        EASE_OUT_INTERPOLATOR.getInterpolation(0.5f)
+    }
 
     /**
      * Exact physics-based spring step interpolator backed by a 65-entry FloatArray LUT
@@ -494,14 +512,15 @@ object ZenMotion {
     }
 
     /**
-     * Organic, physical elastic displacement formula:
-     * Resistance builds smoothly with pull distance without hitting an abrupt clamp or artificial wall.
+     * Exact Apple rubber-band resistance formula (Designing Fluid Interfaces, WWDC 2018):
+     * (overshoot * dimension * c) / (dimension + c * abs(overshoot)), c = 0.55f.
+     * Resistance builds progressively with pull distance without hitting a hard wall.
      */
     fun rubberBandDistance(offsetPx: Float, dimensionPx: Float): Float {
         if (dimensionPx <= 0f || offsetPx == 0f) return 0f
         val absOffset = abs(offsetPx)
-        val tension = 1f / (1f + (absOffset / (dimensionPx * 0.42f)))
-        val damped = absOffset * 0.45f * tension
+        val damped = (absOffset * dimensionPx * RUBBER_BAND_CONSTANT) /
+            (dimensionPx + RUBBER_BAND_CONSTANT * absOffset)
         return if (offsetPx < 0f) -damped else damped
     }
 
@@ -590,14 +609,38 @@ object ZenMotion {
         var wasAtTopOnDown = false
         var wasAtBottomOnDown = false
 
+        val clipRect = Rect()
+        val applyOverPullTranslation = { recyclerView: RecyclerView, ty: Float ->
+            recyclerView.translationY = ty
+            if (ty == 0f || recyclerView.width <= 0 || recyclerView.height <= 0) {
+                if (recyclerView.clipBounds != null) {
+                    recyclerView.clipBounds = null
+                }
+            } else {
+                // Keep bouncing items strictly inside the RecyclerView's resting viewport
+                // so cards can NEVER bleed behind top headers (e.g., "← Favorites  Alwan Sports").
+                val w = recyclerView.width
+                val h = recyclerView.height
+                if (ty < 0f) {
+                    val clipTop = (-ty).toInt().coerceIn(0, h)
+                    clipRect.set(0, clipTop, w, h)
+                } else {
+                    val clipBottom = (h - ty).toInt().coerceIn(0, h)
+                    clipRect.set(0, 0, w, clipBottom)
+                }
+                recyclerView.clipBounds = clipRect
+            }
+        }
+
         val resetOverPullImmediate = { recyclerView: RecyclerView ->
             isOverPulling = false
             overPullDirection = 0
             accumulatedPull = 0f
             cancelViewZeroScale(recyclerView)
-            if (recyclerView.translationY != 0f) {
+            if (recyclerView.translationY != 0f || recyclerView.clipBounds != null) {
                 recyclerView.animate().cancel()
                 recyclerView.translationY = 0f
+                recyclerView.clipBounds = null
             }
         }
 
@@ -608,17 +651,21 @@ object ZenMotion {
             if (recyclerView.translationY != 0f) {
                 val dist = abs(recyclerView.translationY)
                 val h = recyclerView.height.toFloat().coerceAtLeast(300f)
-                // Natural critical-damping snap-back without cheap bouncy overshoot
-                val snapDurationMs = (120f + (dist / (h * 0.12f).coerceAtLeast(1f)) * 80f)
+                // Apple critically damped settle (damping 1.0, response ~0.35s scaled to pull distance)
+                val snapDurationMs = (160f + (dist / (h * 0.14f).coerceAtLeast(1f)) * 100f)
                     .toLong()
-                    .coerceIn(120L, 200L)
+                    .coerceIn(160L, 260L)
                 if (ValueAnimator.areAnimatorsEnabled()) {
+                    recyclerView.animate().cancel()
                     recyclerView.animate()
                         .translationY(0f)
                         .setDuration(snapDurationMs)
-                        .setInterpolator(DECELERATE_INTERPOLATOR)
+                        .setInterpolator(SPRING_SMOOTH_INTERPOLATOR)
+                        .setUpdateListener {
+                            applyOverPullTranslation(recyclerView, recyclerView.translationY)
+                        }
                         .withEndAction {
-                            recyclerView.translationY = 0f
+                            applyOverPullTranslation(recyclerView, 0f)
                         }
                         .start()
                 } else {
@@ -626,18 +673,20 @@ object ZenMotion {
                     var handleRef: ZeroScaleAnimHandle? = null
                     val handle = animateZeroScale(
                         durationMs = snapDurationMs,
-                        interpolator = DECELERATE_INTERPOLATOR,
+                        interpolator = SPRING_SMOOTH_INTERPOLATOR,
                         onUpdate = { _, interp ->
-                            recyclerView.translationY = startY * (1f - interp)
+                            applyOverPullTranslation(recyclerView, startY * (1f - interp))
                         },
                         onEnd = {
-                            recyclerView.translationY = 0f
+                            applyOverPullTranslation(recyclerView, 0f)
                             handleRef?.let { clearViewZeroScaleIfSame(recyclerView, it) }
                         }
                     )
                     handleRef = handle
                     trackViewZeroScale(recyclerView, handle)
                 }
+            } else if (recyclerView.clipBounds != null) {
+                recyclerView.clipBounds = null
             }
         }
 
@@ -691,9 +740,9 @@ object ZenMotion {
                         wasAtTopOnDown = !recyclerView.canScrollVertically(-1)
                         wasAtBottomOnDown = !recyclerView.canScrollVertically(1)
                         cancelViewZeroScale(recyclerView)
-                        if (recyclerView.translationY != 0f) {
+                        if (recyclerView.translationY != 0f || recyclerView.clipBounds != null) {
                             recyclerView.animate().cancel()
-                            recyclerView.translationY = 0f
+                            applyOverPullTranslation(recyclerView, 0f)
                             recyclerView.stopScroll()
                         }
                     }
@@ -716,14 +765,14 @@ object ZenMotion {
                                     overPullDirection = 1
                                     accumulatedPull = if (wasAtTopOnDown) (dy - touchSlop).coerceAtLeast(0f) else stepY
                                     val h = recyclerView.height.toFloat().coerceAtLeast(300f)
-                                    recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                    applyOverPullTranslation(recyclerView, rubberBandDistance(accumulatedPull, h))
                                     return true
                                 } else if (pullingUpAtBottom) {
                                     isOverPulling = true
                                     overPullDirection = -1
                                     accumulatedPull = if (wasAtBottomOnDown) (dy + touchSlop).coerceAtMost(0f) else stepY
                                     val h = recyclerView.height.toFloat().coerceAtLeast(300f)
-                                    recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                    applyOverPullTranslation(recyclerView, rubberBandDistance(accumulatedPull, h))
                                     return true
                                 }
                             }
@@ -777,22 +826,22 @@ object ZenMotion {
                                         if (accumulatedPull < 0f) {
                                             overPullDirection = -1
                                             val h = recyclerView.height.toFloat().coerceAtLeast(300f)
-                                            recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                            applyOverPullTranslation(recyclerView, rubberBandDistance(accumulatedPull, h))
                                         } else {
                                             accumulatedPull = 0f
-                                            recyclerView.translationY = 0f
+                                            applyOverPullTranslation(recyclerView, 0f)
                                         }
                                     } else {
                                         // Normal scrollable content: return to 0 and exit overpull so list can scroll down
                                         accumulatedPull = 0f
-                                        recyclerView.translationY = 0f
+                                        applyOverPullTranslation(recyclerView, 0f)
                                         isOverPulling = false
                                         overPullDirection = 0
                                         return
                                     }
                                 } else {
                                     val h = recyclerView.height.toFloat().coerceAtLeast(300f)
-                                    recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                    applyOverPullTranslation(recyclerView, rubberBandDistance(accumulatedPull, h))
                                 }
                             } else if (overPullDirection == -1) {
                                 if (accumulatedPull >= 0f) {
@@ -802,22 +851,22 @@ object ZenMotion {
                                         if (accumulatedPull > 0f) {
                                             overPullDirection = 1
                                             val h = recyclerView.height.toFloat().coerceAtLeast(300f)
-                                            recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                            applyOverPullTranslation(recyclerView, rubberBandDistance(accumulatedPull, h))
                                         } else {
                                             accumulatedPull = 0f
-                                            recyclerView.translationY = 0f
+                                            applyOverPullTranslation(recyclerView, 0f)
                                         }
                                     } else {
                                         // Normal scrollable content: return to 0 and exit overpull so list can scroll up
                                         accumulatedPull = 0f
-                                        recyclerView.translationY = 0f
+                                        applyOverPullTranslation(recyclerView, 0f)
                                         isOverPulling = false
                                         overPullDirection = 0
                                         return
                                     }
                                 } else {
                                     val h = recyclerView.height.toFloat().coerceAtLeast(300f)
-                                    recyclerView.translationY = rubberBandDistance(accumulatedPull, h)
+                                    applyOverPullTranslation(recyclerView, rubberBandDistance(accumulatedPull, h))
                                 }
                             }
                         }
@@ -856,14 +905,15 @@ object ZenMotion {
             if (view.translationY != 0f) {
                 val dist = abs(view.translationY)
                 val h = view.height.toFloat().coerceAtLeast(300f)
-                val snapDurationMs = (120f + (dist / (h * 0.12f).coerceAtLeast(1f)) * 80f)
+                val snapDurationMs = (160f + (dist / (h * 0.14f).coerceAtLeast(1f)) * 100f)
                     .toLong()
-                    .coerceIn(120L, 200L)
+                    .coerceIn(160L, 260L)
                 if (ValueAnimator.areAnimatorsEnabled()) {
+                    view.animate().cancel()
                     view.animate()
                         .translationY(0f)
                         .setDuration(snapDurationMs)
-                        .setInterpolator(DECELERATE_INTERPOLATOR)
+                        .setInterpolator(SPRING_SMOOTH_INTERPOLATOR)
                         .withEndAction { view.translationY = 0f }
                         .start()
                 } else {
@@ -871,7 +921,7 @@ object ZenMotion {
                     var handleRef: ZeroScaleAnimHandle? = null
                     val handle = animateZeroScale(
                         durationMs = snapDurationMs,
-                        interpolator = DECELERATE_INTERPOLATOR,
+                        interpolator = SPRING_SMOOTH_INTERPOLATOR,
                         onUpdate = { _, interp ->
                             view.translationY = startY * (1f - interp)
                         },
@@ -949,9 +999,11 @@ object ZenMotion {
     fun resetRecyclerStagger(rv: RecyclerView?) {
         if (rv == null) return
         cancelViewZeroScale(rv)
-        if (rv.translationY != 0f) {
+        cancelPendingPreDrawAnim(rv)
+        if (rv.translationY != 0f || rv.clipBounds != null) {
             rv.animate().cancel()
             rv.translationY = 0f
+            rv.clipBounds = null
         }
         for (i in 0 until rv.childCount) {
             val child = rv.getChildAt(i) ?: continue
@@ -1056,7 +1108,10 @@ object ZenMotion {
         val interp = if (isTv) SPRING_APPLE_GLIDE_INTERPOLATOR else DECELERATE_INTERPOLATOR
         target.alpha = 0f
         target.translationY = shiftPx
-        target.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // Zero-FBO on TV (Mali-450 stalls on hardware-layer allocation for dialogs); lightweight on mobile too
+        if (!isTv) {
+            target.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        }
         if (ValueAnimator.areAnimatorsEnabled()) {
             target.animate()
                 .alpha(1f)
@@ -1064,7 +1119,9 @@ object ZenMotion {
                 .setDuration(durationMs)
                 .setInterpolator(interp)
                 .withEndAction {
-                    target.setLayerType(View.LAYER_TYPE_NONE, null)
+                    if (!isTv && target.layerType != View.LAYER_TYPE_NONE) {
+                        target.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
                     target.alpha = 1f
                     target.translationY = 0f
                 }
@@ -1079,13 +1136,17 @@ object ZenMotion {
                     target.translationY = shiftPx * (1f - p)
                 },
                 onEnd = {
-                    target.setLayerType(View.LAYER_TYPE_NONE, null)
+                    if (!isTv && target.layerType != View.LAYER_TYPE_NONE) {
+                        target.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
                     target.alpha = 1f
                     target.translationY = 0f
                     handleRef?.let { clearViewZeroScaleIfSame(target, it) }
                 },
                 onCancel = {
-                    target.setLayerType(View.LAYER_TYPE_NONE, null)
+                    if (!isTv && target.layerType != View.LAYER_TYPE_NONE) {
+                        target.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
                     target.alpha = 1f
                     target.translationY = 0f
                 }
@@ -1127,19 +1188,116 @@ object ZenMotion {
         }
     }
 
+    private class PendingPreDrawRef(
+        val vto: ViewTreeObserver,
+        val listener: ViewTreeObserver.OnPreDrawListener
+    )
+
+    fun cancelPendingPreDrawAnim(view: View?) {
+        val ref = view?.getTag(R.id.tag_pending_predraw_anim) as? PendingPreDrawRef ?: return
+        view.setTag(R.id.tag_pending_predraw_anim, null)
+        if (ref.vto.isAlive) {
+            ref.vto.removeOnPreDrawListener(ref.listener)
+        } else if (view.viewTreeObserver.isAlive) {
+            view.viewTreeObserver.removeOnPreDrawListener(ref.listener)
+        }
+    }
+
     /**
-     * Zero-FBO Apple hierarchical push-open animation for entering a Favorite Category
-     * (tuned for Mali-450 / 1GB RAM: pure translation + tiny scale + alpha, no hardware layer alloc).
+     * Prepares a RecyclerView or container immediately at its off-screen start pose and starts
+     * the Apple push/pop spring on the VERY NEXT pre-draw once inflation & layout are complete.
+     * Eliminates first-open frame drops caused by DB + ViewHolder inflation competing with frames 1..3.
+     */
+    fun animateDrillWhenReady(view: View?, isTv: Boolean, forward: Boolean) {
+        if (view == null) return
+        cancelPendingPreDrawAnim(view)
+        cancelViewZeroScale(view)
+        view.animate().cancel()
+        val shiftDp = when {
+            forward && isTv -> 16f
+            forward -> 22f
+            isTv -> -14f
+            else -> -18f
+        }
+        val shiftPx = shiftDp * view.resources.displayMetrics.density
+        val startScale = if (forward) (if (isTv) 0.985f else 0.975f) else 1f
+        val startAlpha = if (forward) (if (isTv) 0.2f else 0.12f) else (if (isTv) 0.35f else 0.22f)
+        view.translationX = shiftPx
+        view.translationY = 0f
+        view.scaleX = startScale
+        view.scaleY = startScale
+        view.alpha = startAlpha
+
+        val startMotion = {
+            if (forward) {
+                animateDrillOpenFromCurrent(view, isTv, shiftPx, startScale, startAlpha)
+            } else {
+                animateDrillCloseFromCurrent(view, isTv, shiftPx, startAlpha)
+            }
+        }
+
+        val vto = view.viewTreeObserver
+        val hasItemsNow = view !is RecyclerView || view.childCount > 0
+        if (view.isLaidOut && hasItemsNow) {
+            startMotion()
+            return
+        }
+        if (!vto.isAlive) {
+            startMotion()
+            return
+        }
+        var fired = false
+        val listener = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (fired) return true
+                fired = true
+                cancelPendingPreDrawAnim(view)
+                startMotion()
+                return true
+            }
+        }
+        view.setTag(R.id.tag_pending_predraw_anim, PendingPreDrawRef(vto, listener))
+        vto.addOnPreDrawListener(listener)
+        // Safety fallback in case view is detached or never receives a pre-draw (e.g. unit tests)
+        view.post {
+            if (!fired && view.getTag(R.id.tag_pending_predraw_anim) != null) {
+                fired = true
+                cancelPendingPreDrawAnim(view)
+                startMotion()
+            }
+        }
+    }
+
+    /**
+     * Zero-FBO Apple hierarchical push-open animation for entering a Playlist, Portal,
+     * Live TV/Movies/Series section, Category, Series, or Favorite Category.
+     * Tuned for Mali-450 / 1GB RAM: pure translation + tiny scale + alpha, no hardware layer alloc.
      */
     fun animateDrillOpen(view: View?, isTv: Boolean) {
         if (view == null) return
+        cancelPendingPreDrawAnim(view)
         cancelViewZeroScale(view)
         view.animate().cancel()
-        val shiftPx = (if (isTv) 14f else 18f) * view.resources.displayMetrics.density
+        val shiftPx = (if (isTv) 16f else 22f) * view.resources.displayMetrics.density
         val startScale = if (isTv) 0.985f else 0.975f
-        val startAlpha = if (isTv) 0.35f else 0.2f
-        val durMs = if (isTv) 220L else 250L
-        view.translationX = shiftPx
+        val startAlpha = if (isTv) 0.25f else 0.15f
+        // Interruptible: if already mid-flight at a partial offset, glide smoothly from presentation pose
+        val alreadyMoving = abs(view.translationX) > 2f && view.alpha < 0.98f
+        val initX = if (alreadyMoving) view.translationX else shiftPx
+        val initScale = if (alreadyMoving) view.scaleX.coerceIn(0.95f, 1.0f) else startScale
+        val initAlpha = if (alreadyMoving) view.alpha.coerceIn(0.15f, 0.98f) else startAlpha
+        animateDrillOpenFromCurrent(view, isTv, initX, initScale, initAlpha)
+    }
+
+    private fun animateDrillOpenFromCurrent(
+        view: View,
+        isTv: Boolean,
+        startX: Float,
+        startScale: Float,
+        startAlpha: Float
+    ) {
+        val durMs = if (isTv) 230L else 270L
+        view.translationX = startX
         view.translationY = 0f
         view.scaleX = startScale
         view.scaleY = startScale
@@ -1151,7 +1309,7 @@ object ZenMotion {
                 .scaleY(1f)
                 .alpha(1f)
                 .setDuration(durMs)
-                .setInterpolator(SPRING_APPLE_GLIDE_INTERPOLATOR)
+                .setInterpolator(SPRING_SMOOTH_INTERPOLATOR)
                 .withEndAction {
                     view.translationX = 0f
                     view.scaleX = 1f
@@ -1163,9 +1321,9 @@ object ZenMotion {
             var handleRef: ZeroScaleAnimHandle? = null
             val handle = animateZeroScale(
                 durationMs = durMs,
-                interpolator = SPRING_APPLE_GLIDE_INTERPOLATOR,
+                interpolator = SPRING_SMOOTH_INTERPOLATOR,
                 onUpdate = { _, p ->
-                    view.translationX = shiftPx * (1f - p)
+                    view.translationX = startX * (1f - p)
                     val s = startScale + (1f - startScale) * p
                     view.scaleX = s
                     view.scaleY = s
@@ -1191,16 +1349,29 @@ object ZenMotion {
     }
 
     /**
-     * Zero-FBO Apple hierarchical pop-back animation when closing a Favorite Category back to Favorites.
+     * Zero-FBO Apple hierarchical pop-back animation (symmetric mirror path: left -> 0).
      */
     fun animateDrillClose(view: View?, isTv: Boolean) {
         if (view == null) return
+        cancelPendingPreDrawAnim(view)
         cancelViewZeroScale(view)
         view.animate().cancel()
-        val shiftPx = -(if (isTv) 12f else 16f) * view.resources.displayMetrics.density
-        val startAlpha = if (isTv) 0.45f else 0.35f
-        val durMs = if (isTv) 200L else 230L
-        view.translationX = shiftPx
+        val shiftPx = -(if (isTv) 14f else 18f) * view.resources.displayMetrics.density
+        val startAlpha = if (isTv) 0.4f else 0.3f
+        val alreadyMoving = abs(view.translationX) > 2f && view.alpha < 0.98f
+        val initX = if (alreadyMoving) view.translationX else shiftPx
+        val initAlpha = if (alreadyMoving) view.alpha.coerceIn(0.25f, 0.98f) else startAlpha
+        animateDrillCloseFromCurrent(view, isTv, initX, initAlpha)
+    }
+
+    private fun animateDrillCloseFromCurrent(
+        view: View,
+        isTv: Boolean,
+        startX: Float,
+        startAlpha: Float
+    ) {
+        val durMs = if (isTv) 210L else 250L
+        view.translationX = startX
         view.translationY = 0f
         view.scaleX = 1f
         view.scaleY = 1f
@@ -1210,7 +1381,7 @@ object ZenMotion {
                 .translationX(0f)
                 .alpha(1f)
                 .setDuration(durMs)
-                .setInterpolator(SPRING_APPLE_GLIDE_INTERPOLATOR)
+                .setInterpolator(SPRING_SMOOTH_INTERPOLATOR)
                 .withEndAction {
                     view.translationX = 0f
                     view.alpha = 1f
@@ -1220,9 +1391,9 @@ object ZenMotion {
             var handleRef: ZeroScaleAnimHandle? = null
             val handle = animateZeroScale(
                 durationMs = durMs,
-                interpolator = SPRING_APPLE_GLIDE_INTERPOLATOR,
+                interpolator = SPRING_SMOOTH_INTERPOLATOR,
                 onUpdate = { _, p ->
-                    view.translationX = shiftPx * (1f - p)
+                    view.translationX = startX * (1f - p)
                     view.alpha = (startAlpha + (1f - startAlpha) * p).coerceIn(0f, 1f)
                 },
                 onEnd = {
@@ -1237,6 +1408,101 @@ object ZenMotion {
             )
             handleRef = handle
             trackViewZeroScale(view, handle)
+        }
+    }
+
+    /**
+     * Subtle directional glide for header titles when pushing/popping hierarchy levels,
+     * visually locking the title and list into a single physical space (Apple §8).
+     */
+    fun animateHeaderTitleShift(view: View?, forward: Boolean, isTv: Boolean) {
+        if (view == null || view.visibility != View.VISIBLE) return
+        cancelViewZeroScale(view)
+        view.animate().cancel()
+        val shiftPx = (if (forward) 1f else -1f) * (if (isTv) 8f else 10f) * view.resources.displayMetrics.density
+        val durMs = if (isTv) 200L else 230L
+        view.translationX = shiftPx
+        view.alpha = 0.25f
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            view.animate()
+                .translationX(0f)
+                .alpha(1f)
+                .setDuration(durMs)
+                .setInterpolator(SPRING_SMOOTH_INTERPOLATOR)
+                .withEndAction {
+                    view.translationX = 0f
+                    view.alpha = 1f
+                }
+                .start()
+        } else {
+            var handleRef: ZeroScaleAnimHandle? = null
+            val handle = animateZeroScale(
+                durationMs = durMs,
+                interpolator = SPRING_SMOOTH_INTERPOLATOR,
+                onUpdate = { _, p ->
+                    view.translationX = shiftPx * (1f - p)
+                    view.alpha = (0.25f + 0.75f * p).coerceIn(0f, 1f)
+                },
+                onEnd = {
+                    view.translationX = 0f
+                    view.alpha = 1f
+                    handleRef?.let { clearViewZeroScaleIfSame(view, it) }
+                },
+                onCancel = {
+                    view.translationX = 0f
+                    view.alpha = 1f
+                }
+            )
+            handleRef = handle
+            trackViewZeroScale(view, handle)
+        }
+    }
+
+    /**
+     * Gentle calm fade+rise for empty states so they feel composed instead of snapping in.
+     */
+    fun animateEmptyStateFadeIn(view: View?) {
+        if (view == null || view.visibility != View.VISIBLE) return
+        if (view.alpha >= 0.99f && view.translationY == 0f) {
+            cancelViewZeroScale(view)
+            view.animate().cancel()
+            val shiftPx = 8f * view.resources.displayMetrics.density
+            view.alpha = 0f
+            view.translationY = shiftPx
+            val durMs = 220L
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                view.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .setDuration(durMs)
+                    .setInterpolator(SPRING_SMOOTH_INTERPOLATOR)
+                    .withEndAction {
+                        view.alpha = 1f
+                        view.translationY = 0f
+                    }
+                    .start()
+            } else {
+                var handleRef: ZeroScaleAnimHandle? = null
+                val handle = animateZeroScale(
+                    durationMs = durMs,
+                    interpolator = SPRING_SMOOTH_INTERPOLATOR,
+                    onUpdate = { _, p ->
+                        view.alpha = p.coerceIn(0f, 1f)
+                        view.translationY = shiftPx * (1f - p)
+                    },
+                    onEnd = {
+                        view.alpha = 1f
+                        view.translationY = 0f
+                        handleRef?.let { clearViewZeroScaleIfSame(view, it) }
+                    },
+                    onCancel = {
+                        view.alpha = 1f
+                        view.translationY = 0f
+                    }
+                )
+                handleRef = handle
+                trackViewZeroScale(view, handle)
+            }
         }
     }
 

@@ -9595,4 +9595,80 @@ class ExampleRobolectricTest {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
         }
     }
+
+    @Test
+    fun `Apple rubber-band clips mobile overscroll strictly and drill header empty animations settle zero-FBO`() {
+        // 1. Exact Apple rubber-band formula (constant = 0.55f)
+        val dim = 800f
+        val d1 = com.example.ui.util.ZenMotion.rubberBandDistance(100f, dim)
+        val d2 = com.example.ui.util.ZenMotion.rubberBandDistance(400f, dim)
+        val expectedD1 = (100f * dim * 0.55f) / (dim + 0.55f * 100f)
+        assertEquals(expectedD1, d1, 0.01f)
+        assertTrue("Resistance must increase monotonically with pull", d2 > d1 && d2 < 400f)
+        assertEquals(-d1, com.example.ui.util.ZenMotion.rubberBandDistance(-100f, dim), 0.01f)
+        com.example.ui.util.ZenMotion.warmUp()
+
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        try {
+            val activity = controller.get()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            // 2. Verify mobile clipping prevents scrolled/bouncing cards bleeding behind top header
+            val contentFlipper = activity.findViewById<android.view.ViewGroup>(R.id.content_flipper)
+            val mainContainer = activity.findViewById<android.view.ViewGroup>(R.id.main_content_container)
+            val homeContainer = activity.findViewById<android.view.ViewGroup>(R.id.fl_home_container)
+            val rvChannels = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_channels)
+            assertTrue("Home container must clip children", homeContainer.clipChildren)
+            if (!com.example.ui.util.MobileScreenHelper.isTelevisionDevice(activity)) {
+                assertTrue("Mobile content_flipper must clip children", contentFlipper.clipChildren)
+                assertTrue("Mobile main_content_container must clip children", mainContainer.clipChildren)
+                assertTrue("Mobile rv_channels must clip children", rvChannels.clipChildren)
+            }
+
+            // 3. Verify animateDrillWhenReady (push & pop), animateHeaderTitleShift, animateEmptyStateFadeIn
+            val drillTarget = android.view.View(activity).apply {
+                layout(0, 0, 400, 600)
+                visibility = android.view.View.VISIBLE
+            }
+            com.example.ui.util.ZenMotion.animateDrillWhenReady(drillTarget, isTv = false, forward = true)
+            assertTrue("Push start offset must be right (+X)", drillTarget.translationX > 0f)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(320))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(0f, drillTarget.translationX, 0.05f)
+            assertEquals(1f, drillTarget.alpha, 0.02f)
+            assertEquals(1f, drillTarget.scaleX, 0.02f)
+            assertEquals(android.view.View.LAYER_TYPE_NONE, drillTarget.layerType)
+
+            com.example.ui.util.ZenMotion.animateDrillWhenReady(drillTarget, isTv = false, forward = false)
+            assertTrue("Pop start offset must mirror left (-X)", drillTarget.translationX < 0f)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(320))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(0f, drillTarget.translationX, 0.05f)
+            assertEquals(1f, drillTarget.alpha, 0.02f)
+
+            val titleView = activity.findViewById<android.widget.TextView>(R.id.tv_main_title).apply {
+                visibility = android.view.View.VISIBLE
+            }
+            com.example.ui.util.ZenMotion.animateHeaderTitleShift(titleView, forward = true, isTv = true)
+            assertTrue("Header shift must glide in from +X on push", titleView.translationX > 0f)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(260))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(0f, titleView.translationX, 0.05f)
+            assertEquals(1f, titleView.alpha, 0.02f)
+
+            val emptyView = android.view.View(activity).apply {
+                visibility = android.view.View.VISIBLE
+                alpha = 1f
+                translationY = 0f
+            }
+            com.example.ui.util.ZenMotion.animateEmptyStateFadeIn(emptyView)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(260))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(1f, emptyView.alpha, 0.02f)
+            assertEquals(0f, emptyView.translationY, 0.05f)
+        } finally {
+            controller.pause().stop().destroy()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+    }
 }
