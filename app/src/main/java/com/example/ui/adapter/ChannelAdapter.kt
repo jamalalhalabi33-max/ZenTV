@@ -67,7 +67,13 @@ class ChannelAdapter(
         private var lastBoundLogoUrl: String? = null
 
         init {
-            FocusUtils.applyFocusHighlight(cardRoot, scale = 1.0f, elevationDp = 0f)
+            val isTv = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(cardRoot.context)
+            FocusUtils.applyFocusHighlight(
+                cardRoot,
+                scale = if (isTv) 1.03f else 1.0f,
+                elevationDp = if (isTv) 10f else 0f,
+                duration = 150L
+            )
             FocusUtils.applyPressFeedback(cardRoot)
             cardRoot.isFocusable = true
             cardRoot.isClickable = true

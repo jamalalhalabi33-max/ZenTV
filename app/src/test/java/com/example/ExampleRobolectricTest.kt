@@ -9113,7 +9113,7 @@ class ExampleRobolectricTest {
 
     @Test
     @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
-    fun `TV Favorites enlarges focused categories and channels to 1_05x over 150ms without overflow and keeps category height normal near channels`() {
+    fun `TV Favorites enlarges focused categories and channels to 1_03x over 150ms without focus flash to search`() {
         val appContext = ApplicationProvider.getApplicationContext<android.content.Context>()
         val db = ZenDatabaseHelper.getInstance(appContext)
         val plId = "pl_fav_zoom"
@@ -9163,33 +9163,121 @@ class ExampleRobolectricTest {
             )
             val minEdgePadPx = (24f * activity.resources.displayMetrics.density).toInt()
             assertTrue(
-                "rv_favorites must have generous horizontal TV padding to avoid 1.2x edge clipping (left=${rvFav.paddingLeft}, right=${rvFav.paddingRight})",
+                "rv_favorites must have generous horizontal TV padding to avoid edge clipping (left=${rvFav.paddingLeft}, right=${rvFav.paddingRight})",
                 rvFav.paddingLeft >= minEdgePadPx && rvFav.paddingRight >= minEdgePadPx
             )
 
-            // Focus category card -> smoothly scales to 1.05x after 150ms + gains Z-elevation, text scales to 1.2x
+            // Focus category card -> smoothly scales to 1.03x after 150ms + gains Z-elevation, text scales to 1.1x
             assertTrue(catCard.requestFocus())
             org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            assertEquals(1.05f, catCard.scaleX, 0.02f)
-            assertEquals(1.05f, catCard.scaleY, 0.02f)
+            assertEquals(1.03f, catCard.scaleX, 0.02f)
+            assertEquals(1.03f, catCard.scaleY, 0.02f)
             val catTitle = catCard.findViewById<TextView>(R.id.tv_category_name)
-            assertEquals(1.2f, catTitle.scaleX, 0.02f)
-            assertEquals(1.2f, catTitle.scaleY, 0.02f)
+            assertEquals(1.1f, catTitle.scaleX, 0.02f)
+            assertEquals(1.1f, catTitle.scaleY, 0.02f)
             assertTrue("Focused TV favorite category must elevate above neighbors", catCard.translationZ > 0f)
 
-            // Move focus to channel card -> category returns to 1.0x and channel enlarges to 1.05x cleanly (no bigger text)
+            // Move focus to channel card -> category returns to 1.0x and channel enlarges to 1.03x cleanly (no bigger text)
             assertTrue(chCard.requestFocus())
             org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             assertEquals(1.0f, catCard.scaleX, 0.02f)
             assertEquals(1.0f, catTitle.scaleX, 0.02f)
             assertEquals(0f, catCard.translationZ, 0.5f)
-            assertEquals(1.05f, chCard.scaleX, 0.02f)
-            assertEquals(1.05f, chCard.scaleY, 0.02f)
+            assertEquals(1.03f, chCard.scaleX, 0.02f)
+            assertEquals(1.03f, chCard.scaleY, 0.02f)
             val chTitle = chCard.findViewById<TextView>(R.id.tv_channel_name)
             assertEquals(1.0f, chTitle.scaleX, 0.02f)
             assertTrue("Focused TV favorite channel must elevate above neighbors", chCard.translationZ > 0f)
+
+            // Click favorite category and confirm focus never transiently escapes to search bar or nav rail
+            val etSearch = activity.findViewById<android.view.View>(R.id.et_search_query)
+            val navRail = activity.findViewById<android.view.ViewGroup>(R.id.nav_rail)
+            var searchSawFocus = false
+            var navSawFocus = false
+            val listener = android.view.ViewTreeObserver.OnGlobalFocusChangeListener { _, newFocus ->
+                if (newFocus === etSearch) searchSawFocus = true
+                if (newFocus != null && generateSequence(newFocus.parent) { it.parent }.any { it === navRail }) {
+                    navSawFocus = true
+                }
+            }
+            root.viewTreeObserver.addOnGlobalFocusChangeListener(listener)
+            try {
+                assertTrue(catCard.requestFocus())
+                catCard.performClick()
+                // Check immediately during async transition before looper finishes
+                assertFalse("Search bar must never steal focus on favorite category click", etSearch.hasFocus())
+                Thread.sleep(150)
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                Thread.sleep(150)
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                assertFalse("Search bar must never transiently gain focus during transition", searchSawFocus)
+                assertFalse("Nav rail must never transiently gain focus during transition", navSawFocus)
+                assertEquals(android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS, navRail.descendantFocusability)
+            } finally {
+                root.viewTreeObserver.removeOnGlobalFocusChangeListener(listener)
+            }
+
+            // Channels inside M3U favorite category (ChannelAdapter) & Stalker fav logo cards scale to 1.03x on TV
+            val channelAdapter = com.example.ui.adapter.ChannelAdapter({}, { _, _ -> }).apply {
+                submitList(listOf(ch))
+            }
+            val rvTemp = androidx.recyclerview.widget.RecyclerView(activity).apply {
+                layoutManager = androidx.recyclerview.widget.LinearLayoutManager(activity)
+                adapter = channelAdapter
+                measure(
+                    android.view.View.MeasureSpec.makeMeasureSpec(1000, android.view.View.MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY)
+                )
+                layout(0, 0, 1000, 600)
+            }
+            val innerChCard = rvTemp.findViewHolderForAdapterPosition(0)!!.itemView
+            innerChCard.onFocusChangeListener?.onFocusChange(innerChCard, true)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(1.03f, innerChCard.scaleX, 0.02f)
+            assertEquals(1.03f, innerChCard.scaleY, 0.02f)
+
+            val stalkerAdapter = com.example.ui.adapter.StalkerBrowseAdapter(
+                onPortalClick = {},
+                onPortalDelete = {},
+                onPortalRename = {},
+                onSectionClick = {},
+                onCategoryClick = {},
+                onCategoryLongClick = { _, _ -> },
+                onMediaClick = { _, _ -> },
+                onMediaLongClick = { _, _ -> }
+            ).apply {
+                showCachedChannelLogos = true
+                submitList(
+                    listOf(
+                        com.example.ui.adapter.StalkerListItem.MediaRow(
+                            com.example.data.stalker.StalkerMediaItem(
+                                id = "st_1",
+                                portalId = "p_1",
+                                mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                                kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
+                                name = "Stalker Fav Ch",
+                                cmd = "http://tv.example.com/1.ts",
+                                isFavorite = true
+                            )
+                        )
+                    )
+                )
+            }
+            rvTemp.adapter = stalkerAdapter
+            rvTemp.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1000, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(600, android.view.View.MeasureSpec.EXACTLY)
+            )
+            rvTemp.layout(0, 0, 1000, 600)
+            val stalkerFavCard = rvTemp.findViewHolderForAdapterPosition(0)!!.itemView
+            stalkerFavCard.onFocusChangeListener?.onFocusChange(stalkerFavCard, true)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(1.03f, stalkerFavCard.scaleX, 0.02f)
+            assertEquals(1.03f, stalkerFavCard.scaleY, 0.02f)
         } finally {
             controller.pause().stop().destroy()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
@@ -9361,25 +9449,41 @@ class ExampleRobolectricTest {
         val noScheme = "cdn.zentv.app/logos/channel.png"
         assertEquals("https://cdn.zentv.app/logos/channel.png", com.example.data.image.TvImageLoader.normalizeImageUrl(noScheme))
 
-        // 2. Verify AdaptiveSquircleLogoLayout
+        // 2. Verify AdaptiveSquircleLogoLayout uses BitmapShader fast path & adapts squircle to artwork ratio without resizing outer bounds
         val layout = com.example.ui.util.AdaptiveSquircleLogoLayout(context)
+        val wideBmp = android.graphics.Bitmap.createBitmap(200, 100, android.graphics.Bitmap.Config.ARGB_8888)
+        wideBmp.eraseColor(0xFFFFFFFF.toInt())
         val iv = ImageView(context).apply {
             id = R.id.iv_channel_logo
-            // Set 2:1 wide drawable
-            setImageDrawable(android.graphics.drawable.ColorDrawable(0xFFFFFFFF.toInt()).apply {
-                setBounds(0, 0, 200, 100)
-            })
+            setImageDrawable(android.graphics.drawable.BitmapDrawable(context.resources, wideBmp))
         }
-        layout.addView(iv, FrameLayout.LayoutParams(100, 100))
+        layout.addView(iv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
-        val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY)
-        val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY)
+        val boxPx = (108f * context.resources.displayMetrics.density).toInt()
+        val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(boxPx, android.view.View.MeasureSpec.EXACTLY)
+        val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(boxPx, android.view.View.MeasureSpec.EXACTLY)
         layout.measure(wSpec, hSpec)
         layout.layout(0, 0, layout.measuredWidth, layout.measuredHeight)
+        layout.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(boxPx, boxPx, android.graphics.Bitmap.Config.ARGB_8888)))
 
-        // Measured width and height should be positive and bounded by max size (108dp)
-        assertTrue(layout.measuredWidth > 0)
-        assertTrue(layout.measuredHeight > 0)
+        assertEquals(boxPx, layout.measuredWidth)
+        assertEquals(boxPx, layout.measuredHeight)
+        assertTrue("BitmapDrawable must use anti-aliased BitmapShader fast path", layout.isUsingShaderFastPath())
+        val boundsWide = layout.getComputedSquircleBounds()
+        assertTrue("2:1 wide logo must yield wide squircle bounds (${boundsWide.width()}x${boundsWide.height()})", boundsWide.width() > boundsWide.height() * 1.8f)
+
+        // Transparent bitmap with empty top/bottom padding should trim to wide artwork ratio
+        val paddedBmp = android.graphics.Bitmap.createBitmap(160, 160, android.graphics.Bitmap.Config.ARGB_8888)
+        val padCanvas = android.graphics.Canvas(paddedBmp)
+        val paint = android.graphics.Paint().apply { color = 0xFFFF0000.toInt() }
+        padCanvas.drawRect(0f, 45f, 160f, 115f, paint)
+        iv.setImageDrawable(android.graphics.drawable.BitmapDrawable(context.resources, paddedBmp))
+        layout.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(boxPx, boxPx, android.graphics.Bitmap.Config.ARGB_8888)))
+        val boundsTrimmed = layout.getComputedSquircleBounds()
+        assertTrue(
+            "Transparent padding should be trimmed so squircle adapts wider (${boundsTrimmed.width()}x${boundsTrimmed.height()})",
+            boundsTrimmed.width() > boundsTrimmed.height() * 1.4f
+        )
 
         // 3. Verify channel bar drawable corner radius is 20dp (matching favorite categories)
         val favBarDrawable = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.bg_card_channel_fav)

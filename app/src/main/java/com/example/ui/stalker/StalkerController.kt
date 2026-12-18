@@ -56,6 +56,7 @@ class StalkerController(
     private val onTopBarUpdate: () -> Unit,
     private val onBadgeUpdate: (String?) -> Unit,
     private val onOpenFromFavorites: () -> Unit,
+    private val onContentFocusReady: (() -> Unit)? = null,
     private val onReturnToFavorites: () -> Unit,
     private val onFavoritesDirty: () -> Unit,
     private val onStateChanged: (() -> Unit)? = null,
@@ -821,6 +822,7 @@ class StalkerController(
                     layoutEmpty.visibility = View.VISIBLE
                     rvStalker.visibility = View.GONE
                     adapter.submitList(emptyList())
+                    onContentFocusReady?.invoke()
                 } else {
                     layoutEmpty.visibility = View.GONE
                     rvStalker.visibility = View.VISIBLE
@@ -849,7 +851,10 @@ class StalkerController(
                                     rvStalker.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
                                         ?: rvStalker.requestFocus()
                                 }
+                                onContentFocusReady?.invoke()
                             }
+                        } else {
+                            onContentFocusReady?.invoke()
                         }
                     }
                 }
@@ -1327,6 +1332,10 @@ class StalkerController(
             layoutEmpty.visibility = View.VISIBLE
             rvStalker.visibility = View.GONE
             adapter.submitList(emptyList())
+            if (focusGrid) {
+                topBarTargetProvider?.invoke()?.requestFocus()
+            }
+            onContentFocusReady?.invoke()
             return
         }
         layoutEmpty.visibility = View.GONE
@@ -1335,6 +1344,7 @@ class StalkerController(
         adapter.submitList(rows) {
             resetAndTriggerInitialPosterPreload()
             if (expectedGen != loadGeneration || activity.isFinishing || activity.isDestroyed) {
+                onContentFocusReady?.invoke()
                 return@submitList
             }
             val targetPos = when {
@@ -1347,16 +1357,18 @@ class StalkerController(
             if ((focusGrid || restoreId != null || restoreScrollPos >= 0) && rvStalker.isAttachedToWindow) {
                 rvStalker.scrollToPosition(targetPos)
                 rvStalker.post {
-                    if (expectedGen != loadGeneration ||
-                        activity.isFinishing ||
-                        activity.isDestroyed ||
-                        !rvStalker.isAttachedToWindow
+                    if (expectedGen == loadGeneration &&
+                        !activity.isFinishing &&
+                        !activity.isDestroyed &&
+                        rvStalker.isAttachedToWindow
                     ) {
-                        return@post
+                        rvStalker.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
+                            ?: rvStalker.requestFocus()
                     }
-                    rvStalker.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
-                        ?: rvStalker.requestFocus()
+                    onContentFocusReady?.invoke()
                 }
+            } else {
+                onContentFocusReady?.invoke()
             }
         }
     }
@@ -1602,6 +1614,7 @@ class StalkerController(
                 layoutEmpty.visibility = View.VISIBLE
                 rvStalker.visibility = View.GONE
                 adapter.submitList(emptyList())
+                onContentFocusReady?.invoke()
             } else {
                 layoutEmpty.visibility = View.GONE
                 rvStalker.visibility = View.VISIBLE
@@ -1614,6 +1627,7 @@ class StalkerController(
                             rvStalker.requestFocus()
                         }
                     }
+                    onContentFocusReady?.invoke()
                 }
             }
         }
@@ -2703,6 +2717,10 @@ class StalkerController(
                 layoutEmpty.visibility = View.VISIBLE
                 rvStalker.visibility = View.GONE
                 adapter.submitList(emptyList())
+                if (focusGrid) {
+                    topBarTargetProvider?.invoke()?.requestFocus()
+                }
+                onContentFocusReady?.invoke()
             } else {
                 layoutEmpty.visibility = View.GONE
                 rvStalker.visibility = View.VISIBLE
@@ -2733,8 +2751,13 @@ class StalkerController(
                                     rvStalker.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
                                         ?: rvStalker.requestFocus()
                                 }
+                                onContentFocusReady?.invoke()
                             }
+                        } else {
+                            onContentFocusReady?.invoke()
                         }
+                    } else {
+                        onContentFocusReady?.invoke()
                     }
                 }
             }

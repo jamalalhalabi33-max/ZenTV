@@ -249,11 +249,11 @@ class FavoritesAdapter(
             val isTv = MobileScreenHelper.isTelevisionDevice(itemView.context)
             FocusUtils.applyFocusHighlight(
                 itemView,
-                scale = if (isTv) 1.05f else 1.0f,
-                elevationDp = if (isTv) 12f else 0f,
+                scale = if (isTv) 1.03f else 1.0f,
+                elevationDp = if (isTv) 10f else 0f,
                 duration = 150L,
                 childView = if (isTv) tvName else null,
-                childScale = if (isTv) 1.2f else 1.0f
+                childScale = if (isTv) 1.1f else 1.0f
             )
             FocusUtils.applyPressFeedback(itemView)
             itemView.isLongClickable = true
@@ -360,8 +360,8 @@ class FavoritesAdapter(
             val isTv = MobileScreenHelper.isTelevisionDevice(cardRoot.context)
             FocusUtils.applyFocusHighlight(
                 cardRoot,
-                scale = if (isTv) 1.05f else 1.0f,
-                elevationDp = if (isTv) 12f else 0f,
+                scale = if (isTv) 1.03f else 1.0f,
+                elevationDp = if (isTv) 10f else 0f,
                 duration = 150L
             )
             FocusUtils.applyPressFeedback(cardRoot)
@@ -483,8 +483,8 @@ class FavoritesAdapter(
             val isTv = MobileScreenHelper.isTelevisionDevice(cardRoot.context)
             FocusUtils.applyFocusHighlight(
                 cardRoot,
-                scale = if (isTv) 1.05f else 1.0f,
-                elevationDp = if (isTv) 12f else 0f,
+                scale = if (isTv) 1.03f else 1.0f,
+                elevationDp = if (isTv) 10f else 0f,
                 duration = 150L
             )
             FocusUtils.applyPressFeedback(cardRoot)
