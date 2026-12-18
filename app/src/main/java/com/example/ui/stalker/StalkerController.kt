@@ -3323,30 +3323,41 @@ class StalkerController(
         }
     }
 
-    fun deletePortalPublic(portal: StalkerPortal) = deletePortal(portal)
+    fun deletePortalPublic(portal: StalkerPortal, onFinished: (() -> Unit)? = null) =
+        deletePortal(portal, notifyReload = (onFinished == null), onFinished = onFinished)
 
     fun showRenamePortalDialogPublic(portal: StalkerPortal) = showRenamePortalDialog(portal)
 
-    private fun deletePortal(portal: StalkerPortal) {
+    private fun deletePortal(
+        portal: StalkerPortal,
+        notifyReload: Boolean = true,
+        onFinished: (() -> Unit)? = null
+    ) {
         activity.lifecycleScope.launch {
-            val removedLogos = withContext(Dispatchers.IO) {
-                db.deleteStalkerPortal(portal.id)
-            }
-            portalFavoriteIdsCache.remove(portal.id)
-            withContext(Dispatchers.IO) {
-                val loader = TvImageLoader.get(activity)
-                for (logo in removedLogos) {
-                    if (!db.isLogoUrlStillReferencedInFavorites(logo)) {
-                        loader.evictLogo(logo, deletePermanent = true, context = activity)
+            try {
+                val removedLogos = withContext(Dispatchers.IO) {
+                    db.deleteStalkerPortal(portal.id)
+                }
+                portalFavoriteIdsCache.remove(portal.id)
+                withContext(Dispatchers.IO) {
+                    val loader = TvImageLoader.get(activity)
+                    for (logo in removedLogos) {
+                        if (!db.isLogoUrlStillReferencedInFavorites(logo)) {
+                            loader.evictLogo(logo, deletePermanent = true, context = activity)
+                        }
                     }
                 }
-            }
-            cachedPortals = null
-            onFavoritesDirty()
-            if (unifiedHomeMode) {
-                onPortalsChanged?.invoke(null)
-            } else {
-                loadPortals(focusGrid = true)
+                cachedPortals = null
+                onFavoritesDirty()
+                if (notifyReload) {
+                    if (unifiedHomeMode) {
+                        onPortalsChanged?.invoke(null)
+                    } else {
+                        loadPortals(focusGrid = true)
+                    }
+                }
+            } finally {
+                onFinished?.invoke()
             }
         }
     }

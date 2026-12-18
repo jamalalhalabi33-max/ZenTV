@@ -50,9 +50,10 @@ class PlaylistAdapter(
 
         init {
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
-            FocusUtils.applyPressFeedback(itemView)
+            FocusUtils.applyPressFeedback(itemView, pressScale = 0.97f)
             FocusUtils.applyFocusHighlight(btnDelete, scale = 1.0f, elevationDp = 0f)
-            FocusUtils.applyPressFeedback(btnDelete)
+            FocusUtils.applyPressFeedback(btnDelete, pressScale = 0.90f)
+            FocusUtils.applyDpadPressFeedback(btnDelete, pressFactor = 0.90f)
 
             itemView.setOnClickListener {
                 boundPlaylist?.let(onPlaylistClick)
@@ -63,7 +64,8 @@ class PlaylistAdapter(
                 true
             }
 
-            itemView.setOnKeyListener { _, keyCode, event ->
+            itemView.setOnKeyListener { v, keyCode, event ->
+                FocusUtils.handleDpadPress(v, keyCode, event, pressFactor = 0.97f, restingScale = 1.0f)
                 if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         if (event.repeatCount == 0) event.startTracking()

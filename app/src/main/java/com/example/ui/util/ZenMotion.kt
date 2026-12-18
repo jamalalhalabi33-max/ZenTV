@@ -1128,6 +1128,212 @@ object ZenMotion {
     }
 
     /**
+     * Zero-FBO Apple hierarchical push-open animation for entering a Favorite Category
+     * (tuned for Mali-450 / 1GB RAM: pure translation + tiny scale + alpha, no hardware layer alloc).
+     */
+    fun animateDrillOpen(view: View?, isTv: Boolean) {
+        if (view == null) return
+        cancelViewZeroScale(view)
+        view.animate().cancel()
+        val shiftPx = (if (isTv) 14f else 18f) * view.resources.displayMetrics.density
+        val startScale = if (isTv) 0.985f else 0.975f
+        val startAlpha = if (isTv) 0.35f else 0.2f
+        val durMs = if (isTv) 220L else 250L
+        view.translationX = shiftPx
+        view.translationY = 0f
+        view.scaleX = startScale
+        view.scaleY = startScale
+        view.alpha = startAlpha
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            view.animate()
+                .translationX(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .alpha(1f)
+                .setDuration(durMs)
+                .setInterpolator(SPRING_APPLE_GLIDE_INTERPOLATOR)
+                .withEndAction {
+                    view.translationX = 0f
+                    view.scaleX = 1f
+                    view.scaleY = 1f
+                    view.alpha = 1f
+                }
+                .start()
+        } else {
+            var handleRef: ZeroScaleAnimHandle? = null
+            val handle = animateZeroScale(
+                durationMs = durMs,
+                interpolator = SPRING_APPLE_GLIDE_INTERPOLATOR,
+                onUpdate = { _, p ->
+                    view.translationX = shiftPx * (1f - p)
+                    val s = startScale + (1f - startScale) * p
+                    view.scaleX = s
+                    view.scaleY = s
+                    view.alpha = (startAlpha + (1f - startAlpha) * p).coerceIn(0f, 1f)
+                },
+                onEnd = {
+                    view.translationX = 0f
+                    view.scaleX = 1f
+                    view.scaleY = 1f
+                    view.alpha = 1f
+                    handleRef?.let { clearViewZeroScaleIfSame(view, it) }
+                },
+                onCancel = {
+                    view.translationX = 0f
+                    view.scaleX = 1f
+                    view.scaleY = 1f
+                    view.alpha = 1f
+                }
+            )
+            handleRef = handle
+            trackViewZeroScale(view, handle)
+        }
+    }
+
+    /**
+     * Zero-FBO Apple hierarchical pop-back animation when closing a Favorite Category back to Favorites.
+     */
+    fun animateDrillClose(view: View?, isTv: Boolean) {
+        if (view == null) return
+        cancelViewZeroScale(view)
+        view.animate().cancel()
+        val shiftPx = -(if (isTv) 12f else 16f) * view.resources.displayMetrics.density
+        val startAlpha = if (isTv) 0.45f else 0.35f
+        val durMs = if (isTv) 200L else 230L
+        view.translationX = shiftPx
+        view.translationY = 0f
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.alpha = startAlpha
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            view.animate()
+                .translationX(0f)
+                .alpha(1f)
+                .setDuration(durMs)
+                .setInterpolator(SPRING_APPLE_GLIDE_INTERPOLATOR)
+                .withEndAction {
+                    view.translationX = 0f
+                    view.alpha = 1f
+                }
+                .start()
+        } else {
+            var handleRef: ZeroScaleAnimHandle? = null
+            val handle = animateZeroScale(
+                durationMs = durMs,
+                interpolator = SPRING_APPLE_GLIDE_INTERPOLATOR,
+                onUpdate = { _, p ->
+                    view.translationX = shiftPx * (1f - p)
+                    view.alpha = (startAlpha + (1f - startAlpha) * p).coerceIn(0f, 1f)
+                },
+                onEnd = {
+                    view.translationX = 0f
+                    view.alpha = 1f
+                    handleRef?.let { clearViewZeroScaleIfSame(view, it) }
+                },
+                onCancel = {
+                    view.translationX = 0f
+                    view.alpha = 1f
+                }
+            )
+            handleRef = handle
+            trackViewZeroScale(view, handle)
+        }
+    }
+
+    /**
+     * Crisp Apple glide-in for the back button when entering a category or favorite folder.
+     */
+    fun animateButtonPopIn(view: View?) {
+        if (view == null || view.visibility != View.VISIBLE) return
+        cancelViewZeroScale(view)
+        view.animate().cancel()
+        val shiftPx = -8f * view.resources.displayMetrics.density
+        view.translationX = shiftPx
+        view.alpha = 0f
+        val durMs = 180L
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            view.animate()
+                .translationX(0f)
+                .alpha(1f)
+                .setDuration(durMs)
+                .setInterpolator(SPRING_SNAPPY_INTERPOLATOR)
+                .withEndAction {
+                    view.translationX = 0f
+                    view.alpha = 1f
+                }
+                .start()
+        } else {
+            var handleRef: ZeroScaleAnimHandle? = null
+            val handle = animateZeroScale(
+                durationMs = durMs,
+                interpolator = SPRING_SNAPPY_INTERPOLATOR,
+                onUpdate = { _, p ->
+                    view.translationX = shiftPx * (1f - p)
+                    view.alpha = p.coerceIn(0f, 1f)
+                },
+                onEnd = {
+                    view.translationX = 0f
+                    view.alpha = 1f
+                    handleRef?.let { clearViewZeroScaleIfSame(view, it) }
+                },
+                onCancel = {
+                    view.translationX = 0f
+                    view.alpha = 1f
+                }
+            )
+            handleRef = handle
+            trackViewZeroScale(view, handle)
+        }
+    }
+
+    /**
+     * Tiny Apple spring settle nudge for TV/Landscape sidebar icons on selection change.
+     * Animates only scale on a tiny 22dp vector icon (zero layout pass, zero FBO cost).
+     */
+    fun animateNavIconNudge(icon: View?) {
+        if (icon == null) return
+        cancelViewZeroScale(icon)
+        icon.animate().cancel()
+        icon.scaleX = 0.88f
+        icon.scaleY = 0.88f
+        val durMs = 220L
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            icon.animate()
+                .scaleX(1.0f)
+                .scaleY(1.0f)
+                .setDuration(durMs)
+                .setInterpolator(SPRING_SNAPPY_INTERPOLATOR)
+                .withEndAction {
+                    icon.scaleX = 1.0f
+                    icon.scaleY = 1.0f
+                }
+                .start()
+        } else {
+            var handleRef: ZeroScaleAnimHandle? = null
+            val handle = animateZeroScale(
+                durationMs = durMs,
+                interpolator = SPRING_SNAPPY_INTERPOLATOR,
+                onUpdate = { _, p ->
+                    val s = 0.88f + 0.12f * p
+                    icon.scaleX = s
+                    icon.scaleY = s
+                },
+                onEnd = {
+                    icon.scaleX = 1.0f
+                    icon.scaleY = 1.0f
+                    handleRef?.let { clearViewZeroScaleIfSame(icon, it) }
+                },
+                onCancel = {
+                    icon.scaleX = 1.0f
+                    icon.scaleY = 1.0f
+                }
+            )
+            handleRef = handle
+            trackViewZeroScale(icon, handle)
+        }
+    }
+
+    /**
      * Helper to attach a one-shot end/cancel cleanup cleanly.
      */
     inline fun Animator.onFinishOrCancel(crossinline block: () -> Unit) {

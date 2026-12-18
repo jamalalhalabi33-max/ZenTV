@@ -9493,4 +9493,106 @@ class ExampleRobolectricTest {
             assertEquals(expectedRadiusPx, favBarDrawable.cornerRadius, 1.0f)
         }
     }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun `Lightweight Apple spring animations run zero-FBO for TV sidebar delete-move drill and D-pad press`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            // 1. rvPlaylists uses ZenLightweightMoveItemAnimator with zero change-flicker animations
+            val rvPlaylists = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_playlists)
+            assertTrue(
+                "rv_playlists must use ZenLightweightMoveItemAnimator",
+                rvPlaylists.itemAnimator is com.example.ui.util.ZenLightweightMoveItemAnimator
+            )
+            val animator = rvPlaylists.itemAnimator as com.example.ui.util.ZenLightweightMoveItemAnimator
+            assertFalse(animator.supportsChangeAnimations)
+
+            // 2. Verify animator remove + move reset all transforms cleanly (zero stuck invisible/shifted cards)
+            val testAnimator = com.example.ui.util.ZenLightweightMoveItemAnimator()
+            val fakeParent = android.widget.FrameLayout(activity)
+            val cardA = android.view.View(activity)
+            val cardB = android.view.View(activity)
+            fakeParent.addView(cardA)
+            fakeParent.addView(cardB)
+            val vhA = object : androidx.recyclerview.widget.RecyclerView.ViewHolder(cardA) {}
+            val vhB = object : androidx.recyclerview.widget.RecyclerView.ViewHolder(cardB) {}
+            assertTrue(testAnimator.animateRemove(vhA))
+            assertTrue(testAnimator.animateMove(vhB, 0, 120, 0, 0))
+            testAnimator.runPendingAnimations()
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(350))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            testAnimator.endAnimations()
+            assertEquals(1f, cardA.alpha, 0.01f)
+            assertEquals(1f, cardA.scaleX, 0.01f)
+            assertEquals(0f, cardB.translationY, 0.01f)
+
+            // 3. Verify TV gliding sidebar pills never allocate LAYER_TYPE_HARDWARE FBOs
+            val slidingPill = activity.findViewById<android.view.View>(R.id.v_nav_sliding_pill)
+            val focusPill = activity.findViewById<android.view.View>(R.id.v_nav_focus_pill)
+            assertEquals(android.view.View.LAYER_TYPE_NONE, slidingPill.layerType)
+            assertEquals(android.view.View.LAYER_TYPE_NONE, focusPill.layerType)
+
+            // 4. Verify Drill Open / Close & Back button pop-in settle cleanly with zero FBO layer
+            val drillTarget = android.view.View(activity)
+            com.example.ui.util.ZenMotion.animateDrillOpen(drillTarget, isTv = true)
+            assertEquals(android.view.View.LAYER_TYPE_NONE, drillTarget.layerType)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(300))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(0f, drillTarget.translationX, 0.01f)
+            assertEquals(1f, drillTarget.scaleX, 0.01f)
+            assertEquals(1f, drillTarget.alpha, 0.01f)
+
+            com.example.ui.util.ZenMotion.animateDrillClose(drillTarget, isTv = true)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(300))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(0f, drillTarget.translationX, 0.01f)
+            assertEquals(1f, drillTarget.alpha, 0.01f)
+
+            // 5. Verify D-pad press squish preserves 1.03x resting focus scale on TV favorite cards
+            val decor = activity.window.decorView as android.view.ViewGroup
+            val favCard = android.view.View(activity).apply {
+                isFocusable = true
+                isFocusableInTouchMode = false
+                isClickable = true
+                scaleX = 1.03f
+                scaleY = 1.03f
+            }
+            decor.addView(favCard)
+            try {
+                assertTrue(favCard.requestFocus())
+                com.example.ui.util.FocusUtils.handleDpadPress(
+                    favCard,
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                    android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_CENTER),
+                    pressFactor = 0.96f,
+                    restingScale = 1.03f
+                )
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(100))
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                assertTrue("Pressed TV card must squish below resting 1.03x", favCard.scaleX < 1.02f)
+
+                com.example.ui.util.FocusUtils.handleDpadPress(
+                    favCard,
+                    android.view.KeyEvent.KEYCODE_DPAD_CENTER,
+                    android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_CENTER),
+                    pressFactor = 0.96f,
+                    restingScale = 1.03f
+                )
+                org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(260))
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                assertEquals(1.03f, favCard.scaleX, 0.015f)
+                assertEquals(1.03f, favCard.scaleY, 0.015f)
+            } finally {
+                decor.removeView(favCard)
+            }
+        } finally {
+            controller.pause().stop().destroy()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+    }
 }

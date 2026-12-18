@@ -57,7 +57,13 @@ object FocusUtils {
         }
 
         val density = view.resources.displayMetrics.density
-        val elevationPx = elevationDp * density
+        // Cap dynamic focus shadow blur at 6dp to preserve Z-sorting above neighbors while staying 60fps on Mali-450
+        val effectiveElevationDp = if (elevationDp > 0f && MobileScreenHelper.isTelevisionDevice(view.context)) {
+            elevationDp.coerceAtMost(6f)
+        } else {
+            elevationDp
+        }
+        val elevationPx = effectiveElevationDp * density
 
         view.setOnFocusChangeListener { v, hasFocus ->
             val targetDur = duration
@@ -123,9 +129,9 @@ object FocusUtils {
     }
 
     /**
-     * Tactile touch/click squish effect that cancels cleanly during fast touch scrolling/flings.
+     * Tactile Apple spring touch/click squish that cancels cleanly during fast scrolling/flings.
      */
-    fun applyPressFeedback(view: View) {
+    fun applyPressFeedback(view: View, pressScale: Float = 0.96f) {
         if (MobileScreenHelper.isTelevisionDevice(view.context)) return
         val touchSlop = getTouchSlop(view)
         var downX = 0f
@@ -150,14 +156,14 @@ object FocusUtils {
                     val downInterp = ZenMotion.uiInterpolator(preferDecelerate = false)
                     if (ValueAnimator.areAnimatorsEnabled()) {
                         v.animate()
-                            .scaleX(0.98f)
-                            .scaleY(0.98f)
-                            .setDuration(80L)
+                            .scaleX(pressScale)
+                            .scaleY(pressScale)
+                            .setDuration(75L)
                             .setInterpolator(downInterp)
                             .start()
                     } else {
                         v.animate().cancel()
-                        animateScaleAndZZeroScale(v, 0.98f, v.translationZ, 80L, downInterp)
+                        animateScaleAndZZeroScale(v, pressScale, v.translationZ, 75L, downInterp)
                     }
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -181,12 +187,12 @@ object FocusUtils {
                             v.animate()
                                 .scaleX(1.0f)
                                 .scaleY(1.0f)
-                                .setDuration(180L)
+                                .setDuration(200L)
                                 .setInterpolator(upInterp)
                                 .start()
                         } else {
                             v.animate().cancel()
-                            animateScaleAndZZeroScale(v, 1.0f, v.translationZ, 180L, upInterp)
+                            animateScaleAndZZeroScale(v, 1.0f, v.translationZ, 200L, upInterp)
                         }
                     } else if (v.scaleX != 1.0f || v.scaleY != 1.0f) {
                         ZenMotion.cancelViewZeroScale(v)
@@ -200,40 +206,59 @@ object FocusUtils {
         }
     }
 
-    fun applyDpadPressFeedback(view: View) {
-        view.setOnKeyListener { v, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
-                when (event.action) {
-                    KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0 && v.isClickable) {
-                        val downInterp = ZenMotion.uiInterpolator(preferDecelerate = false)
-                        if (ValueAnimator.areAnimatorsEnabled()) {
-                            v.animate()
-                                .scaleX(0.98f)
-                                .scaleY(0.98f)
-                                .setDuration(80L)
-                                .setInterpolator(downInterp)
-                                .start()
-                        } else {
-                            v.animate().cancel()
-                            animateScaleAndZZeroScale(v, 0.98f, v.translationZ, 80L, downInterp)
-                        }
-                    }
-                    KeyEvent.ACTION_UP -> {
-                        val upInterp = ZenMotion.snappyInterpolator()
-                        if (ValueAnimator.areAnimatorsEnabled()) {
-                            v.animate()
-                                .scaleX(1.0f)
-                                .scaleY(1.0f)
-                                .setDuration(180L)
-                                .setInterpolator(upInterp)
-                                .start()
-                        } else {
-                            v.animate().cancel()
-                            animateScaleAndZZeroScale(v, 1.0f, v.translationZ, 180L, upInterp)
-                        }
-                    }
+    /**
+     * Composable TV D-pad press squish helper for views that already define an OnKeyListener
+     * (e.g. cards with long-press tracking). Always preserves the view's focused restingScale.
+     */
+    fun handleDpadPress(
+        view: View,
+        keyCode: Int,
+        event: KeyEvent,
+        pressFactor: Float = 0.96f,
+        restingScale: Float = 1.0f
+    ) {
+        if (keyCode != KeyEvent.KEYCODE_DPAD_CENTER && keyCode != KeyEvent.KEYCODE_ENTER) return
+        when (event.action) {
+            KeyEvent.ACTION_DOWN -> if (event.repeatCount == 0 && view.isClickable) {
+                val targetDown = restingScale * pressFactor
+                val downInterp = ZenMotion.uiInterpolator(preferDecelerate = false)
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    view.animate()
+                        .scaleX(targetDown)
+                        .scaleY(targetDown)
+                        .setDuration(75L)
+                        .setInterpolator(downInterp)
+                        .start()
+                } else {
+                    view.animate().cancel()
+                    animateScaleAndZZeroScale(view, targetDown, view.translationZ, 75L, downInterp)
                 }
             }
+            KeyEvent.ACTION_UP -> {
+                val targetUp = if (view.hasFocus()) restingScale else 1.0f
+                val upInterp = ZenMotion.snappyInterpolator()
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    view.animate()
+                        .scaleX(targetUp)
+                        .scaleY(targetUp)
+                        .setDuration(200L)
+                        .setInterpolator(upInterp)
+                        .start()
+                } else {
+                    view.animate().cancel()
+                    animateScaleAndZZeroScale(view, targetUp, view.translationZ, 200L, upInterp)
+                }
+            }
+        }
+    }
+
+    fun applyDpadPressFeedback(
+        view: View,
+        pressFactor: Float = 0.95f,
+        restingScaleProvider: () -> Float = { 1.0f }
+    ) {
+        view.setOnKeyListener { v, keyCode, event ->
+            handleDpadPress(v, keyCode, event, pressFactor, restingScaleProvider())
             false
         }
     }

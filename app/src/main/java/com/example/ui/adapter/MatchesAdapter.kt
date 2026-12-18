@@ -178,7 +178,8 @@ class MatchesAdapter(
 
         init {
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
-            FocusUtils.applyPressFeedback(itemView)
+            FocusUtils.applyPressFeedback(itemView, pressScale = 0.97f)
+            FocusUtils.applyDpadPressFeedback(itemView, pressFactor = 0.97f)
         }
 
         private fun dp(v: Float): Int = (v * density).toInt()

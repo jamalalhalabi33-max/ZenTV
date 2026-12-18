@@ -141,7 +141,8 @@ class CategoryAdapter(
                 true
             }
 
-            itemView.setOnKeyListener { _, keyCode, event ->
+            itemView.setOnKeyListener { v, keyCode, event ->
+                FocusUtils.handleDpadPress(v, keyCode, event, pressFactor = 0.96f, restingScale = 1.0f)
                 if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         if (event.repeatCount == 0) {
