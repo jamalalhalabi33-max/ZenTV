@@ -22,13 +22,13 @@
         android:gravity="center_horizontal"
         android:orientation="vertical">
 
-        <!-- 2X BIGGER LOGO CONTAINER (108dp vs 54dp) -->
-        <FrameLayout
+        <!-- ADAPTIVE APPLE SQUIRCLE LOGO CONTAINER (MAX 108dp x 108dp) -->
+        <com.example.ui.util.AdaptiveSquircleLogoLayout
             android:id="@+id/fl_logo_container"
             android:layout_width="108dp"
             android:layout_height="108dp"
-            android:background="@drawable/bg_channel_logo_vignette"
-            android:padding="8dp">
+            android:layout_gravity="center_horizontal"
+            android:padding="3dp">
 
             <ImageView
                 android:id="@+id/iv_channel_logo"
@@ -37,7 +37,7 @@
                 android:contentDescription="Channel Logo"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_tv_placeholder" />
-        </FrameLayout>
+        </com.example.ui.util.AdaptiveSquircleLogoLayout>
 
         <!-- CENTERED READABLE CHANNEL NAME -->
         <TextView

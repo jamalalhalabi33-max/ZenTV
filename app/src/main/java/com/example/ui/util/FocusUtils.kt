@@ -47,9 +47,11 @@ object FocusUtils {
         view: View,
         scale: Float = 1.0f,
         elevationDp: Float = 0f,
-        duration: Long = 140L
+        duration: Long = 140L,
+        childView: View? = null,
+        childScale: Float = 1.0f
     ) {
-        if (scale == 1.0f && elevationDp == 0f) {
+        if (scale == 1.0f && elevationDp == 0f && (childView == null || childScale == 1.0f)) {
             view.onFocusChangeListener = null
             return
         }
@@ -69,6 +71,14 @@ object FocusUtils {
                         anim.setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
                     }
                     anim.start()
+                    if (childView != null && childScale != 1.0f) {
+                        childView.animate()
+                            .scaleX(childScale)
+                            .scaleY(childScale)
+                            .setDuration(targetDur)
+                            .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
+                            .start()
+                    }
                 } else {
                     v.animate()
                         .scaleX(1.0f)
@@ -77,6 +87,14 @@ object FocusUtils {
                         .setDuration(targetDur)
                         .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = false))
                         .start()
+                    if (childView != null && childScale != 1.0f) {
+                        childView.animate()
+                            .scaleX(1.0f)
+                            .scaleY(1.0f)
+                            .setDuration(targetDur)
+                            .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = false))
+                            .start()
+                    }
                 }
             } else {
                 v.animate().cancel()
@@ -84,6 +102,11 @@ object FocusUtils {
                 val targetZ = if (hasFocus) elevationPx else 0f
                 val interp = ZenMotion.uiInterpolator(preferDecelerate = hasFocus)
                 animateScaleAndZZeroScale(v, targetScale, targetZ, targetDur, interp)
+                if (childView != null && childScale != 1.0f) {
+                    childView.animate().cancel()
+                    val targetChildScale = if (hasFocus) childScale else 1.0f
+                    animateScaleAndZZeroScale(childView, targetChildScale, 0f, targetDur, interp)
+                }
             }
         }
     }

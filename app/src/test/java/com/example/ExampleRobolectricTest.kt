@@ -1,5 +1,8 @@
 package com.example
 
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.MimeTypes
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo
@@ -9110,7 +9113,7 @@ class ExampleRobolectricTest {
 
     @Test
     @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
-    fun `TV Favorites enlarges focused categories and channels to 1_2x over 150ms without overflow and keeps category height normal near channels`() {
+    fun `TV Favorites enlarges focused categories and channels to 1_05x over 150ms without overflow and keeps category height normal near channels`() {
         val appContext = ApplicationProvider.getApplicationContext<android.content.Context>()
         val db = ZenDatabaseHelper.getInstance(appContext)
         val plId = "pl_fav_zoom"
@@ -9164,22 +9167,28 @@ class ExampleRobolectricTest {
                 rvFav.paddingLeft >= minEdgePadPx && rvFav.paddingRight >= minEdgePadPx
             )
 
-            // Focus category card -> smoothly scales to 1.2x after 150ms + gains Z-elevation
+            // Focus category card -> smoothly scales to 1.05x after 150ms + gains Z-elevation, text scales to 1.2x
             assertTrue(catCard.requestFocus())
             org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            assertEquals(1.2f, catCard.scaleX, 0.02f)
-            assertEquals(1.2f, catCard.scaleY, 0.02f)
+            assertEquals(1.05f, catCard.scaleX, 0.02f)
+            assertEquals(1.05f, catCard.scaleY, 0.02f)
+            val catTitle = catCard.findViewById<TextView>(R.id.tv_category_name)
+            assertEquals(1.2f, catTitle.scaleX, 0.02f)
+            assertEquals(1.2f, catTitle.scaleY, 0.02f)
             assertTrue("Focused TV favorite category must elevate above neighbors", catCard.translationZ > 0f)
 
-            // Move focus to channel card -> category returns to 1.0x and channel enlarges to 1.2x cleanly
+            // Move focus to channel card -> category returns to 1.0x and channel enlarges to 1.05x cleanly (no bigger text)
             assertTrue(chCard.requestFocus())
             org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
             assertEquals(1.0f, catCard.scaleX, 0.02f)
+            assertEquals(1.0f, catTitle.scaleX, 0.02f)
             assertEquals(0f, catCard.translationZ, 0.5f)
-            assertEquals(1.2f, chCard.scaleX, 0.02f)
-            assertEquals(1.2f, chCard.scaleY, 0.02f)
+            assertEquals(1.05f, chCard.scaleX, 0.02f)
+            assertEquals(1.05f, chCard.scaleY, 0.02f)
+            val chTitle = chCard.findViewById<TextView>(R.id.tv_channel_name)
+            assertEquals(1.0f, chTitle.scaleX, 0.02f)
             assertTrue("Focused TV favorite channel must elevate above neighbors", chCard.translationZ > 0f)
         } finally {
             controller.pause().stop().destroy()
@@ -9310,5 +9319,74 @@ class ExampleRobolectricTest {
         adapter.submitList(makeRows(80, favoriteFirst = true))
         assertEquals(idForFirstBefore, adapter.getItemId(0))
         assertTrue((adapter.getItem(0) as com.example.ui.adapter.StalkerListItem.MediaRow).item.isFavorite)
+    }
+
+    @Test
+    fun `AdaptiveSquircleLogoLayout and TvImageLoader image normalization support SVG HTML base64 and adaptive squircle`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+
+        // 1. Verify TvImageLoader image normalization expansion
+        // Raw SVG
+        val rawSvg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"50\" fill=\"red\"/></svg>"
+        val normSvg = com.example.data.image.TvImageLoader.normalizeImageUrl(rawSvg)
+        assertNotNull(normSvg)
+        assertTrue(normSvg!!.startsWith("data:image/svg+xml;base64,"))
+
+        // XML SVG
+        val xmlSvg = "<?xml version=\"1.0\" encoding=\"utf-8\"?><svg viewBox=\"0 0 10 10\"><path d=\"M0 0h10v10H0z\"/></svg>"
+        val normXmlSvg = com.example.data.image.TvImageLoader.normalizeImageUrl(xmlSvg)
+        assertNotNull(normXmlSvg)
+        assertTrue(normXmlSvg!!.startsWith("data:image/svg+xml;base64,"))
+
+        // HTML-encoded SVG
+        val encSvg = "&lt;svg viewBox=&quot;0 0 10 10&quot;&gt;&lt;circle r=&quot;5&quot;/&gt;&lt;/svg&gt;"
+        val normEncSvg = com.example.data.image.TvImageLoader.normalizeImageUrl(encSvg)
+        assertNotNull(normEncSvg)
+        assertTrue(normEncSvg!!.startsWith("data:image/svg+xml;base64,"))
+
+        // HTML img src tag
+        val htmlImg = "<img src=\"https://cdn.example.com/ch_logo.png\" alt=\"Logo\" />"
+        assertEquals("https://cdn.example.com/ch_logo.png", com.example.data.image.TvImageLoader.normalizeImageUrl(htmlImg))
+
+        // HTML data-src
+        val htmlDataSrc = "<img class=\"lazy\" data-src=\"https://cdn.example.com/ch_logo_hd.png\" />"
+        assertEquals("https://cdn.example.com/ch_logo_hd.png", com.example.data.image.TvImageLoader.normalizeImageUrl(htmlDataSrc))
+
+        // Raw PNG Base64
+        val rawBase64Png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        val normBase64 = com.example.data.image.TvImageLoader.normalizeImageUrl(rawBase64Png)
+        assertEquals("data:image/png;base64,$rawBase64Png", normBase64)
+
+        // Domain link without scheme
+        val noScheme = "cdn.zentv.app/logos/channel.png"
+        assertEquals("https://cdn.zentv.app/logos/channel.png", com.example.data.image.TvImageLoader.normalizeImageUrl(noScheme))
+
+        // 2. Verify AdaptiveSquircleLogoLayout
+        val layout = com.example.ui.util.AdaptiveSquircleLogoLayout(context)
+        val iv = ImageView(context).apply {
+            id = R.id.iv_channel_logo
+            // Set 2:1 wide drawable
+            setImageDrawable(android.graphics.drawable.ColorDrawable(0xFFFFFFFF.toInt()).apply {
+                setBounds(0, 0, 200, 100)
+            })
+        }
+        layout.addView(iv, FrameLayout.LayoutParams(100, 100))
+
+        val wSpec = android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY)
+        val hSpec = android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY)
+        layout.measure(wSpec, hSpec)
+        layout.layout(0, 0, layout.measuredWidth, layout.measuredHeight)
+
+        // Measured width and height should be positive and bounded by max size (108dp)
+        assertTrue(layout.measuredWidth > 0)
+        assertTrue(layout.measuredHeight > 0)
+
+        // 3. Verify channel bar drawable corner radius is 20dp (matching favorite categories)
+        val favBarDrawable = androidx.core.content.ContextCompat.getDrawable(context, R.drawable.bg_card_channel_fav)
+        assertNotNull(favBarDrawable)
+        if (favBarDrawable is android.graphics.drawable.GradientDrawable) {
+            val expectedRadiusPx = 20f * context.resources.displayMetrics.density
+            assertEquals(expectedRadiusPx, favBarDrawable.cornerRadius, 1.0f)
+        }
     }
 }

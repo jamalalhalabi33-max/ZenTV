@@ -203,6 +203,7 @@ class FavoritesAdapter(
         super.onViewRecycled(holder)
         FocusUtils.clearAnimations(holder.itemView)
         when (holder) {
+            is FavCategoryViewHolder -> holder.recycle()
             is FavChannelViewHolder -> holder.recycle()
             is FavStalkerPosterViewHolder -> holder.recycle()
         }
@@ -248,9 +249,11 @@ class FavoritesAdapter(
             val isTv = MobileScreenHelper.isTelevisionDevice(itemView.context)
             FocusUtils.applyFocusHighlight(
                 itemView,
-                scale = if (isTv) 1.2f else 1.0f,
+                scale = if (isTv) 1.05f else 1.0f,
                 elevationDp = if (isTv) 12f else 0f,
-                duration = 150L
+                duration = 150L,
+                childView = if (isTv) tvName else null,
+                childScale = if (isTv) 1.2f else 1.0f
             )
             FocusUtils.applyPressFeedback(itemView)
             itemView.isLongClickable = true
@@ -328,6 +331,16 @@ class FavoritesAdapter(
             }
             applyPalette(fav.colorKey, isAllChannels = false)
         }
+
+        fun recycle() {
+            boundCategory = null
+            boundStalkerFav = null
+            lastBoundName = null
+            lastVisualSignature = null
+            tvName.animate().cancel()
+            tvName.scaleX = 1.0f
+            tvName.scaleY = 1.0f
+        }
     }
 
     inner class FavChannelViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -347,7 +360,7 @@ class FavoritesAdapter(
             val isTv = MobileScreenHelper.isTelevisionDevice(cardRoot.context)
             FocusUtils.applyFocusHighlight(
                 cardRoot,
-                scale = if (isTv) 1.2f else 1.0f,
+                scale = if (isTv) 1.05f else 1.0f,
                 elevationDp = if (isTv) 12f else 0f,
                 duration = 150L
             )
@@ -470,7 +483,7 @@ class FavoritesAdapter(
             val isTv = MobileScreenHelper.isTelevisionDevice(cardRoot.context)
             FocusUtils.applyFocusHighlight(
                 cardRoot,
-                scale = if (isTv) 1.2f else 1.0f,
+                scale = if (isTv) 1.05f else 1.0f,
                 elevationDp = if (isTv) 12f else 0f,
                 duration = 150L
             )

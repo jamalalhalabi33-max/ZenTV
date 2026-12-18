@@ -346,15 +346,24 @@ class TvImageLoader private constructor(context: Context) {
             }
         }
 
-        private val HTML_IMG_SRC_REGEX = Regex("""src\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+        private val HTML_IMG_SRC_REGEX = Regex(
+            """(?:src|data-src|data-original|data-url|data-lazy-src|data-echo)\s*=\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        private val HTML_SRCSET_REGEX = Regex(
+            """srcset\s*=\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
         private val CSS_URL_REGEX = Regex("""url\(\s*["']?([^"')]+)["']?\s*\)""", RegexOption.IGNORE_CASE)
         private val MD_IMG_REGEX = Regex("""!\[[^\]]*\]\(\s*([^)\s]+)[^)]*\)""")
 
         /**
-         * Normalizes CDN image URLs or pasted HTML/Markdown/CSS image snippets:
-         * - Extracts URL from `<img src="...">`, `url(...)`, or `![...](...)`
-         * - Unescapes `&amp;` / `&#38;` / `&#x2F;`
-         * - Upgrades protocol-relative `//cdn...` to `https://cdn...`
+         * Normalizes CDN image URLs, pasted HTML/Markdown/CSS image snippets, raw SVG, or raw base64:
+         * - Converts raw or embedded SVG markup (<svg ... </svg> or <?xml ... <svg ...) to base64 data URIs
+         * - Extracts URLs from `<img src="...">`, `data-src=`, `srcset=`, `url(...)`, or `![...](...)`
+         * - Unescapes HTML entities (&amp;, &quot;, &#39;, &lt;, &gt;, &#x2F;)
+         * - Detects and prepends data URI schemes for raw Base64 images
+         * - Upgrades protocol-relative `//cdn...` and scheme-less domains to `https://...`
          */
         fun normalizeImageUrl(raw: String?): String? {
             if (raw.isNullOrBlank()) return null
@@ -365,24 +374,101 @@ class TvImageLoader private constructor(context: Context) {
                 .trim()
             if (cleaned.isEmpty()) return null
 
-            val lower = cleaned.lowercase()
-            if (!lower.startsWith("data:image/")) {
-                HTML_IMG_SRC_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { cleaned = it.trim() }
-                    ?: CSS_URL_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { cleaned = it.trim() }
-                    ?: MD_IMG_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { cleaned = it.trim() }
-
+            // 1. Unescape HTML entities if present so encoded HTML/SVG tags or URLs are restored
+            if (cleaned.contains('&')) {
                 cleaned = cleaned
                     .replace("&amp;", "&", ignoreCase = true)
                     .replace("&#38;", "&")
                     .replace("&#x26;", "&", ignoreCase = true)
+                    .replace("&quot;", "\"", ignoreCase = true)
+                    .replace("&#34;", "\"")
+                    .replace("&apos;", "'", ignoreCase = true)
+                    .replace("&#39;", "'")
+                    .replace("&lt;", "<", ignoreCase = true)
+                    .replace("&#60;", "<")
+                    .replace("&gt;", ">", ignoreCase = true)
+                    .replace("&#62;", ">")
                     .replace("&#x2F;", "/", ignoreCase = true)
-                    .replace("\\/", "/")
+                    .replace("&#47;", "/")
                     .trim()
             }
+            cleaned = cleaned.replace("\\/", "/")
 
+            // 2. Direct data URI
+            if (cleaned.startsWith("data:image/", ignoreCase = true)) {
+                return cleaned
+            }
+
+            // 3. Detect raw or embedded SVG markup (<svg ... </svg> or <?xml ... <svg ...)
+            val svgStart = cleaned.indexOf("<svg", ignoreCase = true)
+            val svgEnd = cleaned.lastIndexOf("</svg>", ignoreCase = true)
+            if (svgStart != -1 && svgEnd != -1 && svgEnd > svgStart) {
+                val svgMarkup = cleaned.substring(svgStart, svgEnd + 6).trim()
+                val base64Svg = Base64.encodeToString(svgMarkup.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                return "data:image/svg+xml;base64,$base64Svg"
+            } else if (cleaned.startsWith("<?xml", ignoreCase = true) && cleaned.contains("<svg", ignoreCase = true)) {
+                val base64Svg = Base64.encodeToString(cleaned.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+                return "data:image/svg+xml;base64,$base64Svg"
+            }
+
+            // 4. HTML img tag, markdown, or CSS url
+            val imgSrcMatch = HTML_IMG_SRC_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.trim()
+            if (!imgSrcMatch.isNullOrEmpty()) {
+                cleaned = imgSrcMatch
+            } else {
+                val srcsetMatch = HTML_SRCSET_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.trim()
+                if (!srcsetMatch.isNullOrEmpty()) {
+                    val candidate = srcsetMatch.split(',').lastOrNull()?.trim()?.substringBefore(' ')?.trim()
+                        ?: srcsetMatch.split(',').firstOrNull()?.trim()?.substringBefore(' ')?.trim()
+                    if (!candidate.isNullOrEmpty()) cleaned = candidate
+                } else {
+                    CSS_URL_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { cleaned = it.trim() }
+                        ?: MD_IMG_REGEX.find(cleaned)?.groupValues?.getOrNull(1)?.let { cleaned = it.trim() }
+                }
+            }
+
+            // Clean any residual quotes after HTML attribute extraction
+            cleaned = cleaned.removeSurrounding("\"").removeSurrounding("'").trim()
+
+            // 5. Detect raw Base64 without data URI scheme
+            if (!cleaned.contains("://") && !cleaned.startsWith("//") && cleaned.length >= 24 && !cleaned.contains(' ')) {
+                when {
+                    cleaned.startsWith("PHN2Zy") || cleaned.startsWith("PD94bW") -> {
+                        return "data:image/svg+xml;base64,$cleaned"
+                    }
+                    cleaned.startsWith("iVBORw0KGgo") -> {
+                        return "data:image/png;base64,$cleaned"
+                    }
+                    cleaned.startsWith("/9j/") -> {
+                        return "data:image/jpeg;base64,$cleaned"
+                    }
+                    cleaned.startsWith("R0lGOD") -> {
+                        return "data:image/gif;base64,$cleaned"
+                    }
+                    cleaned.startsWith("UklGR") -> {
+                        return "data:image/webp;base64,$cleaned"
+                    }
+                }
+            }
+
+            // 6. Fix scheme-less or protocol-relative links
             if (cleaned.startsWith("//")) {
                 cleaned = "https:$cleaned"
+            } else if (!cleaned.contains("://") && !cleaned.startsWith("data:") && !cleaned.startsWith("file:")) {
+                val cleanLower = cleaned.lowercase()
+                if (cleanLower.startsWith("www.") ||
+                    cleanLower.startsWith("cdn.") ||
+                    cleanLower.startsWith("images.") ||
+                    cleanLower.startsWith("img.") ||
+                    cleanLower.startsWith("static.") ||
+                    cleanLower.startsWith("upload.wikimedia.org") ||
+                    cleanLower.startsWith("i.imgur.com") ||
+                    cleanLower.matches(Regex("""^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(/.*)?$"""))
+                ) {
+                    cleaned = "https://$cleaned"
+                }
             }
+
             return cleaned.takeIf { it.isNotEmpty() }
         }
 
@@ -416,13 +502,17 @@ class TvImageLoader private constructor(context: Context) {
 
         internal fun isSvgBytes(bytes: ByteArray): Boolean {
             if (bytes.size < 12) return false
-            val head = String(bytes, 0, minOf(bytes.size, 256), Charsets.UTF_8).trimStart().lowercase()
-            return head.startsWith("<svg") || (head.startsWith("<?xml") && head.contains("<svg"))
+            val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8).trimStart().lowercase()
+            return head.startsWith("<svg") ||
+                (head.startsWith("<?xml") && head.contains("<svg")) ||
+                (head.startsWith("<!doctype") && head.contains("<svg")) ||
+                head.contains("<svg")
         }
 
         internal fun isHtmlOrInvalidText(bytes: ByteArray): Boolean {
             if (bytes.isEmpty()) return true
-            val head = String(bytes, 0, minOf(bytes.size, 200), Charsets.UTF_8).trimStart().lowercase()
+            val head = String(bytes, 0, minOf(bytes.size, 512), Charsets.UTF_8).trimStart().lowercase()
+            if (head.contains("<svg")) return false
             return head.startsWith("<!doctype") ||
                 head.startsWith("<html") ||
                 head.startsWith("<head") ||
@@ -472,8 +562,13 @@ class TvImageLoader private constructor(context: Context) {
                 if (pngFile.exists() && pngFile.length() > 16L) {
                     pngFile
                 } else {
-                    val imgFile = File(dir, "$key.img")
-                    if (imgFile.exists() && imgFile.length() > 16L) imgFile else null
+                    val svgFile = File(dir, "$key.svg")
+                    if (svgFile.exists() && svgFile.length() > 16L) {
+                        svgFile
+                    } else {
+                        val imgFile = File(dir, "$key.img")
+                        if (imgFile.exists() && imgFile.length() > 16L) imgFile else null
+                    }
                 }
             }
         }
@@ -967,7 +1062,7 @@ class TvImageLoader private constructor(context: Context) {
             }
         } else if (!requirePng && isSvg) {
             bytesToWrite = rawBytes
-            ext = "img"
+            ext = "svg"
         } else if (!isSvg) {
             // Decode raster bytes safely (JPEG / WebP / GIF / BMP) and normalize to PNG when requirePng=true
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
