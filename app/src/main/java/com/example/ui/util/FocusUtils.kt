@@ -58,12 +58,13 @@ object FocusUtils {
         val elevationPx = elevationDp * density
 
         view.setOnFocusChangeListener { v, hasFocus ->
-            val targetDur = if (hasFocus) 220L else 160L
+            val targetDur = duration
             if (ValueAnimator.areAnimatorsEnabled()) {
                 if (hasFocus) {
                     val anim = v.animate().translationZ(elevationPx).setDuration(targetDur)
                     if (scale != 1.0f) {
-                        anim.scaleX(scale).scaleY(scale).setInterpolator(ZenMotion.snappyInterpolator())
+                        anim.scaleX(scale).scaleY(scale)
+                            .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
                     } else {
                         anim.setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = true))
                     }
@@ -81,11 +82,7 @@ object FocusUtils {
                 v.animate().cancel()
                 val targetScale = if (hasFocus) scale else 1.0f
                 val targetZ = if (hasFocus) elevationPx else 0f
-                val interp = when {
-                    hasFocus && scale != 1.0f -> ZenMotion.snappyInterpolator()
-                    hasFocus -> ZenMotion.uiInterpolator(preferDecelerate = true)
-                    else -> ZenMotion.uiInterpolator(preferDecelerate = false)
-                }
+                val interp = ZenMotion.uiInterpolator(preferDecelerate = hasFocus)
                 animateScaleAndZZeroScale(v, targetScale, targetZ, targetDur, interp)
             }
         }

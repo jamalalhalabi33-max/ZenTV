@@ -8,6 +8,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.example.R
 import com.example.data.image.TvImageLoader
@@ -68,10 +69,13 @@ class StalkerBrowseAdapter(
 
     private val categoryFavoriteOverrides = HashMap<String, Boolean>()
     private val mediaFavoriteOverrides = HashMap<String, Boolean>()
-    private val stableIdMap = HashMap<String, Long>(256)
-    private var nextStableLongId = 1L
     private var attachedRv: RecyclerView? = null
     private var imageHeaders: Map<String, String> = emptyMap()
+    private var nearEndPosted: Boolean = false
+    private val nearEndRunnable = Runnable {
+        nearEndPosted = false
+        onNearEndReached?.invoke()
+    }
 
     @Volatile
     private var isFastScrolling: Boolean = false
@@ -101,14 +105,22 @@ class StalkerBrowseAdapter(
     private fun mediaKey(item: StalkerMediaItem): String =
         "${item.mediaType.name}:${item.kind.name}:${item.id}:${item.seriesNumber}"
 
+    private fun fnv1a64(key: String): Long {
+        var h = -0x340d631b7bdddcdbL
+        for (i in 0 until key.length) {
+            h = h xor key[i].code.toLong()
+            h *= 0x100000001b3L
+        }
+        return if (h == RecyclerView.NO_ID) 1L else h
+    }
+
     fun getItem(position: Int): StalkerListItem = items[position]
 
     override fun getItemCount(): Int = items.size
 
     override fun getItemId(position: Int): Long {
         if (position !in items.indices) return RecyclerView.NO_ID
-        val key = items[position].stableId
-        return stableIdMap.getOrPut(key) { nextStableLongId++ }
+        return fnv1a64(items[position].stableId)
     }
 
     override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
@@ -117,6 +129,8 @@ class StalkerBrowseAdapter(
     }
 
     override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        recyclerView.removeCallbacks(nearEndRunnable)
+        nearEndPosted = false
         if (attachedRv === recyclerView) attachedRv = null
         super.onDetachedFromRecyclerView(recyclerView)
     }
@@ -132,12 +146,58 @@ class StalkerBrowseAdapter(
     fun submitList(newList: List<StalkerListItem>, commitCallback: (() -> Unit)? = null) {
         categoryFavoriteOverrides.clear()
         mediaFavoriteOverrides.clear()
-        if (stableIdMap.size > 4096) {
-            stableIdMap.clear()
+        nearEndPosted = false
+        attachedRv?.removeCallbacks(nearEndRunnable)
+
+        if (items.isEmpty() && newList.isEmpty()) {
+            // Nothing to notify
+        } else if (items.isEmpty()) {
+            items.addAll(newList)
+            notifyItemRangeInserted(0, newList.size)
+        } else if (newList.isEmpty()) {
+            val oldCount = items.size
+            items.clear()
+            notifyItemRangeRemoved(0, oldCount)
+        } else if (items.size <= 400 && newList.size <= 400) {
+            val oldList = ArrayList(items)
+            val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldList.size
+                override fun getNewListSize(): Int = newList.size
+
+                override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                    return oldList[oldItemPosition].stableId == newList[newItemPosition].stableId
+                }
+
+                override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int): Boolean {
+                    val o = oldList[oldItemPosition]
+                    val n = newList[newItemPosition]
+                    if (o != n) return false
+                    if (o is StalkerListItem.MediaRow && n is StalkerListItem.MediaRow) {
+                        return o.item.isFavorite == n.item.isFavorite
+                    }
+                    return true
+                }
+
+                override fun getChangePayload(oldItemPosition: Int, newItemPosition: Int): Any? {
+                    val o = oldList[oldItemPosition]
+                    val n = newList[newItemPosition]
+                    if (o is StalkerListItem.MediaRow && n is StalkerListItem.MediaRow &&
+                        o.item.isFavorite != n.item.isFavorite
+                    ) {
+                        return PAYLOAD_FAV
+                    }
+                    return null
+                }
+            }, false)
+            items.clear()
+            items.addAll(newList)
+            diff.dispatchUpdatesTo(this)
+        } else {
+            items.clear()
+            items.addAll(newList)
+            notifyDataSetChanged()
         }
-        items.clear()
-        items.addAll(newList)
-        notifyDataSetChanged()
+
         if (commitCallback != null) {
             val rv = attachedRv
             if (rv != null) {
@@ -308,8 +368,12 @@ class StalkerBrowseAdapter(
             }
         }
         val nearEnd = onNearEndReached
-        if (nearEnd != null && items.isNotEmpty() && position >= items.size - 8) {
-            attachedRv?.post { nearEnd() }
+        if (nearEnd != null && !nearEndPosted && items.isNotEmpty() && position >= items.size - 8) {
+            val rv = attachedRv
+            if (rv != null) {
+                nearEndPosted = true
+                rv.post(nearEndRunnable)
+            }
         }
     }
 
@@ -423,6 +487,7 @@ class StalkerBrowseAdapter(
         private var lastBoundMediaType: StalkerMediaType? = null
 
         init {
+            tvCount.visibility = View.VISIBLE
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(itemView)
             itemView.isLongClickable = true

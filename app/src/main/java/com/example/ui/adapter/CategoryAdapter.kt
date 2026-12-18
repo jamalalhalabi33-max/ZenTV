@@ -6,7 +6,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
 import android.widget.TextView
-import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
@@ -126,9 +125,9 @@ class CategoryAdapter(
         private var lastBoundName: String? = null
         private var lastBoundAll: Boolean? = null
         private var lastBoundFavorite: Boolean? = null
-        private var lastBoundCount: Int = -1
 
         init {
+            tvCount.visibility = View.GONE
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(itemView)
             itemView.isLongClickable = true
@@ -171,21 +170,12 @@ class CategoryAdapter(
                 lastBoundName = category.name
                 com.example.ui.util.ArabicTypography.setText(tvName, category.name, bold = true)
             }
-            if (lastBoundCount != category.count) {
-                lastBoundCount = category.count
-                tvCount.text = "${category.count} CH"
-            }
-
             val isAllChannels = category.name == allChannelsLabel
             if (lastBoundAll != isAllChannels) {
                 if (isAllChannels) {
                     ivIcon.setImageResource(R.drawable.ic_star_filled)
-                    tvCount.setBackgroundResource(R.drawable.bg_badge_gold)
-                    tvCount.setTextColor(0xFF121212.toInt())
                 } else {
                     ivIcon.setImageResource(R.drawable.ic_nav_playlists)
-                    tvCount.setBackgroundResource(R.drawable.bg_badge)
-                    tvCount.setTextColor(ContextCompat.getColor(itemView.context, R.color.zen_gold))
                 }
             }
 

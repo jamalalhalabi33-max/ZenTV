@@ -352,93 +352,100 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
         if (items.isEmpty() && !replaceExisting) return
         val db = writableDatabase
         val now = System.currentTimeMillis()
-        db.beginTransactionNonExclusive()
-        try {
-            if (items.size > 1000) {
-                try {
-                    db.rawQuery("PRAGMA cache_size = -6000", null).close()
-                } catch (_: Exception) {}
-            }
-            if (replaceExisting) {
-                db.delete(TABLE_STALKER_CATALOG_ITEMS, "context_key = ?", arrayOf(contextKey))
-            }
-            var nextSortOrder = 1L
-            if (!replaceExisting) {
-                val maxCursor = db.rawQuery(
-                    "SELECT COALESCE(MAX(sort_order), 0) FROM $TABLE_STALKER_CATALOG_ITEMS WHERE context_key = ?",
-                    arrayOf(contextKey)
-                )
-                nextSortOrder = maxCursor.use {
-                    if (it.moveToFirst()) it.getLong(0) + 1L else 1L
-                }
-            }
+        val chunkSize = 800
+        val totalToInsert = items.size
+        val insertSql = """
+            INSERT OR IGNORE INTO $TABLE_STALKER_CATALOG_ITEMS (
+                context_key, portal_id, sort_order, item_id, media_type, kind, name, cmd,
+                parent_cmd, logo_url, category_id, year, rating, description, movie_id,
+                season_id, series_numbers, series_number, has_files, stream_id,
+                container_extension, subtitle_url
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """.trimIndent()
 
-            if (items.isNotEmpty()) {
-                val sql = """
-                    INSERT OR IGNORE INTO $TABLE_STALKER_CATALOG_ITEMS (
-                        context_key, portal_id, sort_order, item_id, media_type, kind, name, cmd,
-                        parent_cmd, logo_url, category_id, year, rating, description, movie_id,
-                        season_id, series_numbers, series_number, has_files, stream_id,
-                        container_extension, subtitle_url
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """.trimIndent()
-                val stmt = db.compileStatement(sql)
-                try {
-                    for (item in items) {
-                        stmt.clearBindings()
-                        stmt.bindString(1, contextKey)
-                        stmt.bindString(2, portalId)
-                        stmt.bindLong(3, nextSortOrder++)
-                        stmt.bindString(4, item.id)
-                        stmt.bindString(5, item.mediaType.name)
-                        stmt.bindString(6, item.kind.name)
-                        stmt.bindString(7, item.name)
-                        stmt.bindString(8, item.cmd)
-                        stmt.bindString(9, item.parentCmd)
-                        if (!item.logoUrl.isNullOrBlank()) stmt.bindString(10, item.logoUrl) else stmt.bindNull(10)
-                        stmt.bindString(11, item.categoryId)
-                        stmt.bindString(12, item.year)
-                        stmt.bindString(13, item.rating)
-                        stmt.bindString(14, item.description)
-                        stmt.bindString(15, item.movieId)
-                        stmt.bindString(16, item.seasonId)
-                        stmt.bindString(
-                            17,
-                            if (item.seriesNumbers.isEmpty()) "" else item.seriesNumbers.joinToString(",")
-                        )
-                        stmt.bindLong(18, item.seriesNumber.toLong())
-                        stmt.bindLong(19, if (item.hasFiles) 1L else 0L)
-                        stmt.bindString(20, item.streamId)
-                        stmt.bindString(21, item.containerExtension)
-                        if (!item.subtitleUrl.isNullOrBlank()) stmt.bindString(22, item.subtitleUrl) else stmt.bindNull(22)
-                        stmt.executeInsert()
+        var nextSortOrder = 1L
+        var offset = 0
+        var firstChunk = true
+
+        while (firstChunk || offset < totalToInsert) {
+            val end = minOf(offset + chunkSize, totalToInsert)
+            val isFinalChunk = end >= totalToInsert
+            db.beginTransactionNonExclusive()
+            try {
+                if (firstChunk && replaceExisting) {
+                    db.delete(TABLE_STALKER_CATALOG_ITEMS, "context_key = ?", arrayOf(contextKey))
+                }
+                if (firstChunk && !replaceExisting) {
+                    val maxCursor = db.rawQuery(
+                        "SELECT COALESCE(MAX(sort_order), 0) FROM $TABLE_STALKER_CATALOG_ITEMS WHERE context_key = ?",
+                        arrayOf(contextKey)
+                    )
+                    nextSortOrder = maxCursor.use {
+                        if (it.moveToFirst()) it.getLong(0) + 1L else 1L
                     }
-                } finally {
-                    stmt.close()
                 }
+
+                if (offset < end) {
+                    val stmt = db.compileStatement(insertSql)
+                    try {
+                        for (i in offset until end) {
+                            val item = items[i]
+                            stmt.clearBindings()
+                            stmt.bindString(1, contextKey)
+                            stmt.bindString(2, portalId)
+                            stmt.bindLong(3, nextSortOrder++)
+                            stmt.bindString(4, item.id)
+                            stmt.bindString(5, item.mediaType.name)
+                            stmt.bindString(6, item.kind.name)
+                            stmt.bindString(7, item.name)
+                            stmt.bindString(8, item.cmd)
+                            stmt.bindString(9, item.parentCmd)
+                            if (!item.logoUrl.isNullOrBlank()) stmt.bindString(10, item.logoUrl) else stmt.bindNull(10)
+                            stmt.bindString(11, item.categoryId)
+                            stmt.bindString(12, item.year)
+                            stmt.bindString(13, item.rating)
+                            stmt.bindString(14, item.description)
+                            stmt.bindString(15, item.movieId)
+                            stmt.bindString(16, item.seasonId)
+                            stmt.bindString(
+                                17,
+                                if (item.seriesNumbers.isEmpty()) "" else item.seriesNumbers.joinToString(",")
+                            )
+                            stmt.bindLong(18, item.seriesNumber.toLong())
+                            stmt.bindLong(19, if (item.hasFiles) 1L else 0L)
+                            stmt.bindString(20, item.streamId)
+                            stmt.bindString(21, item.containerExtension)
+                            if (!item.subtitleUrl.isNullOrBlank()) stmt.bindString(22, item.subtitleUrl) else stmt.bindNull(22)
+                            stmt.executeInsert()
+                        }
+                    } finally {
+                        stmt.close()
+                    }
+                }
+
+                val metaCv = android.content.ContentValues().apply {
+                    put("context_key", contextKey)
+                    put("portal_id", portalId)
+                    put("total_items", totalItems)
+                    put("max_page", maxPage.coerceAtLeast(1))
+                    put("is_complete", if (isFinalChunk && isComplete) 1 else 0)
+                    put("updated_at", now)
+                }
+                db.insertWithOnConflict(
+                    TABLE_STALKER_CATALOG_META,
+                    null,
+                    metaCv,
+                    SQLiteDatabase.CONFLICT_REPLACE
+                )
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
             }
 
-            val metaCv = android.content.ContentValues().apply {
-                put("context_key", contextKey)
-                put("portal_id", portalId)
-                put("total_items", totalItems)
-                put("max_page", maxPage.coerceAtLeast(1))
-                put("is_complete", if (isComplete) 1 else 0)
-                put("updated_at", now)
-            }
-            db.insertWithOnConflict(
-                TABLE_STALKER_CATALOG_META,
-                null,
-                metaCv,
-                SQLiteDatabase.CONFLICT_REPLACE
-            )
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
-            if (items.size > 1000) {
-                try {
-                    db.rawQuery("PRAGMA cache_size = -1500", null).close()
-                } catch (_: Exception) {}
+            firstChunk = false
+            offset = end
+            if (!isFinalChunk) {
+                Thread.yield()
             }
         }
         invalidateStalkerSearchCacheForContext(contextKey)

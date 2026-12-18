@@ -83,13 +83,9 @@ class HomeSourceAdapter(
 
     inner class M3uPlaylistViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvName: TextView = itemView.findViewById(R.id.tv_playlist_name)
-        private val tvSub: TextView = itemView.findViewById(R.id.tv_playlist_sub)
-        private val tvCount: TextView = itemView.findViewById(R.id.tv_playlist_count)
         private val btnDelete: ImageButton = itemView.findViewById(R.id.btn_delete_playlist)
         private var boundPlaylist: Playlist? = null
         private var lastBoundName: String? = null
-        private var lastBoundType: String? = null
-        private var lastBoundCount: Int = -1
 
         init {
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
@@ -121,14 +117,6 @@ class HomeSourceAdapter(
             if (lastBoundName != playlist.name) {
                 lastBoundName = playlist.name
                 com.example.ui.util.ArabicTypography.setText(tvName, playlist.name, bold = true)
-            }
-            if (lastBoundType != playlist.sourceType) {
-                lastBoundType = playlist.sourceType
-                tvSub.text = "M3U ${playlist.sourceType} • Hold to rename"
-            }
-            if (lastBoundCount != playlist.channelCount) {
-                lastBoundCount = playlist.channelCount
-                tvCount.text = "${playlist.channelCount} CH"
             }
         }
     }

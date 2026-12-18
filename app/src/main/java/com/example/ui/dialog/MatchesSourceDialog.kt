@@ -414,11 +414,7 @@ class MatchesSourceDialog(
                     lastTitle = opt.displayTitle
                     ArabicTypography.setText(tvName, opt.displayTitle, bold = true)
                 }
-                val subText = if (opt.channelCount > 0) {
-                    "${opt.subtitle} • ${opt.channelCount} ch"
-                } else {
-                    opt.subtitle
-                }
+                val subText = opt.subtitle
                 if (tvSub.text != subText) {
                     tvSub.text = subText
                 }

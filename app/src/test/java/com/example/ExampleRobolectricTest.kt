@@ -8824,4 +8824,491 @@ class ExampleRobolectricTest {
             com.example.player.StalkerHlsProxyManager.stopAllSessions()
         }
     }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun `TV startup with Home or Favorites never focuses search bar or pops keyboard`() {
+        val baseContext = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val settings = com.example.data.settings.SettingsManager(baseContext)
+        val navPrefs = baseContext.getSharedPreferences("zentv_nav_state", android.content.Context.MODE_PRIVATE)
+        try {
+            for (starter in listOf(
+                com.example.data.settings.StarterTab.HOME,
+                com.example.data.settings.StarterTab.FAVORITES
+            )) {
+                ZenTvApplication.hasActiveNavigationSession = false
+                ZenTvApplication.hasShownSplashScreen = false
+                navPrefs.edit().clear().commit()
+                settings.setStarterTab(starter)
+                val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+                val activity = controller.get()
+                try {
+                    androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+                    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                    val root = activity.window.decorView
+                    root.measure(
+                        android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY),
+                        android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+                    )
+                    root.layout(0, 0, 1920, 1080)
+                    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                    activity.onWindowFocusChanged(true)
+                    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+                    val etSearch = activity.findViewById<android.widget.EditText>(R.id.et_search_query)
+                    assertFalse(
+                        "TV startup ($starter) must never start focused on search bar",
+                        etSearch.hasFocus()
+                    )
+                    assertFalse(
+                        "TV startup ($starter) must suppress soft keyboard until search is explicitly activated",
+                        etSearch.showSoftInputOnFocus
+                    )
+                    val expectedTab = if (starter == com.example.data.settings.StarterTab.HOME) {
+                        activity.findViewById<android.view.View>(R.id.nav_tab_home)
+                    } else {
+                        activity.findViewById<android.view.View>(R.id.nav_tab_favorites)
+                    }
+                    val rvPlaylists = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_playlists)
+                    val rvFavorites = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_favorites)
+                    val focused = root.findFocus()
+                    assertNotNull(
+                        "TV startup ($starter) should place focus on active UI element outside search bar",
+                        focused
+                    )
+                    assertNotSame(etSearch, focused)
+                    val validStartupFocus = focused === expectedTab ||
+                        generateSequence(focused) { it.parent as? android.view.View }.any {
+                            it === rvPlaylists || it === rvFavorites
+                        }
+                    assertTrue(
+                        "TV startup ($starter) should focus sidebar tab or content list, got $focused",
+                        validStartupFocus
+                    )
+                } finally {
+                    activity.finish()
+                    controller.pause().stop().destroy()
+                    ZenTvApplication.hasActiveNavigationSession = false
+                    ZenTvApplication.hasShownSplashScreen = false
+                    navPrefs.edit().clear().commit()
+                    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                }
+            }
+        } finally {
+            settings.setStarterTab(com.example.data.settings.StarterTab.FAVORITES)
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h891dp-port")
+    fun `Favorite category resets cleanly out of Home and channel counts plus playlist prefix are removed`() {
+        val context = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext(),
+            R.style.Theme_ZenTV
+        )
+        val db = ZenDatabaseHelper.getInstance(context)
+        val playlistId = "pl_req10"
+        val ch1 = Channel("c_req10_1", playlistId, "My Playlist", "News 1", null, "World News", "http://stream/1.ts")
+        db.insertPlaylist(Playlist(playlistId, "My Playlist", "URL", "http://x.m3u", 1), listOf(ch1))
+        db.toggleFavoriteCategory(playlistId, "My Playlist", "World News", isAllChannels = false, channelCount = 1)
+        val favCatId = db.buildFavoriteCategoryId(playlistId, "World News", false)
+        db.saveCachedFavoriteCategoryM3uItems(favCatId, listOf(ch1), overwriteExisting = true)
+
+        // 1. M3U home card redesign & channel count removal across adapters
+        val homeAdapter = com.example.ui.adapter.HomeSourceAdapter(
+            onM3uClick = {},
+            onM3uDelete = {},
+            onM3uRename = {},
+            onStalkerClick = {},
+            onStalkerDelete = {},
+            onStalkerRename = {}
+        )
+        homeAdapter.submitList(
+            listOf(
+                com.example.ui.adapter.HomeSourceItem.M3uItem(
+                    Playlist(playlistId, "My Playlist", "FILE", "/tmp/p.m3u", 42)
+                )
+            )
+        )
+        val homeRv = androidx.recyclerview.widget.RecyclerView(context).apply {
+            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
+            adapter = homeAdapter
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(400, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 800, 400)
+        }
+        val homeRow = homeRv.getChildAt(0)
+        assertEquals("My Playlist", homeRow.findViewById<android.widget.TextView>(R.id.tv_playlist_name).text.toString())
+        assertEquals("M3U home card must only show playlist name (no subtitle or channel count)", 1, countTextViews(homeRow))
+
+        // CategoryAdapter hides channel count; Favorites header hides count
+        val catAdapter = com.example.ui.adapter.CategoryAdapter("All", {}, { _, _ -> })
+        catAdapter.submitList(listOf(com.example.data.model.CategorySummary("World News", 99, false)))
+        val catRv = androidx.recyclerview.widget.RecyclerView(context).apply {
+            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
+            adapter = catAdapter
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(400, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 800, 400)
+        }
+        assertEquals(
+            android.view.View.GONE,
+            catRv.getChildAt(0).findViewById<android.view.View>(R.id.tv_category_count).visibility
+        )
+
+        val favAdapter = com.example.ui.adapter.FavoritesAdapter({}, {}, { _, _ -> }, { _, _ -> })
+        favAdapter.submitList(listOf(com.example.ui.adapter.FavoriteListItem.Header("Channels", 12)))
+        val favRv = androidx.recyclerview.widget.RecyclerView(context).apply {
+            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
+            adapter = favAdapter
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(400, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 800, 400)
+        }
+        assertEquals(
+            android.view.View.GONE,
+            favRv.getChildAt(0).findViewById<android.view.View>(R.id.tv_favorites_section_count).visibility
+        )
+
+        // 2. Favorite category opened from Favorites shows only category name in top title and does NOT leak into Home
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            val root = activity.window.decorView
+            root.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY)
+            )
+            root.layout(0, 0, 1080, 1920)
+
+            val navFav = activity.findViewById<android.view.View>(R.id.nav_tab_favorites)
+            val navHome = activity.findViewById<android.view.View>(R.id.nav_tab_home)
+            val navMatches = activity.findViewById<android.view.View>(R.id.nav_tab_matches)
+            navFav.performClick()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            val favCat = db.getFavoriteCategories().first { it.id == favCatId }
+            val openFavMethod = MainActivity::class.java.getDeclaredMethod(
+                "openFavoriteCategory",
+                com.example.data.model.FavoriteCategory::class.java,
+                Boolean::class.javaPrimitiveType
+            ).apply { isAccessible = true }
+            openFavMethod.invoke(activity, favCat, true)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            Thread.sleep(80)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            val tvTitle = activity.findViewById<android.widget.TextView>(R.id.tv_main_title)
+            val tvBadge = activity.findViewById<android.view.View>(R.id.tv_breadcrumb_badge)
+            assertEquals("Category view title must show only category name", "World News", tvTitle.text.toString())
+            assertEquals(android.view.View.GONE, tvBadge.visibility)
+
+            // Switch to Matches then tap Home -> Home must be clean ROOT playlist list, not stuck inside Favorite category
+            navMatches.performClick()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            navHome.performClick()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            assertTrue(navHome.isSelected)
+            assertEquals(android.view.View.VISIBLE, activity.findViewById<android.view.View>(R.id.rv_playlists).visibility)
+            assertEquals(android.view.View.GONE, activity.findViewById<android.view.View>(R.id.rv_channels).visibility)
+        } finally {
+            controller.pause().stop().destroy()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+    }
+
+    private fun countTextViews(view: android.view.View): Int {
+        var count = 0
+        if (view is android.widget.TextView) {
+            count++
+        } else if (view is android.view.ViewGroup) {
+            for (i in 0 until view.childCount) {
+                count += countTextViews(view.getChildAt(i))
+            }
+        }
+        return count
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television")
+    fun `TvLinearLayoutManager in Settings scrolls full top header and full bottom footer into view at DPAD extremes`() {
+        val context = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext(),
+            R.style.Theme_ZenTV
+        )
+        val settings = com.example.data.settings.SettingsManager(context)
+        val adapter = com.example.ui.adapter.PlayerAdapter(onPlayerSelected = {})
+        adapter.submitData(
+            newList = settings.getInstalledVideoPlayers(),
+            currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
+            starterTab = com.example.data.settings.StarterTab.FAVORITES,
+            matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT,
+            fullHlsModeEnabled = false,
+            stalkerhekEnabled = true
+        )
+
+        val sidebarTarget = android.view.View(context).apply { isFocusable = true }
+        val lm = com.example.ui.util.TvLinearLayoutManager(
+            context = context,
+            sidebarTargetProvider = { sidebarTarget },
+            isPositionFocusable = { pos -> adapter.isRowFocusable(pos) }
+        )
+        val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
+            itemAnimator = null
+            setPadding(0, 16, 0, 16)
+            clipToPadding = false
+            layoutManager = lm
+            this.adapter = adapter
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(900, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(360, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 900, 360)
+        }
+
+        // Scroll partway down so index 0 ("Player" header) is partially offscreen, then focus row 1 and DPAD_UP
+        rv.scrollBy(0, 120)
+        val firstRow = lm.findViewByPosition(1)!!
+        firstRow.requestFocus()
+        lm.onInterceptFocusSearch(firstRow, android.view.View.FOCUS_UP)
+        val header = lm.findViewByPosition(0)
+        assertNotNull("Top header must be laid out when returning to first setting", header)
+        assertTrue(
+            "Top Player header must be completely visible (top=${lm.getDecoratedTop(header!!)}, padTop=${rv.paddingTop})",
+            lm.getDecoratedTop(header) >= rv.paddingTop
+        )
+
+        // Advance DPAD_DOWN all the way to the last focusable row (Stalkerhek) and verify footer is completely visible
+        var currentPos = 1
+        while (currentPos < adapter.itemCount - 2) {
+            val curView = lm.findViewByPosition(currentPos) ?: break
+            val nextView = lm.onInterceptFocusSearch(curView, android.view.View.FOCUS_DOWN)
+            val nextItem = nextView?.let { lm.findContainingItemView(it) } ?: break
+            val nextPos = lm.getPosition(nextItem)
+            if (nextPos == currentPos) break
+            nextView.requestFocus()
+            currentPos = nextPos
+        }
+        val lastRow = lm.findViewByPosition(currentPos)!!
+        lm.onInterceptFocusSearch(lastRow, android.view.View.FOCUS_DOWN)
+
+        val footerPos = adapter.itemCount - 1
+        val footer = lm.findViewByPosition(footerPos)
+        assertNotNull("Bottom description footer must be laid out at bottom setting", footer)
+        assertTrue(
+            "Bottom general footer must be completely visible (bottom=${lm.getDecoratedBottom(footer!!)}, limit=${rv.height - rv.paddingBottom})",
+            lm.getDecoratedBottom(footer) <= rv.height - rv.paddingBottom
+        )
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun `TV Favorites enlarges focused categories and channels to 1_2x over 150ms without overflow and keeps category height normal near channels`() {
+        val appContext = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = ZenDatabaseHelper.getInstance(appContext)
+        val plId = "pl_fav_zoom"
+        val ch = Channel("ch_zoom_1", plId, "TV Pack", "Channel Zoom", null, "Sports", "http://stream/z.ts", true, 1L)
+        db.insertPlaylist(Playlist(plId, "TV Pack", "URL", "http://z.m3u", 1), listOf(ch))
+        val favCatId = db.buildFavoriteCategoryId(plId, "Sports", false)
+        if (favCatId !in db.getFavoriteCategoryIds(plId)) {
+            db.toggleFavoriteCategory(plId, "TV Pack", "Sports", isAllChannels = false, channelCount = 1)
+        }
+        val settings = com.example.data.settings.SettingsManager(appContext)
+        settings.setStarterTab(com.example.data.settings.StarterTab.FAVORITES)
+
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            val root = activity.window.decorView
+            root.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+            )
+            root.layout(0, 0, 1920, 1080)
+            Thread.sleep(100)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            val rvFav = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_favorites)
+            rvFav.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1400, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(960, android.view.View.MeasureSpec.EXACTLY)
+            )
+            rvFav.layout(0, 0, 1400, 960)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            val favAdapter = rvFav.adapter as com.example.ui.adapter.FavoritesAdapter
+            val catPos = (0 until favAdapter.itemCount).first {
+                favAdapter.getItemViewType(it) == com.example.ui.adapter.FavoritesAdapter.VIEW_TYPE_CATEGORY
+            }
+            val chPos = (0 until favAdapter.itemCount).first {
+                favAdapter.getItemViewType(it) == com.example.ui.adapter.FavoritesAdapter.VIEW_TYPE_CHANNEL
+            }
+            val catCard = rvFav.findViewHolderForAdapterPosition(catPos)!!.itemView
+            val chCard = rvFav.findViewHolderForAdapterPosition(chPos)!!.itemView
+            assertTrue(
+                "Favorite category bar height (${catCard.height}) must remain compact and NOT stretch to channel card height (${chCard.height})",
+                catCard.height < chCard.height - 60
+            )
+            val minEdgePadPx = (24f * activity.resources.displayMetrics.density).toInt()
+            assertTrue(
+                "rv_favorites must have generous horizontal TV padding to avoid 1.2x edge clipping (left=${rvFav.paddingLeft}, right=${rvFav.paddingRight})",
+                rvFav.paddingLeft >= minEdgePadPx && rvFav.paddingRight >= minEdgePadPx
+            )
+
+            // Focus category card -> smoothly scales to 1.2x after 150ms + gains Z-elevation
+            assertTrue(catCard.requestFocus())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(1.2f, catCard.scaleX, 0.02f)
+            assertEquals(1.2f, catCard.scaleY, 0.02f)
+            assertTrue("Focused TV favorite category must elevate above neighbors", catCard.translationZ > 0f)
+
+            // Move focus to channel card -> category returns to 1.0x and channel enlarges to 1.2x cleanly
+            assertTrue(chCard.requestFocus())
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(1.0f, catCard.scaleX, 0.02f)
+            assertEquals(0f, catCard.translationZ, 0.5f)
+            assertEquals(1.2f, chCard.scaleX, 0.02f)
+            assertEquals(1.2f, chCard.scaleY, 0.02f)
+            assertTrue("Focused TV favorite channel must elevate above neighbors", chCard.translationZ > 0f)
+        } finally {
+            controller.pause().stop().destroy()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w411dp-h891dp-port")
+    fun `Mobile Favorites never applies 1_2x TV focus scale enlargement`() {
+        val context = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext(),
+            R.style.Theme_ZenTV
+        )
+        assertFalse(com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context))
+        val adapter = com.example.ui.adapter.FavoritesAdapter({}, {}, { _, _ -> }, { _, _ -> })
+        val cat = com.example.data.model.FavoriteCategory("c_mob", "p_mob", "Pack", "Sports", false, 1, 1L)
+        val ch = Channel("ch_mob", "p_mob", "Pack", "News", null, "News", "http://stream/m.ts", true, 1L)
+        adapter.submitList(
+            listOf(
+                com.example.ui.adapter.FavoriteListItem.CategoryItem(cat, "Sports"),
+                com.example.ui.adapter.FavoriteListItem.SectionGap("gap"),
+                com.example.ui.adapter.FavoriteListItem.ChannelItem(ch)
+            )
+        )
+        val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
+            layoutManager = androidx.recyclerview.widget.LinearLayoutManager(context)
+            this.adapter = adapter
+            measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(800, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1200, android.view.View.MeasureSpec.EXACTLY)
+            )
+            layout(0, 0, 800, 1200)
+        }
+        val catView = rv.findViewHolderForAdapterPosition(0)!!.itemView
+        val chView = rv.findViewHolderForAdapterPosition(2)!!.itemView
+        catView.onFocusChangeListener?.onFocusChange(catView, true)
+        chView.onFocusChangeListener?.onFocusChange(chView, true)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals(1.0f, catView.scaleX, 0.01f)
+        assertEquals(1.0f, chView.scaleX, 0.01f)
+    }
+
+    @Test
+    fun `StalkerFastCatalog streams large channel list and filters in real time`() {
+        val sb = StringBuilder(262_144)
+        sb.append("{\"js\":{\"total_items\":3500,\"data\":[")
+        for (i in 1..3500) {
+            if (i > 1) sb.append(',')
+            val name = if (i == 2750) "beIN Sports Premium 4K" else "Channel Number $i HD"
+            sb.append("{\"id\":\"ch_$i\",\"name\":\"$name\",\"cmd\":\"ffmpeg http://tv.example.com/$i.ts\",\"tv_genre_id\":\"10\"}")
+        }
+        sb.append("]}}")
+
+        val fastCatalog = com.example.ui.stalker.StalkerFastCatalog(
+            contextKey = "cat_v3:p1:itv:*",
+            portalId = "p1",
+            mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+            categoryId = "*",
+            isAllCategory = true
+        )
+        val batchSizes = ArrayList<Pair<Int, Boolean>>()
+        val parsed = java.io.StringReader(sb.toString()).use { sr ->
+            android.util.JsonReader(sr).use { jr ->
+                com.example.data.stalker.StalkerPortalClient.parseOrderedListFromReader(
+                    reader = jr,
+                    portalId = "p1",
+                    portalOrigin = "http://tv.example.com",
+                    mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                    categoryId = "*",
+                    firstBatchSize = 90,
+                    chunkBatchSize = 600
+                ) { batch, isFirst ->
+                    batchSizes.add(batch.size to isFirst)
+                    fastCatalog.ingestBatch(batch)
+                }
+            }
+        }
+        fastCatalog.markCompleted(parsed.totalItems, 1)
+
+        assertTrue(batchSizes.isNotEmpty())
+        assertEquals(90 to true, batchSizes.first())
+        assertEquals(3500, fastCatalog.size)
+
+        val firstPage = fastCatalog.getWindow(0, 120, emptySet(), forceFavorite = false)
+        assertEquals(120, firstPage.size)
+
+        val (matchCount, hits) = fastCatalog.searchWindow("bein sports 4k", 0, 50, emptySet(), forceFavorite = false)
+        assertEquals(1, matchCount)
+        assertEquals("ch_2750", hits.single().id)
+    }
+
+    @Test
+    fun `StalkerBrowseAdapter preserves deterministic stable IDs above 5000 items`() {
+        val adapter = com.example.ui.adapter.StalkerBrowseAdapter(
+            onPortalClick = {},
+            onPortalDelete = {},
+            onPortalRename = {},
+            onSectionClick = {},
+            onCategoryClick = {},
+            onCategoryLongClick = { _, _ -> },
+            onMediaClick = { _, _ -> },
+            onMediaLongClick = { _, _ -> }
+        )
+        fun makeRows(count: Int, favoriteFirst: Boolean = false) = (1..count).map { idx ->
+            com.example.ui.adapter.StalkerListItem.MediaRow(
+                com.example.data.stalker.StalkerMediaItem(
+                    id = "m_$idx",
+                    portalId = "p1",
+                    mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                    kind = com.example.data.stalker.StalkerItemKind.CHANNEL,
+                    name = "Channel $idx",
+                    cmd = "http://tv.example.com/$idx.ts",
+                    isFavorite = favoriteFirst && idx == 1
+                )
+            )
+        }
+
+        adapter.submitList(makeRows(80))
+        val idForFirstBefore = adapter.getItemId(0)
+        assertNotEquals(androidx.recyclerview.widget.RecyclerView.NO_ID, idForFirstBefore)
+
+        adapter.submitList(makeRows(5100))
+        assertEquals(5100, adapter.itemCount)
+        assertEquals(idForFirstBefore, adapter.getItemId(0))
+
+        adapter.submitList(makeRows(80, favoriteFirst = true))
+        assertEquals(idForFirstBefore, adapter.getItemId(0))
+        assertTrue((adapter.getItem(0) as com.example.ui.adapter.StalkerListItem.MediaRow).item.isFavorite)
+    }
 }

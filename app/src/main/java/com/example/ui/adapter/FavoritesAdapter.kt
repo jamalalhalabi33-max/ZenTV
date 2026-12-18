@@ -21,6 +21,7 @@ import com.example.data.stalker.StalkerMediaType
 import com.example.ui.FavoriteCategoryPalette
 import com.example.ui.util.ArabicTypography
 import com.example.ui.util.FocusUtils
+import com.example.ui.util.MobileScreenHelper
 
 sealed class FavoriteListItem {
     abstract val stableId: String
@@ -57,6 +58,10 @@ sealed class FavoriteListItem {
     ) : FavoriteListItem() {
         override val stableId: String = "stk_media_${favorite.id}"
     }
+
+    data class SectionGap(val key: String) : FavoriteListItem() {
+        override val stableId: String = "gap_$key"
+    }
 }
 
 class FavoritesAdapter(
@@ -82,6 +87,7 @@ class FavoritesAdapter(
         const val VIEW_TYPE_CATEGORY = 1
         const val VIEW_TYPE_CHANNEL = 2
         const val VIEW_TYPE_STALKER_POSTER = 3
+        const val VIEW_TYPE_SECTION_GAP = 4
 
         private val DIFF = object : DiffUtil.ItemCallback<FavoriteListItem>() {
             override fun areItemsTheSame(oldItem: FavoriteListItem, newItem: FavoriteListItem): Boolean =
@@ -132,6 +138,7 @@ class FavoritesAdapter(
             is FavoriteListItem.ChannelItem -> VIEW_TYPE_CHANNEL
             is FavoriteListItem.StalkerChannelItem -> VIEW_TYPE_CHANNEL
             is FavoriteListItem.StalkerMediaPosterItem -> VIEW_TYPE_STALKER_POSTER
+            is FavoriteListItem.SectionGap -> VIEW_TYPE_SECTION_GAP
         }
     }
 
@@ -140,6 +147,19 @@ class FavoritesAdapter(
         return when (viewType) {
             VIEW_TYPE_HEADER -> HeaderViewHolder(
                 inflater.inflate(R.layout.item_favorites_header, parent, false)
+            )
+            VIEW_TYPE_SECTION_GAP -> SectionGapViewHolder(
+                View(parent.context).apply {
+                    val gapPx = (10f * parent.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+                    layoutParams = RecyclerView.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        gapPx
+                    )
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    isClickable = false
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                }
             )
             VIEW_TYPE_CATEGORY -> FavCategoryViewHolder(
                 inflater.inflate(R.layout.item_favorite_category_card, parent, false)
@@ -156,6 +176,7 @@ class FavoritesAdapter(
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (val item = getItem(position)) {
             is FavoriteListItem.Header -> (holder as HeaderViewHolder).bind(item)
+            is FavoriteListItem.SectionGap -> Unit
             is FavoriteListItem.CategoryItem -> (holder as FavCategoryViewHolder).bind(item)
             is FavoriteListItem.StalkerCategoryOrFolder -> (holder as FavCategoryViewHolder).bindStalker(item.favorite)
             is FavoriteListItem.ChannelItem -> {
@@ -187,20 +208,21 @@ class FavoritesAdapter(
         }
     }
 
+    class SectionGapViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView)
+
     class HeaderViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvTitle: TextView = itemView.findViewById(R.id.tv_favorites_section_title)
         private val tvCount: TextView = itemView.findViewById(R.id.tv_favorites_section_count)
         private var lastBoundTitle: String? = null
-        private var lastBoundCount: Int = -1
+
+        init {
+            tvCount.visibility = View.GONE
+        }
 
         fun bind(item: FavoriteListItem.Header) {
             if (lastBoundTitle != item.title) {
                 lastBoundTitle = item.title
                 ArabicTypography.setText(tvTitle, item.title, bold = true)
-            }
-            if (lastBoundCount != item.count) {
-                lastBoundCount = item.count
-                tvCount.text = item.count.toString()
             }
         }
     }
@@ -223,7 +245,13 @@ class FavoritesAdapter(
         private var lastVisualSignature: String? = null
 
         init {
-            FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
+            val isTv = MobileScreenHelper.isTelevisionDevice(itemView.context)
+            FocusUtils.applyFocusHighlight(
+                itemView,
+                scale = if (isTv) 1.2f else 1.0f,
+                elevationDp = if (isTv) 12f else 0f,
+                duration = 150L
+            )
             FocusUtils.applyPressFeedback(itemView)
             itemView.isLongClickable = true
 
@@ -316,7 +344,13 @@ class FavoritesAdapter(
         private var lastBoundHeaders: Map<String, String>? = null
 
         init {
-            FocusUtils.applyFocusHighlight(cardRoot, scale = 1.0f, elevationDp = 0f)
+            val isTv = MobileScreenHelper.isTelevisionDevice(cardRoot.context)
+            FocusUtils.applyFocusHighlight(
+                cardRoot,
+                scale = if (isTv) 1.2f else 1.0f,
+                elevationDp = if (isTv) 12f else 0f,
+                duration = 150L
+            )
             FocusUtils.applyPressFeedback(cardRoot)
             cardRoot.isFocusable = true
             cardRoot.isClickable = true
@@ -433,7 +467,13 @@ class FavoritesAdapter(
         private var chromeInitialized = false
 
         init {
-            FocusUtils.applyFocusHighlight(cardRoot, scale = 1.0f, elevationDp = 0f)
+            val isTv = MobileScreenHelper.isTelevisionDevice(cardRoot.context)
+            FocusUtils.applyFocusHighlight(
+                cardRoot,
+                scale = if (isTv) 1.2f else 1.0f,
+                elevationDp = if (isTv) 12f else 0f,
+                duration = 150L
+            )
             FocusUtils.applyPressFeedback(cardRoot)
             cardRoot.isFocusable = true
             cardRoot.isClickable = true

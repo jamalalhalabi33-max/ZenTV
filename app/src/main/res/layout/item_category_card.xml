@@ -73,6 +73,7 @@
         android:paddingEnd="9dp"
         android:textColor="@color/zen_gold"
         android:textSize="11sp"
-        android:textStyle="bold" />
+        android:textStyle="bold"
+        android:visibility="gone" />
 
 </LinearLayout>

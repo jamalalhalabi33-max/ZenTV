@@ -19,10 +19,11 @@ class TvGridLayoutManager(
     spanCount: Int,
     private val sidebarTargetProvider: () -> View?,
     private val topBarTargetProvider: (() -> View?)? = null,
-    private val isPositionFocusable: ((Int) -> Boolean)? = null
+    private val isPositionFocusable: ((Int) -> Boolean)? = null,
+    edgePaddingDp: Int = 14
 ) : GridLayoutManager(context, spanCount) {
 
-    private val edgePaddingPx = (14 * context.resources.displayMetrics.density).toInt()
+    private val edgePaddingPx = (edgePaddingDp * context.resources.displayMetrics.density).toInt()
     private var hostRv: RecyclerView? = null
 
     init {
@@ -117,7 +118,7 @@ class TvGridLayoutManager(
         direction: Int
     ): View {
         val step = if (direction == View.FOCUS_DOWN) 1 else -1
-        val rv = hostRv
+        val rv = hostRv ?: (itemView.parent as? RecyclerView)
         var searchFromPos = pos
         var searchFromGroup = currentGroup
         var hops = 0
@@ -322,12 +323,22 @@ class TvLinearLayoutManager(
         immediate: Boolean,
         focusedChildVisible: Boolean
     ): Boolean {
-        return TvFocusScrollHelper.scrollChildIntoViewSync(
+        var scrolled = TvFocusScrollHelper.scrollChildIntoViewSync(
             layoutManager = this,
             parent = parent,
             child = child,
             edgePaddingPx = edgePaddingPx
         )
+        val childItem = findContainingItemView(child) ?: child
+        val childPos = getPosition(childItem)
+        if (childPos != RecyclerView.NO_POSITION) {
+            if (isFirstFocusablePosition(childPos)) {
+                scrolled = ensureHeaderAtTopVisible(parent, childItem) || scrolled
+            } else if (isLastFocusablePosition(childPos)) {
+                scrolled = ensureFooterAtBottomVisible(parent, childItem) || scrolled
+            }
+        }
+        return scrolled
     }
 
     override fun onInterceptFocusSearch(focused: View, direction: Int): View? {
@@ -343,6 +354,87 @@ class TvLinearLayoutManager(
         }
     }
 
+    private fun isPositionEligible(pos: Int): Boolean {
+        if (pos !in 0 until itemCount) return false
+        val focusableKnown = isPositionFocusable?.invoke(pos)
+        if (focusableKnown != null) return focusableKnown
+        val attached = findViewByPosition(pos)
+        return attached == null || findFocusableInItem(attached) != null
+    }
+
+    private fun isFirstFocusablePosition(pos: Int): Boolean {
+        for (i in 0 until pos) {
+            if (isPositionEligible(i)) return false
+        }
+        return true
+    }
+
+    private fun isLastFocusablePosition(pos: Int): Boolean {
+        for (i in (pos + 1) until itemCount) {
+            if (isPositionEligible(i)) return false
+        }
+        return true
+    }
+
+    private fun ensureHeaderAtTopVisible(rv: RecyclerView, focusRowView: View): Boolean {
+        if (itemCount <= 0 || rv.height <= 0 || rv.isComputingLayout || rv.isInLayout) return false
+        var didScroll = false
+        var header = findViewByPosition(0)
+        var tries = 0
+        while (header == null && tries < 3 && rv.canScrollVertically(-1) && !rv.isComputingLayout) {
+            val stepPx = (focusRowView.height + edgePaddingPx * 2).coerceAtLeast(edgePaddingPx * 4)
+            rv.stopScroll()
+            rv.scrollBy(0, -stepPx)
+            didScroll = true
+            header = findViewByPosition(0)
+            tries++
+        }
+        header?.let { h ->
+            val dy = getDecoratedTop(h) - rv.paddingTop
+            if (dy < 0 && !rv.isComputingLayout) {
+                val rvBottom = rv.height - rv.paddingBottom
+                val maxSafeShiftDown = (rvBottom - getDecoratedBottom(focusRowView)).coerceAtLeast(0)
+                val shiftDown = minOf(-dy, maxSafeShiftDown)
+                if (shiftDown > 0) {
+                    rv.stopScroll()
+                    rv.scrollBy(0, -shiftDown)
+                    didScroll = true
+                }
+            }
+        }
+        return didScroll
+    }
+
+    private fun ensureFooterAtBottomVisible(rv: RecyclerView, focusRowView: View): Boolean {
+        if (itemCount <= 0 || rv.height <= 0 || rv.isComputingLayout || rv.isInLayout) return false
+        var didScroll = false
+        val lastPos = itemCount - 1
+        var footer = findViewByPosition(lastPos)
+        var tries = 0
+        while (footer == null && tries < 3 && rv.canScrollVertically(1) && !rv.isComputingLayout) {
+            val stepPx = (focusRowView.height + edgePaddingPx * 2).coerceAtLeast(edgePaddingPx * 4)
+            rv.stopScroll()
+            rv.scrollBy(0, stepPx)
+            didScroll = true
+            footer = findViewByPosition(lastPos)
+            tries++
+        }
+        footer?.let { f ->
+            val rvBottom = rv.height - rv.paddingBottom
+            val dy = getDecoratedBottom(f) - rvBottom
+            if (dy > 0 && !rv.isComputingLayout) {
+                val maxSafeShiftUp = (getDecoratedTop(focusRowView) - rv.paddingTop).coerceAtLeast(0)
+                val applied = minOf(dy, maxSafeShiftUp)
+                if (applied > 0) {
+                    rv.stopScroll()
+                    rv.scrollBy(0, applied)
+                    didScroll = true
+                }
+            }
+        }
+        return didScroll
+    }
+
     private fun resolveVerticalFocus(
         focused: View,
         itemView: View,
@@ -350,7 +442,7 @@ class TvLinearLayoutManager(
         direction: Int
     ): View {
         val step = if (direction == View.FOCUS_DOWN) 1 else -1
-        val rv = hostRv
+        val rv = hostRv ?: (itemView.parent as? RecyclerView)
         var scan = pos + step
 
         while (scan in 0 until itemCount) {
@@ -379,11 +471,24 @@ class TvLinearLayoutManager(
                 if (target != null) {
                     if (rv != null) {
                         TvFocusScrollHelper.scrollChildIntoViewSync(this, rv, candidateView, edgePaddingPx)
+                        if (direction == View.FOCUS_UP && isFirstFocusablePosition(scan)) {
+                            ensureHeaderAtTopVisible(rv, candidateView)
+                        } else if (direction == View.FOCUS_DOWN && isLastFocusablePosition(scan)) {
+                            ensureFooterAtBottomVisible(rv, candidateView)
+                        }
                     }
                     return target
                 }
             }
             scan += step
+        }
+
+        if (rv != null) {
+            if (direction == View.FOCUS_UP && isFirstFocusablePosition(pos)) {
+                ensureHeaderAtTopVisible(rv, itemView)
+            } else if (direction == View.FOCUS_DOWN && isLastFocusablePosition(pos)) {
+                ensureFooterAtBottomVisible(rv, itemView)
+            }
         }
 
         if (direction == View.FOCUS_UP) {

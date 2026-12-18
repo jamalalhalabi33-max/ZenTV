@@ -32,7 +32,8 @@
         android:paddingEnd="8dp"
         android:textColor="@color/zen_gold"
         android:textSize="10sp"
-        android:textStyle="bold" />
+        android:textStyle="bold"
+        android:visibility="gone" />
 
     <View
         android:layout_width="0dp"

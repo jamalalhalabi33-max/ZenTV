@@ -44,8 +44,6 @@ class PlaylistAdapter(
 
     inner class PlaylistViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvName: TextView = itemView.findViewById(R.id.tv_playlist_name)
-        private val tvSub: TextView = itemView.findViewById(R.id.tv_playlist_sub)
-        private val tvCount: TextView = itemView.findViewById(R.id.tv_playlist_count)
         private val btnDelete: ImageButton = itemView.findViewById(R.id.btn_delete_playlist)
 
         private var boundPlaylist: Playlist? = null
@@ -85,8 +83,6 @@ class PlaylistAdapter(
         fun bind(playlist: Playlist) {
             boundPlaylist = playlist
             com.example.ui.util.ArabicTypography.setText(tvName, playlist.name, bold = true)
-            tvSub.text = "${playlist.sourceType} • Hold to rename"
-            tvCount.text = "${playlist.channelCount} CH"
         }
     }
 }

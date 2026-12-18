@@ -888,6 +888,16 @@ class StalkerPortalClient(
             }
         }
 
+        data class StreamOrderedResult(
+            val portal: StalkerPortal,
+            val portalOrigin: String,
+            val totalItems: Int,
+            val totalParsed: Int,
+            val page: Int,
+            val hasMore: Boolean,
+            val strategyUsed: String
+        )
+
         fun parseOrderedListJson(
             jsonText: String,
             portalId: String,
@@ -903,7 +913,35 @@ class StalkerPortalClient(
             if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) {
                 return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
             }
+            return JsonReader(StringReader(trimmed)).apply { isLenient = true }.use { reader ->
+                parseOrderedListFromReader(
+                    reader = reader,
+                    portalId = portalId,
+                    portalOrigin = portalOrigin,
+                    mediaType = mediaType,
+                    categoryId = categoryId,
+                    fallbackParentCmd = fallbackParentCmd,
+                    movieIdContext = movieIdContext,
+                    seasonIdContext = seasonIdContext,
+                    requestedPage = requestedPage
+                )
+            }
+        }
 
+        fun parseOrderedListFromReader(
+            reader: JsonReader,
+            portalId: String,
+            portalOrigin: String,
+            mediaType: StalkerMediaType,
+            categoryId: String,
+            fallbackParentCmd: String = "",
+            movieIdContext: String = "",
+            seasonIdContext: String = "",
+            requestedPage: Int = 1,
+            firstBatchSize: Int = 0,
+            chunkBatchSize: Int = Int.MAX_VALUE,
+            onBatch: ((batch: List<StalkerMediaItem>, isFirst: Boolean) -> Unit)? = null
+        ): StalkerPageResult {
             val cleanFallbackCmd = if (fallbackParentCmd.equals("null", ignoreCase = true)) "" else fallbackParentCmd
             val inSpecificSeason = seasonIdContext.isNotBlank() && seasonIdContext != "0"
             val skipSubtitles = (mediaType == StalkerMediaType.ITV)
@@ -913,15 +951,35 @@ class StalkerPortalClient(
             var curPage = requestedPage.coerceAtLeast(1)
             var isUnpaginatedArray = false
             var arrLength = 0
-            val items = ArrayList<StalkerMediaItem>()
+            var totalParsedItems = 0
+            var firstBatchEmitted = false
+            val batchBufferSize = if (onBatch != null) {
+                firstBatchSize.coerceAtLeast(64).coerceAtMost(1024)
+            } else {
+                64
+            }
+            val items = ArrayList<StalkerMediaItem>(batchBufferSize)
 
-            fun readItemsArray(reader: JsonReader) {
-                reader.beginArray()
+            fun flushBatchIfNeeded(force: Boolean) {
+                val cb = onBatch ?: return
+                if (items.isEmpty()) return
+                val threshold = if (!firstBatchEmitted && firstBatchSize > 0) firstBatchSize else chunkBatchSize
+                if (force || items.size >= threshold) {
+                    val isFirst = !firstBatchEmitted
+                    firstBatchEmitted = true
+                    val out = ArrayList<StalkerMediaItem>(items)
+                    items.clear()
+                    cb(out, isFirst)
+                }
+            }
+
+            fun readItemsArray(r: JsonReader) {
+                r.beginArray()
                 var rowIdx = 0
-                while (reader.hasNext()) {
+                while (r.hasNext()) {
                     val idx = rowIdx++
-                    if (reader.peek() != JsonToken.BEGIN_OBJECT) {
-                        reader.skipValue()
+                    if (r.peek() != JsonToken.BEGIN_OBJECT) {
+                        r.skipValue()
                         continue
                     }
 
@@ -1150,6 +1208,7 @@ class StalkerPortalClient(
                         subsArrayUrl ?: subArrUrl
                     }
 
+                    totalParsedItems++
                     items.add(
                         StalkerMediaItem(
                             id = id,
@@ -1174,81 +1233,83 @@ class StalkerPortalClient(
                             subtitleUrl = rawSubUrl
                         )
                     )
+                    flushBatchIfNeeded(force = false)
                 }
-                reader.endArray()
+                r.endArray()
                 arrLength = rowIdx
+                flushBatchIfNeeded(force = true)
             }
 
             try {
-                JsonReader(StringReader(trimmed)).apply { isLenient = true }.use { reader ->
-                    when (reader.peek()) {
-                        JsonToken.BEGIN_ARRAY -> {
-                            readItemsArray(reader)
-                            rawTotalItems = arrLength
-                            maxPageItems = arrLength.coerceAtLeast(14)
-                            isUnpaginatedArray = true
-                        }
-                        JsonToken.BEGIN_OBJECT -> {
-                            var foundValidJs = false
-                            reader.beginObject()
-                            while (reader.hasNext()) {
-                                if (reader.nextName() == "js") {
-                                    when (reader.peek()) {
-                                        JsonToken.BEGIN_OBJECT -> {
-                                            foundValidJs = true
-                                            reader.beginObject()
-                                            while (reader.hasNext()) {
-                                                when (reader.nextName()) {
-                                                    "data" -> if (reader.peek() == JsonToken.BEGIN_ARRAY) {
-                                                        readItemsArray(reader)
-                                                    } else {
-                                                        reader.skipValue()
-                                                    }
-                                                    "total_items" -> rawTotalItems = readScalarInt(reader)
-                                                    "max_page_items" -> {
-                                                        val v = readScalarInt(reader)
-                                                        if (v > 0) maxPageItems = v
-                                                    }
-                                                    "cur_page" -> {
-                                                        val rp = readScalarInt(reader)
-                                                        if (rp > 0) {
-                                                            curPage = rp.coerceAtLeast(requestedPage.coerceAtLeast(1))
-                                                        }
-                                                    }
-                                                    else -> reader.skipValue()
-                                                }
-                                            }
-                                            reader.endObject()
-                                        }
-                                        JsonToken.BEGIN_ARRAY -> {
-                                            foundValidJs = true
-                                            readItemsArray(reader)
-                                            rawTotalItems = arrLength
-                                            maxPageItems = arrLength.coerceAtLeast(14)
-                                            isUnpaginatedArray = true
-                                        }
-                                        else -> reader.skipValue()
-                                    }
-                                } else {
-                                    reader.skipValue()
-                                }
-                            }
-                            reader.endObject()
-                            if (!foundValidJs) {
-                                return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
-                            }
-                        }
-                        else -> return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
+                when (reader.peek()) {
+                    JsonToken.BEGIN_ARRAY -> {
+                        readItemsArray(reader)
+                        rawTotalItems = arrLength
+                        maxPageItems = arrLength.coerceAtLeast(14)
+                        isUnpaginatedArray = true
                     }
+                    JsonToken.BEGIN_OBJECT -> {
+                        var foundValidJs = false
+                        reader.beginObject()
+                        while (reader.hasNext()) {
+                            if (reader.nextName() == "js") {
+                                when (reader.peek()) {
+                                    JsonToken.BEGIN_OBJECT -> {
+                                        foundValidJs = true
+                                        reader.beginObject()
+                                        while (reader.hasNext()) {
+                                            when (reader.nextName()) {
+                                                "data" -> if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                                                    readItemsArray(reader)
+                                                } else {
+                                                    reader.skipValue()
+                                                }
+                                                "total_items" -> rawTotalItems = readScalarInt(reader)
+                                                "max_page_items" -> {
+                                                    val v = readScalarInt(reader)
+                                                    if (v > 0) maxPageItems = v
+                                                }
+                                                "cur_page" -> {
+                                                    val rp = readScalarInt(reader)
+                                                    if (rp > 0) {
+                                                        curPage = rp.coerceAtLeast(requestedPage.coerceAtLeast(1))
+                                                    }
+                                                }
+                                                else -> reader.skipValue()
+                                            }
+                                        }
+                                        reader.endObject()
+                                    }
+                                    JsonToken.BEGIN_ARRAY -> {
+                                        foundValidJs = true
+                                        readItemsArray(reader)
+                                        rawTotalItems = arrLength
+                                        maxPageItems = arrLength.coerceAtLeast(14)
+                                        isUnpaginatedArray = true
+                                    }
+                                    else -> reader.skipValue()
+                                }
+                            } else {
+                                reader.skipValue()
+                            }
+                        }
+                        reader.endObject()
+                        if (!foundValidJs) {
+                            return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
+                        }
+                    }
+                    else -> return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
                 }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
             } catch (_: Throwable) {
                 return StalkerPageResult(emptyList(), 0, requestedPage.coerceAtLeast(1), false)
             }
 
             val loadedCountEstimate = if (curPage > 0 && maxPageItems > 0) {
-                (curPage - 1) * maxPageItems + items.size
+                (curPage - 1) * maxPageItems + totalParsedItems
             } else {
-                items.size
+                totalParsedItems
             }
             val hasMore = !isUnpaginatedArray && arrLength > 0 && (
                 (rawTotalItems > loadedCountEstimate) ||
@@ -1257,10 +1318,10 @@ class StalkerPortalClient(
             val reportedTotal = if (rawTotalItems > 0) {
                 rawTotalItems.coerceAtLeast(loadedCountEstimate)
             } else {
-                loadedCountEstimate.coerceAtLeast(items.size)
+                loadedCountEstimate.coerceAtLeast(totalParsedItems)
             }
             return StalkerPageResult(
-                items = items,
+                items = if (onBatch != null) emptyList() else items,
                 totalItems = reportedTotal,
                 page = curPage,
                 hasMore = hasMore
@@ -1310,8 +1371,14 @@ class StalkerPortalClient(
 
         private fun extractExtensionFromText(text: String): String {
             if (text.isBlank()) return ""
-            val queryMatch = QUERY_EXT_REGEX.find(text)
-            if (queryMatch != null) return queryMatch.groupValues[1].lowercase()
+            val hasDot = text.indexOf('.') >= 0
+            val hasExtParam = text.contains("extension=", ignoreCase = true)
+            if (!hasDot && !hasExtParam) return ""
+            if (hasExtParam) {
+                val queryMatch = QUERY_EXT_REGEX.find(text)
+                if (queryMatch != null) return queryMatch.groupValues[1].lowercase()
+            }
+            if (!hasDot) return ""
             val pathPart = text.substringBefore('?').substringBefore(' ')
             val extMatch = PATH_EXT_REGEX.find(pathPart)
             return extMatch?.groupValues?.get(1)?.lowercase().orEmpty()
@@ -1321,14 +1388,24 @@ class StalkerPortalClient(
             val clean = text.trim()
             if (clean.isBlank()) return ""
             if (clean.all { it in '0'..'9' }) return clean
-            TRAIL_UNDER_DIGITS_REGEX.find(clean)?.let { return it.groupValues[1] }
-            QUERY_STREAM_ID_REGEX.find(clean)?.let { match ->
-                val v = match.groupValues[1].substringBefore('.')
-                if (v.isNotBlank()) return v
+            if (clean.endsWith('_')) {
+                TRAIL_UNDER_DIGITS_REGEX.find(clean)?.let { return it.groupValues[1] }
             }
-            PATH_MEDIA_ID_REGEX.find(clean)?.let { return it.groupValues[1] }
-            FILE_ID_REGEX.find(clean)?.let { return it.groupValues[1] }
-            EXT_DIGITS_ID_REGEX.find(clean)?.let { return it.groupValues[1] }
+            if (clean.contains("stream=")) {
+                QUERY_STREAM_ID_REGEX.find(clean)?.let { match ->
+                    val v = match.groupValues[1].substringBefore('.')
+                    if (v.isNotBlank()) return v
+                }
+            }
+            if (clean.contains('/')) {
+                PATH_MEDIA_ID_REGEX.find(clean)?.let { return it.groupValues[1] }
+                if (clean.contains("/file_", ignoreCase = true)) {
+                    FILE_ID_REGEX.find(clean)?.let { return it.groupValues[1] }
+                }
+                if (clean.indexOf('.') >= 0) {
+                    EXT_DIGITS_ID_REGEX.find(clean)?.let { return it.groupValues[1] }
+                }
+            }
             return ""
         }
 
@@ -2087,6 +2164,268 @@ class StalkerPortalClient(
         }
 
         return updated to body
+    }
+
+    /**
+     * Streams a Stalker ordered list / `get_all_channels` HTTP JSON payload straight from the socket
+     * into [JsonReader] without allocating massive multi-megabyte JSON strings in memory.
+     *
+     * Invokes [onBatch] as soon as the first [firstBatchSize] (e.g. 90) items arrive so the UI
+     * opens instantly (<100ms), then delivers subsequent [chunkBatchSize] batches until EOF.
+     */
+    fun streamOrderedListPage(
+        portal: StalkerPortal,
+        mediaType: StalkerMediaType,
+        categoryId: String,
+        page: Int = 1,
+        searchQuery: String = "",
+        movieId: String = "",
+        seasonId: String = "",
+        episodeId: String = "0",
+        firstBatchSize: Int = 90,
+        chunkBatchSize: Int = 600,
+        onSessionUpdated: ((HandshakeResult) -> Unit)? = null,
+        onBatch: (batch: List<StalkerMediaItem>, isFirst: Boolean, activePortalNow: StalkerPortal, portalOrigin: String) -> Unit
+    ): StreamOrderedResult {
+        val safePage = page.coerceAtLeast(1)
+        val isAllRequest = movieId.isBlank() && isAllCategoryId(categoryId)
+        val primaryId = when {
+            categoryId.isBlank() -> "*"
+            categoryId.equals("all", ignoreCase = true) -> "*"
+            else -> categoryId
+        }
+
+        fun buildRequestParams(
+            catOrGenreValue: String,
+            typeOverride: String = mediaType.apiType,
+            omitOptionalFilters: Boolean = false
+        ): LinkedHashMap<String, String> {
+            val params = LinkedHashMap<String, String>()
+            params["type"] = typeOverride
+            params["action"] = "get_ordered_list"
+            if (mediaType == StalkerMediaType.ITV) {
+                if (catOrGenreValue.isNotEmpty() || !omitOptionalFilters) {
+                    params["genre"] = catOrGenreValue
+                }
+                if (!omitOptionalFilters) {
+                    params["force_ch_link_check"] = ""
+                    params["fav"] = "0"
+                    params["sortby"] = "number"
+                    params["hd"] = "0"
+                }
+            } else {
+                if (movieId.isNotBlank()) {
+                    params["movie_id"] = movieId
+                    params["season_id"] = seasonId.ifBlank { "0" }
+                    params["episode_id"] = episodeId.ifBlank { "0" }
+                } else {
+                    if (catOrGenreValue.isNotEmpty() || !omitOptionalFilters) {
+                        params["category"] = catOrGenreValue
+                        params["genre"] = catOrGenreValue.ifEmpty { "*" }
+                    }
+                    if (!omitOptionalFilters) {
+                        params["sortby"] = "added"
+                    }
+                }
+                if (!omitOptionalFilters) {
+                    params["fav"] = "0"
+                }
+            }
+            if (searchQuery.isNotBlank()) {
+                params["search"] = searchQuery.trim()
+            }
+            params["p"] = safePage.toString()
+            params["JsHttpRequest"] = "1-xml"
+            return params
+        }
+
+        fun tryStreamRequest(
+            startPortal: StalkerPortal,
+            params: Map<String, String>
+        ): Pair<StalkerPortal, StalkerPageResult?> {
+            var current = startPortal
+            if (current.endpointUrl.isNullOrBlank()) {
+                current = refreshSession(current, onSessionUpdated)
+            }
+
+            for (attempt in 0..1) {
+                val endpoint = requireNotNull(current.endpointUrl)
+                val origin = extractPortalOrigin(endpoint.ifBlank { current.portalUrl })
+                val sep = if (endpoint.contains('?')) '&' else '?'
+                val query = params.entries.joinToString("&") { (k, v) ->
+                    if (k.equals("mac", ignoreCase = true)) {
+                        "${encodeQueryComponent(k)}=${sanitizeHeaderValue(v).replace(" ", "%20")}"
+                    } else {
+                        "${encodeQueryComponent(k)}=${encodeQueryComponent(v)}"
+                    }
+                }
+                val fullUrl = "$endpoint$sep$query"
+                val reqBuilder = Request.Builder().url(fullUrl).get()
+                for ((k, v) in buildHeadersForPortal(current)) {
+                    val cleanVal = sanitizeHeaderValue(v)
+                    if (k.isNotBlank() && cleanVal.isNotEmpty()) {
+                        reqBuilder.header(k, cleanVal)
+                    }
+                }
+
+                var needsAuthRetry = false
+                var streamedCount = 0
+                val callResult: StalkerPageResult? = try {
+                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        storeCookiesFromResponse(endpoint, resp.headers)
+                        storeCookiesFromResponse(resp.request.url.toString(), resp.headers)
+                        val body = resp.body ?: return@use null
+                        val buffered = java.io.BufferedReader(
+                            java.io.InputStreamReader(body.byteStream(), Charsets.UTF_8),
+                            65_536
+                        )
+                        buffered.mark(1024)
+                        val headBuf = CharArray(512)
+                        val headRead = buffered.read(headBuf, 0, headBuf.size)
+                        if (headRead <= 0) {
+                            needsAuthRetry = true
+                            return@use null
+                        }
+                        val headStr = String(headBuf, 0, headRead)
+                        val headTrimmed = headStr.trimStart()
+                        val looksSmallAuthError = headRead < 512 && isAuthErrorResponse(headTrimmed)
+                        val containsExplicitAuthErr = !headTrimmed.startsWith("{") && !headTrimmed.startsWith("[")
+                        if (looksSmallAuthError || containsExplicitAuthErr ||
+                            headTrimmed.contains("Authorization failed", ignoreCase = true) ||
+                            headTrimmed.contains("token expired", ignoreCase = true) ||
+                            headTrimmed.contains("invalid token", ignoreCase = true) ||
+                            headTrimmed.contains("access denied", ignoreCase = true)
+                        ) {
+                            needsAuthRetry = true
+                            return@use null
+                        }
+                        buffered.reset()
+                        JsonReader(buffered).apply { isLenient = true }.use { reader ->
+                            parseOrderedListFromReader(
+                                reader = reader,
+                                portalId = current.id,
+                                portalOrigin = origin,
+                                mediaType = mediaType,
+                                categoryId = categoryId,
+                                fallbackParentCmd = "",
+                                movieIdContext = movieId,
+                                seasonIdContext = seasonId,
+                                requestedPage = safePage,
+                                firstBatchSize = firstBatchSize,
+                                chunkBatchSize = chunkBatchSize
+                            ) { batch, isFirst ->
+                                if (batch.isNotEmpty()) {
+                                    streamedCount += batch.size
+                                    onBatch(batch, isFirst, current, origin)
+                                }
+                            }
+                        }
+                    }
+                } catch (ce: kotlinx.coroutines.CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    null
+                }
+
+                if (streamedCount > 0 && callResult != null) {
+                    return current to callResult.copy(totalItems = callResult.totalItems.coerceAtLeast(streamedCount))
+                }
+                if (attempt == 0 && needsAuthRetry) {
+                    current = runCatching { refreshSession(current, onSessionUpdated) }.getOrDefault(current)
+                    continue
+                }
+                return current to null
+            }
+            return current to null
+        }
+
+        var currentPortal = portal
+        val strategyKey = "${portal.id}|${mediaType.apiType}"
+        val cachedStrategy = if (isAllRequest) winningAllStrategyCache[strategyKey] else null
+
+        if (isAllRequest &&
+            mediaType == StalkerMediaType.ITV &&
+            safePage == 1 &&
+            searchQuery.isBlank() &&
+            cachedStrategy?.startsWith("ordered:") != true
+        ) {
+            val allParams = linkedMapOf(
+                "type" to "itv",
+                "action" to "get_all_channels",
+                "JsHttpRequest" to "1-xml"
+            )
+            val (allPortal, allRes) = tryStreamRequest(currentPortal, allParams)
+            currentPortal = allPortal
+            if (allRes != null && allRes.totalItems > 0) {
+                winningAllStrategyCache[strategyKey] = "all_channels"
+                val origin = extractPortalOrigin(currentPortal.endpointUrl ?: currentPortal.portalUrl)
+                return StreamOrderedResult(
+                    portal = currentPortal,
+                    portalOrigin = origin,
+                    totalItems = allRes.totalItems,
+                    totalParsed = allRes.totalItems,
+                    page = allRes.page,
+                    hasMore = allRes.hasMore,
+                    strategyUsed = "all_channels"
+                )
+            }
+        }
+
+        val initialParam = if (isAllRequest && cachedStrategy != null && cachedStrategy != "all_channels") {
+            cachedStrategy.removePrefix("ordered:").removeSuffix("_omit")
+        } else {
+            primaryId
+        }
+        val initialOmit = isAllRequest && cachedStrategy != null &&
+            (cachedStrategy.endsWith("_omit") || initialParam.isEmpty())
+
+        var (updated, streamedRes) = tryStreamRequest(
+            currentPortal,
+            buildRequestParams(initialParam, omitOptionalFilters = initialOmit)
+        )
+        if (isAllRequest && streamedRes != null && streamedRes.totalItems > 0 && cachedStrategy == null) {
+            winningAllStrategyCache[strategyKey] =
+                if (initialOmit) "ordered:${initialParam}_omit" else "ordered:$initialParam"
+        }
+
+        if ((streamedRes == null || streamedRes.totalItems <= 0) && isAllRequest) {
+            val allCandidates = listOf("*", "0", "").filter { it != initialParam }
+            for (cand in allCandidates) {
+                val omit = cand.isEmpty()
+                val (candPortal, candRes) = tryStreamRequest(
+                    updated,
+                    buildRequestParams(cand, omitOptionalFilters = omit)
+                )
+                updated = candPortal
+                if (candRes != null && candRes.totalItems > 0) {
+                    winningAllStrategyCache[strategyKey] = if (omit) "ordered:${cand}_omit" else "ordered:$cand"
+                    streamedRes = candRes
+                    break
+                }
+            }
+            if ((streamedRes == null || streamedRes.totalItems <= 0) && !initialOmit) {
+                val (cleanPortal, cleanRes) = tryStreamRequest(
+                    updated,
+                    buildRequestParams("*", omitOptionalFilters = true)
+                )
+                updated = cleanPortal
+                if (cleanRes != null && cleanRes.totalItems > 0) {
+                    winningAllStrategyCache[strategyKey] = "ordered:*_omit"
+                    streamedRes = cleanRes
+                }
+            }
+        }
+
+        val finalOrigin = extractPortalOrigin(updated.endpointUrl ?: updated.portalUrl)
+        return StreamOrderedResult(
+            portal = updated,
+            portalOrigin = finalOrigin,
+            totalItems = streamedRes?.totalItems ?: 0,
+            totalParsed = streamedRes?.totalItems ?: 0,
+            page = streamedRes?.page ?: safePage,
+            hasMore = streamedRes?.hasMore ?: false,
+            strategyUsed = winningAllStrategyCache[strategyKey] ?: "ordered:$primaryId"
+        )
     }
 
     private fun tryCreateLink(

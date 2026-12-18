@@ -71,7 +71,40 @@ object SearchMatcher {
 
             val normTarget = normBuf.toString()
             val compactTarget = compactBuf.toString()
+            return scorePreNormalizedTail(normTarget, compactTarget)
+        }
 
+        /**
+         * Ultra-fast scorer when [normTarget] and [targetMask] have already been precomputed once
+         * at ingestion time. Rejects 99%+ of non-matches in nanoseconds with zero allocations.
+         */
+        fun scorePreNormalized(normTarget: String, targetMask: Long): Int {
+            val normLen = normTarget.length
+            if (normLen == 0) return 0
+
+            val qLen = normQuery.length
+            if (normLen == qLen && normTarget == normQuery) return 1000
+            if (normLen > qLen && normTarget.startsWith(normQuery)) return 950
+            val subIdx = normTarget.indexOf(normQuery)
+            if (subIdx >= 0) {
+                return if (subIdx == 0 || normTarget[subIdx - 1] == ' ') 900 else 840
+            }
+
+            for (i in tokens.indices) {
+                val qt = tokens[i]
+                if (java.lang.Long.bitCount(targetMask and qt.mask) < qt.minRequiredBits) {
+                    return 0
+                }
+            }
+
+            val compactBuf = buildCompactInto(normTarget)
+            if (sbIndexOf(compactBuf, compactQuery) >= 0) {
+                return 780
+            }
+            return scorePreNormalizedTail(normTarget, compactBuf.toString())
+        }
+
+        private fun scorePreNormalizedTail(normTarget: String, compactTarget: String): Int {
             val targetTokens = splitNormTokens(normTarget)
             val targetMasks = LongArray(targetTokens.size) { idx ->
                 computeMask(targetTokens[idx])
@@ -240,6 +273,22 @@ object SearchMatcher {
         val sb = StringBuilder(raw.length)
         normalizeInto(raw, sb)
         return sb.toString()
+    }
+
+    /**
+     * Normalizes [raw] using the pure Kotlin normalizer into a reusable scratch buffer and writes its
+     * 64-bit bitmask into [maskOut] at [maskOutIndex], returning the normalized [String].
+     */
+    fun normalizeAndMask(raw: String?, maskOut: LongArray, maskOutIndex: Int): String {
+        if (raw.isNullOrEmpty()) {
+            maskOut[maskOutIndex] = 0L
+            return ""
+        }
+        val sb = normScratch.get()!!
+        sb.setLength(0)
+        val mask = normalizeInto(raw, sb)
+        maskOut[maskOutIndex] = mask
+        return if (sb.isEmpty()) "" else sb.toString()
     }
 
     private fun maxAllowedEdits(tokenLen: Int): Int = when {
