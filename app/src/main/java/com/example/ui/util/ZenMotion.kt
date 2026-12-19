@@ -1219,28 +1219,24 @@ object ZenMotion {
 
     /**
      * Smooth lightweight fade+translate entrance for dialog windows.
-     * Strictly animates only alpha + translationY (no scale pop-in).
+     * Animates content view alpha + translationY with zero offscreen FBO allocation.
      */
     fun applyDialogEntrance(dialog: Dialog?) {
         if (dialog == null) return
         val decor = dialog.window?.decorView ?: return
         val isTv = MobileScreenHelper.isTelevisionDevice(decor.context)
-        val target = if (isTv) {
-            dialog.window?.findViewById<View>(android.R.id.content) ?: decor
-        } else {
-            decor
-        }
+        val target = dialog.window?.findViewById<View>(android.R.id.content) ?: decor
         cancelViewZeroScale(target)
         target.animate().cancel()
+        if (target.layerType != View.LAYER_TYPE_NONE) {
+            target.setLayerType(View.LAYER_TYPE_NONE, null)
+        }
         val shiftPx = (if (isTv) 10f else 12f) * decor.resources.displayMetrics.density
         val durationMs = if (isTv) 190L else DURATION_TRANSITION_DEFAULT_MS
         val interp = if (isTv) SPRING_APPLE_GLIDE_INTERPOLATOR else DECELERATE_INTERPOLATOR
         target.alpha = 0f
         target.translationY = shiftPx
-        // Zero-FBO on TV (Mali-450 stalls on hardware-layer allocation for dialogs); lightweight on mobile too
-        if (!isTv) {
-            target.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-        }
+        target.translationX = 0f
         if (ValueAnimator.areAnimatorsEnabled()) {
             target.animate()
                 .alpha(1f)
@@ -1248,9 +1244,6 @@ object ZenMotion {
                 .setDuration(durationMs)
                 .setInterpolator(interp)
                 .withEndAction {
-                    if (!isTv && target.layerType != View.LAYER_TYPE_NONE) {
-                        target.setLayerType(View.LAYER_TYPE_NONE, null)
-                    }
                     target.alpha = 1f
                     target.translationY = 0f
                 }
@@ -1265,17 +1258,11 @@ object ZenMotion {
                     target.translationY = shiftPx * (1f - p)
                 },
                 onEnd = {
-                    if (!isTv && target.layerType != View.LAYER_TYPE_NONE) {
-                        target.setLayerType(View.LAYER_TYPE_NONE, null)
-                    }
                     target.alpha = 1f
                     target.translationY = 0f
                     handleRef?.let { clearViewZeroScaleIfSame(target, it) }
                 },
                 onCancel = {
-                    if (!isTv && target.layerType != View.LAYER_TYPE_NONE) {
-                        target.setLayerType(View.LAYER_TYPE_NONE, null)
-                    }
                     target.alpha = 1f
                     target.translationY = 0f
                 }
@@ -1286,8 +1273,143 @@ object ZenMotion {
     }
 
     /**
-     * Smooth, zero-FBO-on-TV fade+subtle-drop dismissal for dialogs so switching between
-     * modal steps (e.g. Add Source -> Add Playlist / Stalker) feels cohesive instead of abrupt.
+     * Smoothly swaps the content card inside an ALREADY-OPEN Dialog window so the
+     * WindowManager dim backdrop never disappears, flashes, or double-dims during
+     * multi-step flows (Add Source -> Add Playlist / Add Stalker / File Picker).
+     */
+    fun swapDialogContent(
+        dialog: Dialog,
+        hostContainer: ViewGroup,
+        newContent: View,
+        targetWidth: Int,
+        targetHeight: Int = ViewGroup.LayoutParams.WRAP_CONTENT,
+        maxHeight: Int = 0,
+        focusTarget: View? = null,
+        forward: Boolean = true
+    ) {
+        val window = dialog.window
+        val density = hostContainer.resources.displayMetrics.density
+        val isTv = MobileScreenHelper.isTelevisionDevice(hostContainer.context)
+        val dir = if (forward) 1f else -1f
+        val shiftPx = (if (isTv) 10f else 14f) * density
+        val outDurMs = if (isTv) 95L else 110L
+        val inDurMs = if (isTv) 180L else 200L
+        val inInterp = if (isTv) SPRING_APPLE_GLIDE_INTERPOLATOR else DECELERATE_INTERPOLATOR
+
+        val outgoing = if (hostContainer.childCount > 0) hostContainer.getChildAt(0) else null
+
+        val mountAndEnter = {
+            if (dialog.isShowing) {
+                for (i in 0 until hostContainer.childCount) {
+                    val child = hostContainer.getChildAt(i)
+                    cancelViewZeroScale(child)
+                    child.animate().cancel()
+                }
+                hostContainer.removeAllViews()
+                (newContent.parent as? ViewGroup)?.removeView(newContent)
+                val lp = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    if (targetHeight == ViewGroup.LayoutParams.WRAP_CONTENT) {
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    } else {
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    }
+                )
+                hostContainer.addView(newContent, lp)
+                window?.setLayout(targetWidth, targetHeight)
+                if (maxHeight > 0 && targetHeight == ViewGroup.LayoutParams.WRAP_CONTENT && window != null) {
+                    hostContainer.post {
+                        if (dialog.isShowing && hostContainer.height > maxHeight) {
+                            window.setLayout(targetWidth, maxHeight)
+                        }
+                    }
+                }
+                newContent.alpha = 0f
+                newContent.translationX = shiftPx * dir
+                newContent.translationY = 0f
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    newContent.animate()
+                        .alpha(1f)
+                        .translationX(0f)
+                        .setDuration(inDurMs)
+                        .setInterpolator(inInterp)
+                        .withEndAction {
+                            newContent.alpha = 1f
+                            newContent.translationX = 0f
+                        }
+                        .start()
+                } else {
+                    var inHandleRef: ZeroScaleAnimHandle? = null
+                    val inHandle = animateZeroScale(
+                        durationMs = inDurMs,
+                        interpolator = inInterp,
+                        onUpdate = { _, p ->
+                            newContent.alpha = p.coerceIn(0f, 1f)
+                            newContent.translationX = shiftPx * dir * (1f - p)
+                        },
+                        onEnd = {
+                            newContent.alpha = 1f
+                            newContent.translationX = 0f
+                            inHandleRef?.let { clearViewZeroScaleIfSame(newContent, it) }
+                        },
+                        onCancel = {
+                            newContent.alpha = 1f
+                            newContent.translationX = 0f
+                        }
+                    )
+                    inHandleRef = inHandle
+                    trackViewZeroScale(newContent, inHandle)
+                }
+                focusTarget?.post {
+                    if (dialog.isShowing) {
+                        focusTarget.requestFocus()
+                    }
+                }
+            }
+        }
+
+        if (outgoing == null) {
+            mountAndEnter()
+            return
+        }
+
+        cancelViewZeroScale(outgoing)
+        outgoing.animate().cancel()
+        val endOutX = -shiftPx * 0.6f * dir
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            outgoing.animate()
+                .alpha(0f)
+                .translationX(endOutX)
+                .setDuration(outDurMs)
+                .setInterpolator(EASE_OUT_INTERPOLATOR)
+                .withEndAction { mountAndEnter() }
+                .start()
+        } else {
+            val startAlpha = outgoing.alpha
+            val startX = outgoing.translationX
+            var outHandleRef: ZeroScaleAnimHandle? = null
+            val outHandle = animateZeroScale(
+                durationMs = outDurMs,
+                interpolator = EASE_OUT_INTERPOLATOR,
+                onUpdate = { _, p ->
+                    outgoing.alpha = (startAlpha * (1f - p)).coerceIn(0f, 1f)
+                    outgoing.translationX = startX + (endOutX - startX) * p
+                },
+                onEnd = {
+                    outHandleRef?.let { clearViewZeroScaleIfSame(outgoing, it) }
+                    mountAndEnter()
+                },
+                onCancel = {
+                    mountAndEnter()
+                }
+            )
+            outHandleRef = outHandle
+            trackViewZeroScale(outgoing, outHandle)
+        }
+    }
+
+    /**
+     * Smooth, zero-FBO fade+subtle-drop dismissal for dialogs so closing feels cohesive.
      */
     fun dismissDialogSmooth(dialog: Dialog?, onDismissed: (() -> Unit)? = null) {
         if (dialog == null || !dialog.isShowing) {
@@ -1302,11 +1424,7 @@ object ZenMotion {
             return
         }
         val isTv = MobileScreenHelper.isTelevisionDevice(decor.context)
-        val target = if (isTv) {
-            window.findViewById<View>(android.R.id.content) ?: decor
-        } else {
-            decor
-        }
+        val target = window.findViewById<View>(android.R.id.content) ?: decor
         if (target.getTag(R.id.tag_zero_scale_anim) != null && !ValueAnimator.areAnimatorsEnabled()) {
             cancelViewZeroScale(target)
         }
@@ -1317,7 +1435,7 @@ object ZenMotion {
         val complete = {
             if (!finished) {
                 finished = true
-                if (!isTv && target.layerType != View.LAYER_TYPE_NONE) {
+                if (target.layerType != View.LAYER_TYPE_NONE) {
                     target.setLayerType(View.LAYER_TYPE_NONE, null)
                 }
                 try {

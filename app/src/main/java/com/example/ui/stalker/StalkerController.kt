@@ -500,13 +500,17 @@ class StalkerController(
     fun showAddPortalDialog(
         initialUrl: String = "",
         initialMac: String = "",
-        initialName: String = ""
+        initialName: String = "",
+        hostDialog: android.app.Dialog? = null,
+        hostContainer: ViewGroup? = null
     ) {
         AddStalkerPortalDialog(
             context = activity,
             initialUrl = initialUrl,
             initialMac = initialMac,
             initialName = initialName,
+            hostDialog = hostDialog,
+            hostContainer = hostContainer,
             onCancelledOrDismissed = { restorePortalUiFocus() }
         ) { name, portalUrl, macAddress ->
             connectAndSavePortal(name, portalUrl, macAddress)

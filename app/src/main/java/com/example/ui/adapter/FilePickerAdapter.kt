@@ -47,10 +47,18 @@ class FilePickerAdapter(
 
             if (file.isDirectory) {
                 ivIcon.setImageResource(R.drawable.ic_folder)
+                ivIcon.clearColorFilter()
                 val count = file.listFiles()?.size ?: 0
                 tvSub.text = "Folder • $count items"
             } else {
                 ivIcon.setImageResource(R.drawable.ic_file)
+                if (com.example.ui.dialog.FilePickerDialog.isPlaylistFile(file)) {
+                    ivIcon.setColorFilter(
+                        androidx.core.content.ContextCompat.getColor(itemView.context, R.color.zen_gold)
+                    )
+                } else {
+                    ivIcon.clearColorFilter()
+                }
                 val ext = file.extension.uppercase().ifEmpty { "FILE" }
                 val kb = (file.length() / 1024).coerceAtLeast(1)
                 tvSub.text = "$ext • ${kb} KB"

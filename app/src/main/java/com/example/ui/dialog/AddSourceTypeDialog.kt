@@ -6,6 +6,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.FrameLayout
 import com.example.R
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
@@ -13,17 +14,28 @@ import com.example.ui.util.ZenMotion
 
 class AddSourceTypeDialog(
     private val context: Context,
-    private val onSelectM3u: () -> Unit,
-    private val onSelectStalker: () -> Unit,
+    private val onSelectM3u: (hostDialog: Dialog, hostContainer: ViewGroup) -> Unit,
+    private val onSelectStalker: (hostDialog: Dialog, hostContainer: ViewGroup) -> Unit,
     private val onCancelled: () -> Unit = {}
 ) {
     private val dialog: Dialog = Dialog(context, R.style.Theme_ZenTV_Dialog)
+    private val hostContainer: FrameLayout = FrameLayout(context).apply {
+        clipChildren = false
+        clipToPadding = false
+    }
     private val btnM3u: View
-    private var dismissing = false
+    private var transitioning = false
 
     init {
-        val view = LayoutInflater.from(context).inflate(R.layout.dialog_add_source_type, null)
-        dialog.setContentView(view)
+        val view = LayoutInflater.from(context).inflate(R.layout.dialog_add_source_type, hostContainer, false)
+        hostContainer.addView(
+            view,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        dialog.setContentView(hostContainer)
 
         btnM3u = view.findViewById(R.id.btn_source_type_m3u)
         val btnStalker: View = view.findViewById(R.id.btn_source_type_stalker)
@@ -41,20 +53,20 @@ class AddSourceTypeDialog(
 
         var chosen = false
         btnM3u.setOnClickListener {
-            if (dismissing) return@setOnClickListener
-            dismissing = true
+            if (transitioning) return@setOnClickListener
+            transitioning = true
             chosen = true
-            ZenMotion.dismissDialogSmooth(dialog) { onSelectM3u() }
+            onSelectM3u(dialog, hostContainer)
         }
         btnStalker.setOnClickListener {
-            if (dismissing) return@setOnClickListener
-            dismissing = true
+            if (transitioning) return@setOnClickListener
+            transitioning = true
             chosen = true
-            ZenMotion.dismissDialogSmooth(dialog) { onSelectStalker() }
+            onSelectStalker(dialog, hostContainer)
         }
         btnCancel.setOnClickListener {
-            if (dismissing) return@setOnClickListener
-            dismissing = true
+            if (transitioning) return@setOnClickListener
+            transitioning = true
             ZenMotion.dismissDialogSmooth(dialog)
         }
         dialog.setOnDismissListener {

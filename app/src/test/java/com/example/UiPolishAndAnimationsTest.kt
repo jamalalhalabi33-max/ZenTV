@@ -26,6 +26,7 @@ import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -321,6 +322,115 @@ class UiPolishAndAnimationsTest {
         )
         preserved.forEach { rel ->
             assertTrue("Expected Stalkerhek file to stay intact: $rel", File(root, rel).exists())
+        }
+    }
+
+    @Test
+    fun `file picker always places m3u and m3u8 files above folders and other files`() {
+        val tempDir = kotlin.io.path.createTempDirectory("zentv_picker_test").toFile()
+        try {
+            val folderA = File(tempDir, "AAA_Folder").apply { mkdirs() }
+            val folderDotM3u = File(tempDir, "000_fake.m3u").apply { mkdirs() }
+            val txtFile = File(tempDir, "001_notes.txt").apply { writeText("hello") }
+            val apkFile = File(tempDir, "app.apk").apply { writeText("bin") }
+            val m3uLower = File(tempDir, "zebra.m3u").apply { writeText("#EXTM3U") }
+            val m3u8Upper = File(tempDir, "Alpha.M3U8").apply { writeText("#EXTM3U") }
+            val m3u8Lower = File(tempDir, "beta.m3u8").apply { writeText("#EXTM3U") }
+
+            val sorted = com.example.ui.dialog.FilePickerDialog.sortEntries(
+                listOf(folderA, folderDotM3u, txtFile, apkFile, m3uLower, m3u8Upper, m3u8Lower)
+            )
+            val names = sorted.map { it.name }
+            assertEquals(
+                listOf(
+                    "Alpha.M3U8",
+                    "beta.m3u8",
+                    "zebra.m3u",
+                    "000_fake.m3u",
+                    "AAA_Folder",
+                    "001_notes.txt",
+                    "app.apk"
+                ),
+                names
+            )
+            assertFalse(com.example.ui.dialog.FilePickerDialog.isPlaylistFile(folderDotM3u))
+            assertTrue(com.example.ui.dialog.FilePickerDialog.isPlaylistFile(m3u8Upper))
+            assertTrue(com.example.ui.dialog.FilePickerDialog.isPlaylistFile(m3uLower))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `add source dialog reuses single window without dismissing dim layer on step transition`() {
+        val ctx = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext<Context>(),
+            R.style.Theme_ZenTV
+        )
+        var capturedDialog: android.app.Dialog? = null
+        var capturedContainer: ViewGroup? = null
+        var sourceCancelled = false
+
+        val src = com.example.ui.dialog.AddSourceTypeDialog(
+            context = ctx,
+            onSelectM3u = { d, c ->
+                capturedDialog = d
+                capturedContainer = c
+                com.example.ui.dialog.AddPlaylistDialog(
+                    context = ctx,
+                    hostDialog = d,
+                    hostContainer = c,
+                    onAddUrl = { _, _ -> },
+                    onAddFile = { _, _ -> }
+                ).show()
+            },
+            onSelectStalker = { _, _ -> },
+            onCancelled = { sourceCancelled = true }
+        )
+        src.show()
+        val srcView = capturedContainer
+        assertEquals(null, srcView)
+
+        val field = com.example.ui.dialog.AddSourceTypeDialog::class.java.getDeclaredField("dialog")
+        field.isAccessible = true
+        val dialog = field.get(src) as android.app.Dialog
+        assertTrue(dialog.isShowing)
+
+        dialog.findViewById<View>(R.id.btn_source_type_m3u).performClick()
+        assertSame("Expected AddSourceTypeDialog to hand off its SAME live Dialog window", dialog, capturedDialog)
+        assertNotNull(capturedContainer)
+        assertTrue("Dialog window must stay open (dim continuous) during step swap", dialog.isShowing)
+        assertFalse("onCancelled must not fire on forward step selection", sourceCancelled)
+
+        // Advance Robolectric animations/looper so swap completes cleanly
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(dialog.isShowing)
+        dialog.dismiss()
+    }
+
+    @Test
+    @Config(qualifiers = "w840dp-h390dp-land")
+    fun `landscape mobile places home add button at bottom trailing with safe margins and scroll clearance`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            val addBtn = activity.findViewById<View>(R.id.btn_add_playlist)
+            val rvPlaylists = activity.findViewById<View>(R.id.rv_playlists)
+            val flHome = activity.findViewById<View>(R.id.fl_home_container)
+            val density = activity.resources.displayMetrics.density
+
+            assertSame(flHome, addBtn.parent)
+            val lp = addBtn.layoutParams as android.widget.FrameLayout.LayoutParams
+            assertEquals(Gravity.BOTTOM or Gravity.END, lp.gravity)
+            assertTrue("Expected safe bottom margin >= 16dp, got ${lp.bottomMargin / density}dp", lp.bottomMargin >= (15.5f * density).toInt())
+            assertTrue("Expected touch target >= 48dp, got ${lp.width / density}dp", lp.width >= (47.5f * density).toInt())
+            assertEquals(lp.width, lp.height)
+            assertTrue(
+                "Expected bottom scroll padding >= 80dp on rv_playlists, got ${rvPlaylists.paddingBottom / density}dp",
+                rvPlaylists.paddingBottom >= (79.5f * density).toInt()
+            )
+        } finally {
+            controller.pause().stop().destroy()
         }
     }
 }

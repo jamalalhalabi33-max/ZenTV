@@ -1178,17 +1178,19 @@ class MainActivity : FragmentActivity() {
             }
             llRailSearch.setPadding(dpToPx(10f), 0, dpToPx(4f), 0)
 
-            val actionSquarePx = dpToPx(46f)
+            val actionSquarePx = dpToPx(48f)
             if (::flHomeContainer.isInitialized && btnAddPlaylist.parent === flHomeContainer) {
+                // Apple HIG bottom-trailing placement: 16-20dp safe bottom margin, 20dp effective trailing margin
+                // (mainContentContainer already applies 14dp sidePad -> +6dp = 20dp)
                 btnAddPlaylist.layoutParams = FrameLayout.LayoutParams(
                     actionSquarePx,
                     actionSquarePx,
-                    Gravity.TOP or Gravity.END
+                    Gravity.BOTTOM or Gravity.END
                 ).apply {
-                    topMargin = dpToPx(if (isShortLandscape) 10f else 12f)
-                    marginEnd = 0
+                    bottomMargin = dpToPx(if (isShortLandscape) 16f else 20f)
+                    marginEnd = dpToPx(6f)
                 }
-                btnAddPlaylist.elevation = dpToPx(4f).toFloat()
+                btnAddPlaylist.elevation = dpToPx(6f).toFloat()
                 btnAddPlaylist.bringToFront()
             } else {
                 btnAddPlaylist.layoutParams = LinearLayout.LayoutParams(actionSquarePx, actionSquarePx).apply {
@@ -3450,15 +3452,20 @@ class MainActivity : FragmentActivity() {
     private fun showAddPlaylistDialog() {
         AddSourceTypeDialog(
             context = this,
-            onSelectM3u = {
+            onSelectM3u = { hostDialog, hostContainer ->
                 AddPlaylistDialog(
                     context = this,
+                    hostDialog = hostDialog,
+                    hostContainer = hostContainer,
                     onAddUrl = { name, url -> importPlaylistFromUrl(name, url) },
                     onAddFile = { name, file -> importPlaylistFromFile(name, file, autoOpen = true) }
                 ).show()
             },
-            onSelectStalker = {
-                stalkerController.showAddPortalDialog()
+            onSelectStalker = { hostDialog, hostContainer ->
+                stalkerController.showAddPortalDialog(
+                    hostDialog = hostDialog,
+                    hostContainer = hostContainer
+                )
             }
         ).show()
     }
@@ -4934,10 +4941,17 @@ class MainActivity : FragmentActivity() {
         }
         if (showHomeAddTop) {
             val hasHomeSources = rvPlaylists.visibility == View.VISIBLE && homeSourceAdapter.itemCount > 0
-            btnAddPlaylist.nextFocusDownId = if (hasHomeSources) R.id.rv_playlists else R.id.btn_add_playlist
+            val floatingBottomRight = !isTv && !isPortrait && ::flHomeContainer.isInitialized &&
+                btnAddPlaylist.parent === flHomeContainer
+            if (floatingBottomRight) {
+                btnAddPlaylist.nextFocusUpId = if (hasHomeSources) R.id.rv_playlists else R.id.btn_add_playlist
+                btnAddPlaylist.nextFocusDownId = R.id.btn_add_playlist
+            } else {
+                btnAddPlaylist.nextFocusDownId = if (hasHomeSources) R.id.rv_playlists else R.id.btn_add_playlist
+                btnAddPlaylist.nextFocusUpId = R.id.btn_add_playlist
+            }
             btnAddPlaylist.nextFocusLeftId = R.id.nav_tab_home
             btnAddPlaylist.nextFocusRightId = R.id.btn_add_playlist
-            btnAddPlaylist.nextFocusUpId = R.id.btn_add_playlist
         }
 
         val showRefreshMatchesTop = false
@@ -5188,9 +5202,14 @@ class MainActivity : FragmentActivity() {
         }
         val subEdgeTopPad = if (isPortrait && topBarVisible) dpToPx(6f) else rootEdgeTopPad
         val bottomScrollPad = if (isPortrait) portraitDockInsetPx else dpToPx(16f)
+        val landscapeHomeBottomPad = if (!isTv && !isPortrait) {
+            dpToPx(if (isShortLandscape) 80f else 88f)
+        } else {
+            bottomScrollPad
+        }
 
         if (::rvPlaylists.isInitialized) {
-            setPaddingIfChanged(rvPlaylists, 0, rootEdgeTopPad, 0, bottomScrollPad)
+            setPaddingIfChanged(rvPlaylists, 0, rootEdgeTopPad, 0, landscapeHomeBottomPad)
         }
         if (::rvCategories.isInitialized) {
             setPaddingIfChanged(rvCategories, 0, subEdgeTopPad, 0, bottomScrollPad)

@@ -22,11 +22,14 @@ class AddStalkerPortalDialog(
     private val initialUrl: String = "",
     private val initialMac: String = "",
     private val initialName: String = "",
+    private val hostDialog: Dialog? = null,
+    private val hostContainer: ViewGroup? = null,
     private val onCancelledOrDismissed: (() -> Unit)? = null,
     private val onAddPortal: (name: String, portalUrl: String, macAddress: String) -> Unit
 ) {
 
-    private val dialog: Dialog = Dialog(context, R.style.Theme_ZenTV_Dialog)
+    private val dialog: Dialog = hostDialog ?: Dialog(context, R.style.Theme_ZenTV_Dialog)
+    private val rootView: View
     private var savedSubmitted = false
     private var dismissing = false
 
@@ -37,8 +40,11 @@ class AddStalkerPortalDialog(
     private val btnSave: Button
 
     init {
-        val view = LayoutInflater.from(context).inflate(R.layout.dialog_add_stalker_portal, null)
-        dialog.setContentView(view)
+        val view = LayoutInflater.from(context).inflate(R.layout.dialog_add_stalker_portal, hostContainer, false)
+        rootView = view
+        if (hostContainer == null) {
+            dialog.setContentView(view)
+        }
 
         etUrl = view.findViewById(R.id.et_stalker_portal_url)
         etMac = view.findViewById(R.id.et_stalker_mac)
@@ -162,6 +168,29 @@ class AddStalkerPortalDialog(
     fun getDialogForTest(): Dialog = dialog
 
     fun show() {
+        val dm = context.resources.displayMetrics
+        val targetWidth = minOf((540 * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
+        val maxHeight = (dm.heightPixels * 0.90f).toInt()
+        if (hostContainer != null && dialog.isShowing) {
+            dialog.window?.let { window ->
+                window.setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or
+                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+                )
+                MobileScreenHelper.applyImmersiveFullscreen(window, context)
+            }
+            ZenMotion.swapDialogContent(
+                dialog = dialog,
+                hostContainer = hostContainer,
+                newContent = rootView,
+                targetWidth = targetWidth,
+                targetHeight = ViewGroup.LayoutParams.WRAP_CONTENT,
+                maxHeight = maxHeight,
+                focusTarget = etUrl,
+                forward = true
+            )
+            return
+        }
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
@@ -170,9 +199,6 @@ class AddStalkerPortalDialog(
                     WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
             )
             MobileScreenHelper.applyImmersiveFullscreen(window, context)
-            val dm = context.resources.displayMetrics
-            val targetWidth = minOf((540 * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
-            val maxHeight = (dm.heightPixels * 0.90f).toInt()
             window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
             window.decorView.post {
                 if (dialog.isShowing && window.decorView.height > maxHeight) {

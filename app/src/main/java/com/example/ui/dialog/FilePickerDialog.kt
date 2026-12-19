@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.view.LayoutInflater
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.TextView
 import androidx.core.app.ActivityCompat
@@ -21,20 +22,51 @@ import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
 import com.example.ui.util.ZenMotion
 import java.io.File
+import java.util.Locale
 
 class FilePickerDialog(
     private val context: Context,
+    private val hostDialog: Dialog? = null,
+    private val hostContainer: ViewGroup? = null,
     private val onFileSelected: (File) -> Unit
 ) {
 
-    private val dialog: Dialog = Dialog(context, R.style.Theme_ZenTV_Dialog)
+    companion object {
+        fun isPlaylistFile(file: File): Boolean {
+            if (file.isDirectory) return false
+            val nameLower = file.name.lowercase(Locale.ROOT)
+            return nameLower.endsWith(".m3u") || nameLower.endsWith(".m3u8")
+        }
+
+        fun sortEntries(entries: List<File>): List<File> {
+            return entries.sortedWith(
+                compareBy<File>(
+                    { file ->
+                        when {
+                            isPlaylistFile(file) -> 0
+                            file.isDirectory -> 1
+                            else -> 2
+                        }
+                    },
+                    { it.name.lowercase(Locale.ROOT) }
+                )
+            )
+        }
+    }
+
+    private val dialog: Dialog = hostDialog ?: Dialog(context, R.style.Theme_ZenTV_Dialog)
+    private val rootView: View
+    private var dismissing = false
     private var currentDir: File
     private val adapter = FilePickerAdapter { file ->
         if (file.isDirectory) {
             navigateTo(file)
         } else {
-            dialog.dismiss()
-            onFileSelected(file)
+            if (dismissing) return@FilePickerAdapter
+            dismissing = true
+            ZenMotion.dismissDialogSmooth(dialog) {
+                onFileSelected(file)
+            }
         }
     }
 
@@ -43,8 +75,11 @@ class FilePickerDialog(
     private lateinit var rvFiles: RecyclerView
 
     init {
-        val view = LayoutInflater.from(context).inflate(R.layout.dialog_file_picker, null)
-        dialog.setContentView(view)
+        val view = LayoutInflater.from(context).inflate(R.layout.dialog_file_picker, hostContainer, false)
+        rootView = view
+        if (hostContainer == null) {
+            dialog.setContentView(view)
+        }
 
         tvPath = view.findViewById(R.id.tv_current_path)
         tvEmpty = view.findViewById(R.id.tv_empty_folder)
@@ -63,7 +98,11 @@ class FilePickerDialog(
         FocusUtils.applyFocusHighlight(btnStorage, scale = 1.0f, elevationDp = 2f)
         FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 2f)
 
-        btnCancel.setOnClickListener { dialog.dismiss() }
+        btnCancel.setOnClickListener {
+            if (dismissing) return@setOnClickListener
+            dismissing = true
+            ZenMotion.dismissDialogSmooth(dialog)
+        }
 
         btnUp.setOnClickListener {
             val parent = currentDir.parentFile
@@ -110,13 +149,29 @@ class FilePickerDialog(
                 )
             }
         }
+        val dm = context.resources.displayMetrics
+        val targetWidth = minOf((560 * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
+        val targetHeight = minOf((460 * dm.density).toInt(), (dm.heightPixels * 0.85f).toInt())
+        if (hostContainer != null && dialog.isShowing) {
+            dialog.window?.let { window ->
+                MobileScreenHelper.applyImmersiveFullscreen(window, context)
+            }
+            navigateTo(currentDir)
+            ZenMotion.swapDialogContent(
+                dialog = dialog,
+                hostContainer = hostContainer,
+                newContent = rootView,
+                targetWidth = targetWidth,
+                targetHeight = targetHeight,
+                focusTarget = rvFiles,
+                forward = true
+            )
+            return
+        }
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
             MobileScreenHelper.applyImmersiveFullscreen(window, context)
-            val dm = context.resources.displayMetrics
-            val targetWidth = minOf((560 * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
-            val targetHeight = minOf((460 * dm.density).toInt(), (dm.heightPixels * 0.85f).toInt())
             window.setLayout(targetWidth, targetHeight)
         }
         navigateTo(currentDir)
@@ -126,9 +181,8 @@ class FilePickerDialog(
         currentDir = dir
         tvPath.text = dir.absolutePath
 
-        val files = dir.listFiles { f ->
-            !f.isHidden
-        }?.sortedWith(compareBy({ !it.isDirectory }, { it.name.lowercase() })) ?: emptyList()
+        val rawFiles = dir.listFiles { f -> !f.isHidden }?.toList().orEmpty()
+        val files = sortEntries(rawFiles)
 
         if (files.isEmpty()) {
             tvEmpty.visibility = View.VISIBLE

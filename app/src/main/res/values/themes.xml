@@ -37,6 +37,7 @@
         <item name="android:windowNoTitle">true</item>
         <item name="android:backgroundDimEnabled">true</item>
         <item name="android:backgroundDimAmount">0.78</item>
+        <item name="android:windowAnimationStyle">@null</item>
         <item name="android:textColorPrimary">@color/zen_text_primary</item>
         <item name="android:fontFamily">@font/space_grotesk</item>
         <item name="windowActionBar">false</item>
