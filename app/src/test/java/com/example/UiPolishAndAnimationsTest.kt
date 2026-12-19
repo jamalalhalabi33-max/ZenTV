@@ -433,4 +433,119 @@ class UiPolishAndAnimationsTest {
             controller.pause().stop().destroy()
         }
     }
+
+    @Test
+    fun `compensateTvDurationMs compensates 0_5x on TV without changing 1_0x or mobile or 0_0x`() {
+        assertEquals(430L, com.example.ui.util.ZenMotion.compensateTvDurationMs(215L, 0.5f, isTv = true))
+        assertEquals(190L, com.example.ui.util.ZenMotion.compensateTvDurationMs(95L, 0.5f, isTv = true))
+        assertEquals(430L, com.example.ui.util.ZenMotion.compensateTvDurationMs(215L, 0.25f, isTv = true))
+        assertEquals(215L, com.example.ui.util.ZenMotion.compensateTvDurationMs(215L, 1.0f, isTv = true))
+        assertEquals(215L, com.example.ui.util.ZenMotion.compensateTvDurationMs(215L, 0.0f, isTv = true))
+        assertEquals(215L, com.example.ui.util.ZenMotion.compensateTvDurationMs(215L, 0.5f, isTv = false))
+    }
+
+    @Test
+    fun `evictLogo deletes permanent svg png img and tmp files`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val url = "https://example.com/old-logo.svg"
+        val dir = java.io.File(ctx.filesDir, "zentv_fav_logos_perm").apply { mkdirs() }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(url.trim().toByteArray(Charsets.UTF_8))
+        val key = buildString(digest.size * 2) {
+            for (b in digest) append(String.format("%02x", b))
+        }
+        val files = listOf(
+            java.io.File(dir, "$key.svg"),
+            java.io.File(dir, "$key.png"),
+            java.io.File(dir, "$key.img"),
+            java.io.File(dir, "$key.svg.tmp"),
+            java.io.File(dir, "$key.png.tmp"),
+            java.io.File(dir, "$key.img.tmp")
+        )
+        files.forEach { it.writeText("dummy") }
+        assertTrue(files.all { it.exists() })
+
+        com.example.data.image.TvImageLoader.get(ctx).evictLogo(url, deletePermanent = true, context = ctx)
+
+        files.forEach { f ->
+            assertFalse("Expected ${f.name} to be deleted on permanent logo eviction", f.exists())
+        }
+    }
+
+    @Test
+    fun `tv nav pill drawables use InsetDrawable to prevent edge stroke slivers`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val focusDrawable = androidx.core.content.ContextCompat.getDrawable(ctx, R.drawable.bg_nav_focus_pill)
+        val slidingDrawable = androidx.core.content.ContextCompat.getDrawable(ctx, R.drawable.bg_nav_sliding_pill)
+        assertTrue(focusDrawable is android.graphics.drawable.InsetDrawable)
+        assertTrue(slidingDrawable is android.graphics.drawable.InsetDrawable)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-television")
+    fun `content flipper is focusable on TV to hold focus during transitions`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            val flipper = activity.findViewById<View>(R.id.content_flipper)
+            assertTrue("content_flipper must be focusable to anchor TV transitions", flipper.isFocusable)
+            assertFalse("content_flipper must not trap touch focus", flipper.isFocusableInTouchMode)
+        } finally {
+            controller.pause().stop().destroy()
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-television")
+    fun `isTelevisionDevice detects television qualifier`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertTrue(com.example.ui.util.MobileScreenHelper.isTelevisionDevice(ctx))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h915dp-port")
+    fun `isTelevisionDevice returns false on phone qualifier`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        assertFalse(com.example.ui.util.MobileScreenHelper.isTelevisionDevice(ctx))
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-television")
+    fun `tv drill open and close animations settle cleanly with LAYER_TYPE_NONE`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val target = View(ctx)
+        ZenMotion.animateDrillOpen(target, isTv = true)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(View.LAYER_TYPE_NONE, target.layerType)
+        assertEquals(0f, target.translationX, 0.001f)
+        assertEquals(1f, target.scaleX, 0.001f)
+        assertEquals(1f, target.alpha, 0.001f)
+
+        ZenMotion.animateDrillClose(target, isTv = true)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(View.LAYER_TYPE_NONE, target.layerType)
+        assertEquals(0f, target.translationX, 0.001f)
+        assertEquals(1f, target.alpha, 0.001f)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-television")
+    fun `tv focus highlight caps elevation shadow cost at 2dp while keeping positive Z`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val card = View(ctx).apply { isFocusable = true }
+        val density = ctx.resources.displayMetrics.density
+        com.example.ui.util.FocusUtils.applyFocusHighlight(card, scale = 1.03f, elevationDp = 6f)
+
+        card.onFocusChangeListener?.onFocusChange(card, true)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue("Expected positive translationZ on TV focus", card.translationZ > 0f)
+        assertTrue(
+            "Expected TV focus translationZ capped at <= 2dp (${2f * density}), got ${card.translationZ}",
+            card.translationZ <= 2f * density + 0.05f
+        )
+
+        card.onFocusChangeListener?.onFocusChange(card, false)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertEquals(0f, card.translationZ, 0.05f)
+    }
 }

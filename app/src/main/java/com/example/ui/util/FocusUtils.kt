@@ -57,9 +57,9 @@ object FocusUtils {
         }
 
         val density = view.resources.displayMetrics.density
-        // Cap dynamic focus shadow blur at 6dp to preserve Z-sorting above neighbors while staying 60fps on Mali-450
+        // Cap dynamic focus shadow blur at 2dp on TV to preserve Z-sorting above neighbors with minimal Mali-450 fill-rate cost
         val effectiveElevationDp = if (elevationDp > 0f && MobileScreenHelper.isTelevisionDevice(view.context)) {
-            elevationDp.coerceAtMost(6f)
+            elevationDp.coerceAtMost(2f)
         } else {
             elevationDp
         }

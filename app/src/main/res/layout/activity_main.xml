@@ -598,7 +598,10 @@
             android:layout_marginTop="4dp"
             android:layout_weight="1"
             android:clipChildren="false"
-            android:clipToPadding="false">
+            android:clipToPadding="false"
+            android:descendantFocusability="afterDescendants"
+            android:focusable="true"
+            android:focusableInTouchMode="false">
 
             <!-- 0: UNIFIED HOME VIEW (M3U PLAYLISTS + STALKER PORTALS) -->
             <FrameLayout

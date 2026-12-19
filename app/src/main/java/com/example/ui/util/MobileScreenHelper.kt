@@ -20,19 +20,34 @@ import androidx.core.view.WindowInsetsControllerCompat
  */
 object MobileScreenHelper {
 
+    @Volatile
+    private var cachedNonConfigTvFlag: Boolean? = null
+
     fun isTelevisionDevice(context: Context): Boolean {
-        val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-        if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
-            return true
-        }
         val configUiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
         if (configUiMode == Configuration.UI_MODE_TYPE_TELEVISION) {
             return true
         }
-        val pm = context.packageManager ?: return false
-        @Suppress("DEPRECATION")
-        return pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
-            pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+        val isRobolectric = "robolectric".equals(Build.FINGERPRINT, ignoreCase = true)
+        if (!isRobolectric) {
+            cachedNonConfigTvFlag?.let { return it }
+        }
+        val appCtx = context.applicationContext ?: context
+        val uiModeManager = appCtx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        val detected = if (uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION) {
+            true
+        } else {
+            val pm = appCtx.packageManager
+            @Suppress("DEPRECATION")
+            pm != null && (
+                pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK) ||
+                    pm.hasSystemFeature(PackageManager.FEATURE_TELEVISION)
+                )
+        }
+        if (!isRobolectric) {
+            cachedNonConfigTvFlag = detected
+        }
+        return detected
     }
 
     fun applySplashImmersive(window: Window?) {

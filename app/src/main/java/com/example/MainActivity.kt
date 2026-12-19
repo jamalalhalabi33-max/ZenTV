@@ -285,9 +285,21 @@ class MainActivity : FragmentActivity() {
     private var cachedPortals: List<StalkerPortal>? = null
     private var unfilteredHomeSources: List<HomeSourceItem> = emptyList()
     private val cachedCategoriesByPlaylist = HashMap<String, List<CategorySummary>>(4)
+    private var cachedFavoriteCategories: List<FavoriteCategory>? = null
+    private val cachedM3uFavChannelsByCatId = HashMap<String, List<Channel>>()
     private var unfilteredFavoritesData: FavoriteRawData? = null
     private var favoritesLoaded = false
     private var favoritesDirty = true
+
+    private fun invalidateFavoriteMemoryCaches(favCatId: String? = null) {
+        favoritesDirty = true
+        cachedFavoriteCategories = null
+        if (favCatId != null) {
+            cachedM3uFavChannelsByCatId.remove(favCatId)
+        } else {
+            cachedM3uFavChannelsByCatId.clear()
+        }
+    }
     private var unfilteredMatches: List<SportMatch> = emptyList()
     private var matchesVersion = 0
     private var lastMatchesFetchElapsedMs = 0L
@@ -1732,6 +1744,7 @@ class MainActivity : FragmentActivity() {
             return
         }
 
+        val isTvPill = MobileScreenHelper.isTelevisionDevice(this)
         if (focusedTab == null) {
             if (vNavFocusPill.visibility != View.VISIBLE) return
             cancelNavFocusPill()
@@ -1740,19 +1753,25 @@ class MainActivity : FragmentActivity() {
                 vNavFocusPill.alpha = 1f
                 vNavFocusPill.scaleX = 1f
                 vNavFocusPill.scaleY = 1f
+                if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                 return
             }
             val startAlpha = vNavFocusPill.alpha
+            val hideDurMs = ZenMotion.effectiveDurationMs(this, 130L, isTvPill)
             if (ValueAnimator.areAnimatorsEnabled()) {
                 val fadeAnim = ValueAnimator.ofFloat(startAlpha, 0f).apply {
-                    duration = 130L
+                    duration = hideDurMs
                     interpolator = ZenMotion.EASE_OUT_INTERPOLATOR
                     addUpdateListener { va ->
                         val a = va.animatedValue as Float
                         vNavFocusPill.alpha = a
-                        val s = 0.96f + 0.04f * a
-                        vNavFocusPill.scaleX = s
-                        vNavFocusPill.scaleY = s
+                        if (!isTvPill) {
+                            val s = 0.96f + 0.04f * a
+                            vNavFocusPill.scaleX = s
+                            vNavFocusPill.scaleY = s
+                        } else {
+                            flNavTabsWrapper.postInvalidateOnAnimation()
+                        }
                     }
                     addListener(object : AnimatorListenerAdapter() {
                         override fun onAnimationEnd(animation: Animator) {
@@ -1762,12 +1781,14 @@ class MainActivity : FragmentActivity() {
                                 vNavFocusPill.alpha = 1f
                                 vNavFocusPill.scaleX = 1f
                                 vNavFocusPill.scaleY = 1f
+                                if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                             }
                         }
                         override fun onAnimationCancel(animation: Animator) {
                             if (navFocusPillAnimator === animation) {
                                 navFocusPillAnimator = null
                             }
+                            if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                         }
                     })
                 }
@@ -1780,9 +1801,13 @@ class MainActivity : FragmentActivity() {
                     onUpdate = { _, p ->
                         val a = startAlpha * (1f - p)
                         vNavFocusPill.alpha = a
-                        val s = 0.96f + 0.04f * a
-                        vNavFocusPill.scaleX = s
-                        vNavFocusPill.scaleY = s
+                        if (!isTvPill) {
+                            val s = 0.96f + 0.04f * a
+                            vNavFocusPill.scaleX = s
+                            vNavFocusPill.scaleY = s
+                        } else {
+                            flNavTabsWrapper.postInvalidateOnAnimation()
+                        }
                     },
                     onEnd = {
                         navFocusPillZeroScaleAnim = null
@@ -1790,9 +1815,11 @@ class MainActivity : FragmentActivity() {
                         vNavFocusPill.alpha = 1f
                         vNavFocusPill.scaleX = 1f
                         vNavFocusPill.scaleY = 1f
+                        if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                     },
                     onCancel = {
                         navFocusPillZeroScaleAnim = null
+                        if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                     }
                 )
             }
@@ -1831,18 +1858,25 @@ class MainActivity : FragmentActivity() {
             vNavFocusPill.translationY = targetY
             if (!wasVisible && animate && !isRestoringUi) {
                 vNavFocusPill.alpha = 0f
-                vNavFocusPill.scaleX = 0.95f
-                vNavFocusPill.scaleY = 0.95f
+                if (!isTvPill) {
+                    vNavFocusPill.scaleX = 0.95f
+                    vNavFocusPill.scaleY = 0.95f
+                }
+                val showDurMs = ZenMotion.effectiveDurationMs(this, 190L, isTvPill)
                 if (ValueAnimator.areAnimatorsEnabled()) {
                     val fadeIn = ValueAnimator.ofFloat(0f, 1f).apply {
-                        duration = 190L
+                        duration = showDurMs
                         interpolator = ZenMotion.SPRING_SNAPPY_INTERPOLATOR
                         addUpdateListener { va ->
                             val p = va.animatedValue as Float
                             vNavFocusPill.alpha = p.coerceIn(0f, 1f)
-                            val s = 0.95f + 0.05f * p
-                            vNavFocusPill.scaleX = s
-                            vNavFocusPill.scaleY = s
+                            if (!isTvPill) {
+                                val s = 0.95f + 0.05f * p
+                                vNavFocusPill.scaleX = s
+                                vNavFocusPill.scaleY = s
+                            } else {
+                                flNavTabsWrapper.postInvalidateOnAnimation()
+                            }
                         }
                         addListener(object : AnimatorListenerAdapter() {
                             override fun onAnimationEnd(animation: Animator) {
@@ -1852,11 +1886,13 @@ class MainActivity : FragmentActivity() {
                                 vNavFocusPill.alpha = 1f
                                 vNavFocusPill.scaleX = 1f
                                 vNavFocusPill.scaleY = 1f
+                                if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                             }
                             override fun onAnimationCancel(animation: Animator) {
                                 if (navFocusPillAnimator === animation) {
                                     navFocusPillAnimator = null
                                 }
+                                if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                             }
                         })
                     }
@@ -1868,23 +1904,30 @@ class MainActivity : FragmentActivity() {
                         interpolator = ZenMotion.SPRING_SNAPPY_INTERPOLATOR,
                         onUpdate = { _, p ->
                             vNavFocusPill.alpha = p.coerceIn(0f, 1f)
-                            val s = 0.95f + 0.05f * p
-                            vNavFocusPill.scaleX = s
-                            vNavFocusPill.scaleY = s
+                            if (!isTvPill) {
+                                val s = 0.95f + 0.05f * p
+                                vNavFocusPill.scaleX = s
+                                vNavFocusPill.scaleY = s
+                            } else {
+                                flNavTabsWrapper.postInvalidateOnAnimation()
+                            }
                         },
                         onEnd = {
                             navFocusPillZeroScaleAnim = null
                             vNavFocusPill.alpha = 1f
                             vNavFocusPill.scaleX = 1f
                             vNavFocusPill.scaleY = 1f
+                            if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                         },
                         onCancel = {
                             navFocusPillZeroScaleAnim = null
+                            if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                         }
                     )
                 }
             } else {
                 vNavFocusPill.alpha = 1f
+                if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
             }
             return
         }
@@ -1908,7 +1951,11 @@ class MainActivity : FragmentActivity() {
         val deltaY = targetY - startY
         val focusDirY = if (deltaY >= 0f) 1f else -1f
         val rowJump = ((distPx / targetH.toFloat().coerceAtLeast(1f)) - 1f).coerceIn(0f, 3f)
-        val durMs = (255f + rowJump * 35f).toLong().coerceIn(245L, 345L)
+        val durMs = ZenMotion.effectiveDurationMs(
+            this,
+            (255f + rowJump * 35f).toLong().coerceIn(245L, 345L),
+            isTvPill
+        )
         val focusStretchY = (0.08f + 0.018f * rowJump).coerceAtMost(0.13f)
         val focusCompressY = 0.042f
         val focusReboundY = 0.018f
@@ -1917,24 +1964,31 @@ class MainActivity : FragmentActivity() {
         vNavFocusPill.pivotY = targetH * 0.5f
 
         val applyFocusStep: (Float, Float) -> Unit = { rawT, p ->
-            ZenMotion.evaluateLiquidPillScale(
-                timeFraction = rawT,
-                stretchAmt = focusStretchY,
-                compressAmt = focusCompressY,
-                out = pillScaleScratch,
-                reboundAmt = focusReboundY
-            )
-            val lagOffsetY = pillScaleScratch[2] * focusDirY * focusLagScalePx
-            vNavFocusPill.translationX = navFocusStartX + deltaX * p
-            vNavFocusPill.translationY = navFocusStartY + deltaY * p + lagOffsetY
-            vNavFocusPill.scaleY = pillScaleScratch[0]
-            vNavFocusPill.scaleX = pillScaleScratch[1]
+            if (isTvPill) {
+                // On Mali-450 TV keep pure translation (no non-uniform stroke scaling = zero vertical border slivers)
+                vNavFocusPill.translationX = navFocusStartX + deltaX * p
+                vNavFocusPill.translationY = navFocusStartY + deltaY * p
+                flNavTabsWrapper.postInvalidateOnAnimation()
+            } else {
+                ZenMotion.evaluateLiquidPillScale(
+                    timeFraction = rawT,
+                    stretchAmt = focusStretchY,
+                    compressAmt = focusCompressY,
+                    out = pillScaleScratch,
+                    reboundAmt = focusReboundY
+                )
+                val lagOffsetY = pillScaleScratch[2] * focusDirY * focusLagScalePx
+                vNavFocusPill.translationX = navFocusStartX + deltaX * p
+                vNavFocusPill.translationY = navFocusStartY + deltaY * p + lagOffsetY
+                vNavFocusPill.scaleY = pillScaleScratch[0]
+                vNavFocusPill.scaleX = pillScaleScratch[1]
+            }
             if (startAlpha < 0.99f) {
                 vNavFocusPill.alpha = (startAlpha + (1f - startAlpha) * p).coerceIn(0f, 1f)
             }
         }
 
-        // Zero FBO allocation: pure GPU translation + 4-phase liquid LUT + Apple spring LUT (locked 60fps on Mali-450)
+        // Zero FBO allocation: pure GPU translation + Apple spring LUT (locked 60fps on Mali-450)
         if (ValueAnimator.areAnimatorsEnabled()) {
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = durMs
@@ -1951,6 +2005,7 @@ class MainActivity : FragmentActivity() {
                             vNavFocusPill.alpha = 1f
                             vNavFocusPill.scaleX = 1f
                             vNavFocusPill.scaleY = 1f
+                            if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                         }
                     }
                     override fun onAnimationCancel(animation: Animator) {
@@ -1959,6 +2014,7 @@ class MainActivity : FragmentActivity() {
                         if (navFocusPillAnimator === animation) {
                             navFocusPillAnimator = null
                         }
+                        if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                     }
                 })
             }
@@ -1966,7 +2022,7 @@ class MainActivity : FragmentActivity() {
             anim.start()
         } else {
             navFocusPillZeroScaleAnim = ZenMotion.animateZeroScale(
-                durationMs = durMs,
+                durationMs = (255f + rowJump * 35f).toLong().coerceIn(245L, 345L),
                 interpolator = ZenMotion.SPRING_APPLE_PILL_INTERPOLATOR,
                 onUpdate = { rawT, p -> applyFocusStep(rawT, p) },
                 onEnd = {
@@ -1976,11 +2032,13 @@ class MainActivity : FragmentActivity() {
                     vNavFocusPill.alpha = 1f
                     vNavFocusPill.scaleX = 1f
                     vNavFocusPill.scaleY = 1f
+                    if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                 },
                 onCancel = {
                     vNavFocusPill.scaleX = 1f
                     vNavFocusPill.scaleY = 1f
                     navFocusPillZeroScaleAnim = null
+                    if (isTvPill) flNavTabsWrapper.postInvalidateOnAnimation()
                 }
             )
         }
@@ -2133,17 +2191,18 @@ class MainActivity : FragmentActivity() {
         val tabPitch = if (isPortrait) targetW.toFloat().coerceAtLeast(1f) else targetH.toFloat().coerceAtLeast(1f)
         val tabsCrossed = (distPx / tabPitch).coerceIn(0.4f, 3.2f)
         val jumpFactor = (tabsCrossed - 1f).coerceIn(0f, 2f)
-        val durMs = when {
+        val baseDurMs = when {
             isPortrait -> (305f + jumpFactor * 52f).toLong().coerceIn(290L, 415L)
-            isTv -> (270f + jumpFactor * 42f).toLong().coerceIn(255L, 355L)
+            isTv -> (245f + jumpFactor * 38f).toLong().coerceIn(235L, 325L)
             else -> (285f + jumpFactor * 46f).toLong().coerceIn(270L, 385L)
         }
+        val durMs = ZenMotion.effectiveDurationMs(this, baseDurMs, isTv)
 
         pillSpringTargetX = targetX
         pillSpringTargetY = targetY
         pillStartX = curX
         pillStartY = curY
-        pillSpringDurationMs = durMs
+        pillSpringDurationMs = baseDurMs
         isNavPillAnimating = true
 
         if (runningZeroScale != null) {
@@ -2248,6 +2307,11 @@ class MainActivity : FragmentActivity() {
                         entry.label.setTextColor(ZenMotion.lerpArgb(mutedColor, primaryColor, targetLit))
                     }
                 }
+            } else if (isTv) {
+                // Ultra-lightweight pure GPU translation on Mali-450 TV: zero stroke distortion & zero pixel slivers
+                vNavSlidingPill.translationX = pillStartX + deltaX * p
+                vNavSlidingPill.translationY = pillStartY + deltaY * p
+                flNavTabsWrapper.postInvalidateOnAnimation()
             } else {
                 vNavSlidingPill.translationX = pillStartX + deltaX * p
                 vNavSlidingPill.translationY = pillStartY + deltaY * p + lagOffset
@@ -2303,6 +2367,7 @@ class MainActivity : FragmentActivity() {
                             pillSpringAnimator = null
                             snapToFinalTarget()
                         }
+                        if (isTv) flNavTabsWrapper.postInvalidateOnAnimation()
                     }
                     override fun onAnimationCancel(animation: Animator) {
                         if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
@@ -2314,6 +2379,7 @@ class MainActivity : FragmentActivity() {
                             pillSpringAnimator = null
                             isNavPillAnimating = false
                         }
+                        if (isTv) flNavTabsWrapper.postInvalidateOnAnimation()
                     }
                 })
             }
@@ -2321,7 +2387,7 @@ class MainActivity : FragmentActivity() {
             anim.start()
         } else {
             pillZeroScaleAnim = ZenMotion.animateZeroScale(
-                durationMs = durMs,
+                durationMs = baseDurMs,
                 interpolator = interp,
                 onUpdate = { rawT, p ->
                     if (isNavPillAnimating) applyStep(rawT, p)
@@ -2335,6 +2401,7 @@ class MainActivity : FragmentActivity() {
                         isNavPillAnimating = false
                         snapToFinalTarget()
                     }
+                    if (isTv) flNavTabsWrapper.postInvalidateOnAnimation()
                 },
                 onCancel = {
                     if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
@@ -2344,6 +2411,7 @@ class MainActivity : FragmentActivity() {
                     vNavSlidingPill.scaleY = 1f
                     pillZeroScaleAnim = null
                     isNavPillAnimating = false
+                    if (isTv) flNavTabsWrapper.postInvalidateOnAnimation()
                 }
             )
         }
@@ -2775,6 +2843,7 @@ class MainActivity : FragmentActivity() {
                 // even the very first cold open animates smoothly at 60fps.
                 rvStalker.alpha = 0f
             },
+            onContentFocusLockStart = { beginContentFocusLock(contentFlipper) },
             onContentFocusReady = { endContentFocusLock() },
             onReturnToFavorites = {
                 clearHomeFavoriteSessionState()
@@ -2789,7 +2858,7 @@ class MainActivity : FragmentActivity() {
                     )
                 }
             },
-            onFavoritesDirty = { favoritesDirty = true },
+            onFavoritesDirty = { invalidateFavoriteMemoryCaches() },
             onStateChanged = { persistNavigationState(awaitingPlayer = awaitingPlayerReturn) },
             unifiedHomeMode = true,
             onExitPortalToRoot = { exitPortalId ->
@@ -2805,7 +2874,7 @@ class MainActivity : FragmentActivity() {
             },
             onPortalsChanged = { addedPortalId ->
                 cachedPortals = null
-                favoritesDirty = true
+                invalidateFavoriteMemoryCaches()
                 if (currentTab != TAB_HOME) {
                     homeMode = HomeMode.ROOT
                     browseLevel = 0
@@ -3020,6 +3089,14 @@ class MainActivity : FragmentActivity() {
                             tvPlaylistEmpty.text = getString(R.string.empty_channels)
                             tvPlaylistEmptySub.visibility = View.GONE
                         }
+                        if (contentFocusLockActive) {
+                            if (btnPlaylistBack.visibility == View.VISIBLE) {
+                                btnPlaylistBack.requestFocus()
+                            } else {
+                                contentFlipper.requestFocus()
+                            }
+                            endContentFocusLock()
+                        }
                     } else {
                         layoutPlaylistEmpty.visibility = View.GONE
                         val targetId = pendingChannelFocusId
@@ -3028,12 +3105,16 @@ class MainActivity : FragmentActivity() {
                                 val byId = channelAdapter.findPositionByChannelId(targetId)
                                 if (byId != RecyclerView.NO_POSITION) byId else pendingChannelFocusPos
                             }
-                            else -> pendingChannelFocusPos
+                            pendingChannelFocusPos >= 0 -> pendingChannelFocusPos
+                            contentFocusLockActive -> 0
+                            else -> RecyclerView.NO_POSITION
                         }
                         if (resolvedPos in 0 until channelAdapter.itemCount) {
                             pendingChannelFocusId = null
                             pendingChannelFocusPos = RecyclerView.NO_POSITION
                             scrollToPositionAndFocus(rvChannels, resolvedPos)
+                        } else if (contentFocusLockActive) {
+                            endContentFocusLock()
                         }
                     }
                 }
@@ -3423,7 +3504,8 @@ class MainActivity : FragmentActivity() {
         } else if (!mainContentContainer.hasFocus()) {
             contentFlipper.requestFocus()
         }
-        rootMainContainer.postDelayed(releaseContentFocusLockRunnable, 650L)
+        val timeoutMs = if (MobileScreenHelper.isTelevisionDevice(this)) 2400L else 650L
+        rootMainContainer.postDelayed(releaseContentFocusLockRunnable, timeoutMs)
     }
 
     private fun endContentFocusLock() {
@@ -4083,24 +4165,32 @@ class MainActivity : FragmentActivity() {
             isTv -> ZenMotion.TV_SLIDE_DP
             else -> ZenMotion.LANDSCAPE_SLIDE_DP
         }
-        val fadeOutMs = when {
-            isPortraitMobile -> ZenMotion.PORTRAIT_FADE_OUT_MS
-            isTv -> ZenMotion.TV_FADE_OUT_MS
-            else -> ZenMotion.LANDSCAPE_FADE_OUT_MS
-        }
-        val slideMs = when {
-            isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_MS
-            isTv -> ZenMotion.TV_SLIDE_MS
-            else -> ZenMotion.LANDSCAPE_SLIDE_MS
-        }
+        val fadeOutMs = ZenMotion.effectiveDurationMs(
+            this,
+            when {
+                isPortraitMobile -> ZenMotion.PORTRAIT_FADE_OUT_MS
+                isTv -> ZenMotion.TV_FADE_OUT_MS
+                else -> ZenMotion.LANDSCAPE_FADE_OUT_MS
+            },
+            isTv
+        )
+        val slideMs = ZenMotion.effectiveDurationMs(
+            this,
+            when {
+                isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_MS
+                isTv -> ZenMotion.TV_SLIDE_MS
+                else -> ZenMotion.LANDSCAPE_SLIDE_MS
+            },
+            isTv
+        )
         val shiftPx = dpToPx(slideDp).toFloat() * (if (forward) 1f else -1f)
         if (isTv) {
             TvImageLoader.get(this).setPreloadsPaused(true)
         }
 
-        val exitScale = if (isTv) ZenMotion.TAB_FOCUS_EXIT_SCALE_TV else ZenMotion.TAB_FOCUS_EXIT_SCALE_MOBILE
-        val enterScale = if (isTv) ZenMotion.TAB_FOCUS_ENTER_SCALE_TV else ZenMotion.TAB_FOCUS_ENTER_SCALE_MOBILE
-        val outDriftRatio = if (isTv) 0.20f else 0.28f
+        val exitScale = if (isTv) 1f else ZenMotion.TAB_FOCUS_EXIT_SCALE_MOBILE
+        val enterScale = if (isTv) 1f else ZenMotion.TAB_FOCUS_ENTER_SCALE_MOBILE
+        val outDriftRatio = if (isTv) 0.28f else 0.28f
 
         val hasVisibleOutgoing = outgoing != null && startOutAlpha > 0.08f
 
@@ -4117,14 +4207,21 @@ class MainActivity : FragmentActivity() {
             outgoing.translationZ = 0f
             outgoing.scaleX = 1f
             outgoing.scaleY = 1f
-            // Zero LAYER_TYPE_HARDWARE FBO allocation during tab swaps: eliminates cold-open GPU stalls on mobile & Mali-450 TV
-            if (outgoing.layerType != View.LAYER_TYPE_NONE) {
+            val useTvOutLayer = isTv && animatorsEnabled && outgoing.isAttachedToWindow && outgoing.isHardwareAccelerated
+            if (useTvOutLayer) {
+                if (outgoing.layerType != View.LAYER_TYPE_HARDWARE) {
+                    outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                }
+            } else if (outgoing.layerType != View.LAYER_TYPE_NONE) {
                 outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
             }
             (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             val outDurMs = (fadeOutMs * startOutAlpha).toLong().coerceAtLeast(36L)
             val endOutTransX = startOutTransX - shiftPx * outDriftRatio * startOutAlpha
             val finishOutgoing = {
+                if (outgoing.layerType != View.LAYER_TYPE_NONE) {
+                    outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
+                }
                 if (tabTransitionEpoch == epoch || activeOutgoingTabChild === outgoing) {
                     (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
                     outgoing.visibility = View.GONE
@@ -4140,15 +4237,32 @@ class MainActivity : FragmentActivity() {
                 }
             }
             if (animatorsEnabled) {
-                outgoing.animate()
+                val outAnim = outgoing.animate()
                     .alpha(0f)
                     .translationX(endOutTransX)
-                    .scaleX(exitScale)
-                    .scaleY(exitScale)
                     .setDuration(outDurMs)
                     .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
-                    .withEndAction { finishOutgoing() }
-                    .start()
+                if (!isTv) {
+                    outAnim.scaleX(exitScale).scaleY(exitScale)
+                }
+                outAnim.setListener(object : AnimatorListenerAdapter() {
+                    private var handled = false
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (handled) return
+                        handled = true
+                        outAnim.setListener(null)
+                        finishOutgoing()
+                    }
+                    override fun onAnimationCancel(animation: Animator) {
+                        if (handled) return
+                        handled = true
+                        outAnim.setListener(null)
+                        if (outgoing.layerType != View.LAYER_TYPE_NONE) {
+                            outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
+                    }
+                })
+                outAnim.start()
             } else {
                 var outHandleRef: ZenMotion.ZeroScaleAnimHandle? = null
                 val outHandle = ZenMotion.animateZeroScale(
@@ -4157,9 +4271,11 @@ class MainActivity : FragmentActivity() {
                     onUpdate = { _, p ->
                         outgoing.alpha = startOutAlpha * (1f - p)
                         outgoing.translationX = startOutTransX + (endOutTransX - startOutTransX) * p
-                        val s = 1f + (exitScale - 1f) * p
-                        outgoing.scaleX = s
-                        outgoing.scaleY = s
+                        if (!isTv) {
+                            val s = 1f + (exitScale - 1f) * p
+                            outgoing.scaleX = s
+                            outgoing.scaleY = s
+                        }
                     },
                     onEnd = {
                         outHandleRef?.let { ZenMotion.clearViewZeroScaleIfSame(outgoing, it) }
@@ -4181,8 +4297,9 @@ class MainActivity : FragmentActivity() {
         if (isTv && incoming.outlineProvider != null) {
             incoming.outlineProvider = null
         }
+        // Keep translationZ = 1f above outgoing so incoming never Z-pops behind outgoing; outlineProvider = null keeps TV shadow pass disabled
         incoming.translationZ = 1f
-        val startInAlpha = if (isTv) 0.18f else 0.06f
+        val startInAlpha = if (isTv) 0.14f else 0.06f
         incoming.alpha = startInAlpha
         val inW = if (incoming.width > 0) incoming.width else contentFlipper.width
         val inH = if (incoming.height > 0) incoming.height else contentFlipper.height
@@ -4192,13 +4309,21 @@ class MainActivity : FragmentActivity() {
         incoming.scaleY = enterScale
         incoming.translationX = shiftPx
         incoming.translationY = 0f
-        if (incoming.layerType != View.LAYER_TYPE_NONE) {
+        val useTvInLayer = isTv && animatorsEnabled && incoming.isAttachedToWindow && incoming.isHardwareAccelerated
+        if (useTvInLayer) {
+            if (incoming.layerType != View.LAYER_TYPE_HARDWARE) {
+                incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            }
+        } else if (incoming.layerType != View.LAYER_TYPE_NONE) {
             incoming.setLayerType(View.LAYER_TYPE_NONE, null)
         }
 
         var fadeNotified = false
         val inInterp = ZenMotion.SPRING_SMOOTH_INTERPOLATOR
         val finishIncoming = {
+            if (incoming.layerType != View.LAYER_TYPE_NONE) {
+                incoming.setLayerType(View.LAYER_TYPE_NONE, null)
+            }
             if (tabTransitionEpoch == epoch) {
                 if (isTv) {
                     TvImageLoader.get(this).setPreloadsPaused(false)
@@ -4216,16 +4341,33 @@ class MainActivity : FragmentActivity() {
             }
         }
         if (animatorsEnabled) {
-            incoming.animate()
+            val inAnim = incoming.animate()
                 .alpha(1f)
                 .translationX(0f)
                 .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
                 .setDuration(slideMs)
                 .setInterpolator(inInterp)
-                .withEndAction { finishIncoming() }
-                .start()
+            if (!isTv) {
+                inAnim.scaleX(1f).scaleY(1f)
+            }
+            inAnim.setListener(object : AnimatorListenerAdapter() {
+                private var handled = false
+                override fun onAnimationEnd(animation: Animator) {
+                    if (handled) return
+                    handled = true
+                    inAnim.setListener(null)
+                    finishIncoming()
+                }
+                override fun onAnimationCancel(animation: Animator) {
+                    if (handled) return
+                    handled = true
+                    inAnim.setListener(null)
+                    if (incoming.layerType != View.LAYER_TYPE_NONE) {
+                        incoming.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
+                }
+            })
+            inAnim.start()
         } else {
             var inHandleRef: ZenMotion.ZeroScaleAnimHandle? = null
             val inHandle = ZenMotion.animateZeroScale(
@@ -4234,9 +4376,11 @@ class MainActivity : FragmentActivity() {
                 onUpdate = { _, p ->
                     incoming.alpha = (startInAlpha + (1f - startInAlpha) * p).coerceIn(0f, 1f)
                     incoming.translationX = shiftPx * (1f - p)
-                    val s = enterScale + (1f - enterScale) * p
-                    incoming.scaleX = s
-                    incoming.scaleY = s
+                    if (!isTv) {
+                        val s = enterScale + (1f - enterScale) * p
+                        incoming.scaleX = s
+                        incoming.scaleY = s
+                    }
                 },
                 onEnd = {
                     inHandleRef?.let { ZenMotion.clearViewZeroScaleIfSame(incoming, it) }
@@ -4367,9 +4511,20 @@ class MainActivity : FragmentActivity() {
             ) {
                 restoreTabScrollPositionOnly(index)
             }
+            val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
+            val deferTvListBind = isTvNow && !(index == TAB_MATCHES && needsHeavyTabLoad(TAB_MATCHES))
             setFlipperChildSafely(index, prevChild = prevTab, animate = true) {
                 fadeCompleted = true
-                if (focusTarget || deferredFocusPending) {
+                if (deferTvListBind && currentTab == index && !isFinishing && !isDestroyed) {
+                    val isAsyncTvLoad = needsHeavyTabLoad(index)
+                    val focusNow = isAsyncTvLoad && (focusTarget || deferredFocusPending)
+                    if (focusNow) deferredFocusPending = false
+                    dispatchTabLoad(index, focusContent = focusNow)
+                    if (!isAsyncTvLoad && (focusTarget || deferredFocusPending)) {
+                        deferredFocusPending = false
+                        restoreTabFocusAfterFade(index, focusContent = true)
+                    }
+                } else if (focusTarget || deferredFocusPending) {
                     deferredFocusPending = false
                     restoreTabFocusAfterFade(index, focusContent = true)
                 }
@@ -4393,8 +4548,8 @@ class MainActivity : FragmentActivity() {
                         dispatchTabLoad(index, focusContent = focusOnLoad)
                     }
                 }
-            } else {
-                // Defer local filter/bind by one frame so frame 0 of Apple spring glide runs unblocked at 60fps
+            } else if (!deferTvListBind) {
+                // On mobile, defer local filter/bind by one frame so frame 0 of Apple spring glide runs unblocked at 60fps
                 contentFlipper.post {
                     if (currentTab == index && !isFinishing && !isDestroyed) {
                         dispatchTabLoad(index, focusContent = false)
@@ -4467,16 +4622,23 @@ class MainActivity : FragmentActivity() {
         activePlaylist = null
         activeCategory = null
         stalkerController.resetToRoot()
+        if (focusGrid) {
+            beginContentFocusLock(contentFlipper)
+        }
         if (rvChannels.adapter !== channelAdapter) {
             rvChannels.adapter = channelAdapter
         }
         updateContentTopBar()
 
         lifecycleScope.launch {
-            val (playlists, portals) = withContext(Dispatchers.IO) {
+            val (playlists, portals, favCats) = withContext(Dispatchers.IO) {
                 val pList = cachedPlaylists ?: db.getPlaylists().also { cachedPlaylists = it }
                 val sList = cachedPortals ?: db.getStalkerPortals().also { cachedPortals = it }
-                pList to sList
+                val fList = cachedFavoriteCategories ?: db.getFavoriteCategories()
+                Triple(pList, sList, fList)
+            }
+            if (cachedFavoriteCategories == null) {
+                cachedFavoriteCategories = favCats
             }
             val combined = ArrayList<HomeSourceItem>(playlists.size + portals.size).apply {
                 playlists.forEach { add(HomeSourceItem.M3uItem(it)) }
@@ -4498,7 +4660,10 @@ class MainActivity : FragmentActivity() {
         restorePlaylistId: String? = null,
         restorePosition: Int = RecyclerView.NO_POSITION
     ) {
-        if (currentTab != TAB_HOME || homeMode != HomeMode.ROOT || browseLevel != 0) return
+        if (currentTab != TAB_HOME || homeMode != HomeMode.ROOT || browseLevel != 0) {
+            endContentFocusLock()
+            return
+        }
         setSkeletonVisible(TAB_HOME, false)
         val query = currentSearchQuery.trim()
         val homeKey = "$homeSourcesVersion|$query"
@@ -4508,6 +4673,7 @@ class MainActivity : FragmentActivity() {
             if (focusGrid && rvPlaylists.visibility == View.VISIBLE) {
                 rvPlaylists.requestFocus()
             }
+            endContentFocusLock()
             return
         }
         lastRenderedHomeKey = homeKey
@@ -4539,6 +4705,7 @@ class MainActivity : FragmentActivity() {
                 deactivateSearchCursor()
                 navTabHome.requestFocus()
             }
+            endContentFocusLock()
         } else {
             layoutPlaylistEmpty.visibility = View.GONE
             rvPlaylists.visibility = View.VISIBLE
@@ -4552,6 +4719,7 @@ class MainActivity : FragmentActivity() {
                     else -> RecyclerView.NO_POSITION
                 }
                 if (currentTab != TAB_HOME || homeMode != HomeMode.ROOT || browseLevel != 0) {
+                    endContentFocusLock()
                     return@submitList
                 }
                 if (targetPos in visible.indices) {
@@ -4560,6 +4728,7 @@ class MainActivity : FragmentActivity() {
                     if (query.isNotEmpty()) rvPlaylists.scrollToPosition(0)
                     if (rvPlaylists.childCount > 0) {
                         rvPlaylists.requestFocus()
+                        endContentFocusLock()
                     } else {
                         if (currentFocus == null || (etSearchQuery.hasFocus() && !etSearchQuery.isCursorVisible)) {
                             navTabHome.requestFocus()
@@ -4575,10 +4744,14 @@ class MainActivity : FragmentActivity() {
                             ) {
                                 rvPlaylists.requestFocus()
                             }
+                            endContentFocusLock()
                         }
                     }
-                } else if (query.isEmpty()) {
-                    restoreTabScrollPositionOnly(TAB_HOME)
+                } else {
+                    if (query.isEmpty()) {
+                        restoreTabScrollPositionOnly(TAB_HOME)
+                    }
+                    endContentFocusLock()
                 }
             }
         }
@@ -4610,6 +4783,7 @@ class MainActivity : FragmentActivity() {
         activePlaylist = playlist
         browseLevel = 1
         activeCategory = null
+        beginContentFocusLock(contentFlipper)
 
         val targetCatName = restoreCategoryName ?: lastCategoryNameByPlaylist[playlist.id]
         val targetCatPos = if (restoreCategoryPos >= 0) {
@@ -4730,29 +4904,13 @@ class MainActivity : FragmentActivity() {
 
         val isAll = categoryName == getString(R.string.category_all)
         openCategoryJob?.cancel()
-        openCategoryJob = lifecycleScope.launch {
-            val favCat = if (playlist != null) {
-                withContext(Dispatchers.IO) {
-                    db.getFavoriteCategories().find {
-                        it.playlistId == playlist.id &&
-                            ((it.isAllChannels && isAll) || (!it.isAllChannels && it.categoryName == categoryName))
-                    }
-                }
-            } else null
+        beginContentFocusLock(contentFlipper)
 
-            if (isFinishing || isDestroyed) return@launch
-            if (activePlaylist?.id != playlist?.id) return@launch
-
-            if (favCat != null) {
-                openFavoriteCategory(favCat, fromFavoritesTab = false)
-                return@launch
-            }
-
+        val enterNormalCategory = {
             showingCachedFavoriteCategory = null
             returnToFavoritesOnBack = false
             browseLevel = 2
             activeCategory = if (isAll) null else categoryName
-            beginContentFocusLock(contentFlipper)
             if (rvChannels.adapter !== channelAdapter) {
                 rvChannels.adapter = channelAdapter
             }
@@ -4762,8 +4920,54 @@ class MainActivity : FragmentActivity() {
 
             updateContentTopBar()
             loadChannelsForActiveSelection(focusGrid = true, knownTotalCount = knownCount)
-            val isTvNow = MobileScreenHelper.isTelevisionDevice(this@MainActivity)
+            val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
             ZenMotion.animateDrillWhenReady(rvChannels, isTvNow, forward = true)
+        }
+
+        val memFavCats = cachedFavoriteCategories
+        if (memFavCats != null) {
+            val favCat = if (playlist != null) {
+                memFavCats.find {
+                    it.playlistId == playlist.id &&
+                        ((it.isAllChannels && isAll) || (!it.isAllChannels && it.categoryName == categoryName))
+                }
+            } else null
+            if (favCat != null) {
+                openFavoriteCategory(favCat, fromFavoritesTab = false)
+            } else {
+                enterNormalCategory()
+            }
+            return
+        }
+
+        openCategoryJob = lifecycleScope.launch {
+            val (allFavCats, favCat) = if (playlist != null) {
+                withContext(Dispatchers.IO) {
+                    val list = db.getFavoriteCategories()
+                    val match = list.find {
+                        it.playlistId == playlist.id &&
+                            ((it.isAllChannels && isAll) || (!it.isAllChannels && it.categoryName == categoryName))
+                    }
+                    list to match
+                }
+            } else {
+                null to null
+            }
+
+            if (isFinishing || isDestroyed || activePlaylist?.id != playlist?.id) {
+                endContentFocusLock()
+                return@launch
+            }
+            if (allFavCats != null && cachedFavoriteCategories == null) {
+                cachedFavoriteCategories = allFavCats
+            }
+
+            if (favCat != null) {
+                openFavoriteCategory(favCat, fromFavoritesTab = false)
+                return@launch
+            }
+
+            enterNormalCategory()
         }
     }
 
@@ -4789,7 +4993,11 @@ class MainActivity : FragmentActivity() {
         pagingJob?.cancel()
         countJob?.cancel()
         channelAdapter.clearOverrides()
-        pendingChannelFocusPos = if (restoreScrollPosition >= 0) restoreScrollPosition else RecyclerView.NO_POSITION
+        pendingChannelFocusPos = when {
+            restoreScrollPosition >= 0 -> restoreScrollPosition
+            focusGrid && restoreChannelId == null -> 0
+            else -> RecyclerView.NO_POSITION
+        }
         pendingChannelFocusId = restoreChannelId
         val initialAnchorOrder = if (restoreSortOrder > 0L) (restoreSortOrder - 15L).coerceAtLeast(0L) else 0L
         if (initialAnchorOrder == 0L) {
@@ -4823,14 +5031,20 @@ class MainActivity : FragmentActivity() {
             }
         }
         if (focusGrid) {
-            rvChannels.requestFocus()
-            endContentFocusLock()
+            if (channelAdapter.itemCount > 0) {
+                rvChannels.requestFocus()
+                endContentFocusLock()
+            } else {
+                // Keep navRail focus-locked until PagingData delivers items so focus cannot jump to et_search_query
+                beginContentFocusLock(contentFlipper)
+            }
         }
     }
 
     private fun handleBackInsidePlaylists() {
         resetSearchQuerySilently()
         openCategoryJob?.cancel()
+        beginContentFocusLock(contentFlipper)
         if (returnToFavoritesOnBack) {
             returnToFavoritesOnBack = false
             showingCachedFavoriteCategory = null
@@ -5302,7 +5516,7 @@ class MainActivity : FragmentActivity() {
         homeSourcesVersion++
         cachedPlaylists = cachedPlaylists?.filterNot { it.id == playlist.id }
         cachedCategoriesByPlaylist.remove(playlist.id)
-        favoritesDirty = true
+        invalidateFavoriteMemoryCaches()
         if (currentTab == TAB_HOME && homeMode == HomeMode.ROOT && browseLevel == 0) {
             applyHomeSourcesFilter(
                 focusGrid = hadFocus,
@@ -5329,7 +5543,7 @@ class MainActivity : FragmentActivity() {
                     }
                 }
                 cachedPlaylists = null
-                favoritesDirty = true
+                invalidateFavoriteMemoryCaches()
             } finally {
                 deletingSourceIds.remove(itemId)
             }
@@ -5353,7 +5567,7 @@ class MainActivity : FragmentActivity() {
         unfilteredHomeSources = unfilteredHomeSources.filterNot { it.itemId == itemId }
         homeSourcesVersion++
         cachedPortals = cachedPortals?.filterNot { it.id == portal.id }
-        favoritesDirty = true
+        invalidateFavoriteMemoryCaches()
         if (currentTab == TAB_HOME && homeMode == HomeMode.ROOT && browseLevel == 0) {
             applyHomeSourcesFilter(
                 focusGrid = hadFocus,
@@ -5400,7 +5614,7 @@ class MainActivity : FragmentActivity() {
                         db.renamePlaylist(playlist.id, newName)
                     }
                     cachedPlaylists = null
-                    favoritesDirty = true
+                    invalidateFavoriteMemoryCaches()
                     loadPlaylists()
                 }
             }
@@ -5546,7 +5760,7 @@ class MainActivity : FragmentActivity() {
                         if (idx == position) item.copy(isFavorite = newState) else item
                     }
                 }
-                favoritesDirty = true
+                invalidateFavoriteMemoryCaches(favId)
 
                 if (newState) {
                     cacheM3uFavoriteCategoryInBackground(
@@ -5588,6 +5802,10 @@ class MainActivity : FragmentActivity() {
                 )
                 if (channels.isNotEmpty()) {
                     db.saveCachedFavoriteCategoryM3uItems(favCatId, channels)
+                    val materialized = db.getCachedFavoriteCategoryM3uChannels(favCatId, null)
+                    withContext(Dispatchers.Main) {
+                        cachedM3uFavChannelsByCatId[favCatId] = materialized
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -5720,6 +5938,7 @@ class MainActivity : FragmentActivity() {
                 FavoriteRawData(favCategories, favChannels, stkFavs, headersMap)
             }
             unfilteredFavoritesData = rawData
+            cachedFavoriteCategories = rawData.categories
             favoritesLoaded = true
             favoritesDirty = false
             lastRenderedFavKey = null
@@ -5833,7 +6052,8 @@ class MainActivity : FragmentActivity() {
         focusGrid: Boolean,
         restorePosition: Int = RecyclerView.NO_POSITION,
         restoreChannelId: String? = null,
-        animateOpen: Boolean = false
+        animateOpen: Boolean = false,
+        preloadedChannels: List<Channel>? = null
     ) {
         pagingJob?.cancel()
         countJob?.cancel()
@@ -5845,70 +6065,82 @@ class MainActivity : FragmentActivity() {
         if (tvBreadcrumbBadge.visibility != View.GONE) {
             tvBreadcrumbBadge.visibility = View.GONE
         }
+        val effectivePreloaded = preloadedChannels ?: if (query == null) cachedM3uFavChannelsByCatId[favCat.id] else null
         val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
-        if (animateOpen) {
+        if (animateOpen && effectivePreloaded == null) {
             // Hold off-screen cleanly while IO runs so old items never flash before the push spring
             ZenMotion.cancelPendingPreDrawAnim(rvChannels)
             ZenMotion.cancelViewZeroScale(rvChannels)
             rvChannels.animate().cancel()
             rvChannels.alpha = 0f
         }
-        displayCachedFavJob = lifecycleScope.launch {
-            val channels = withContext(Dispatchers.IO) {
-                db.getCachedFavoriteCategoryM3uChannels(favCat.id, query)
-            }
+        val applyChannels: (List<Channel>) -> Unit = { channels ->
             if (isFinishing || isDestroyed ||
                 currentTab != TAB_HOME ||
                 homeMode != HomeMode.M3U ||
                 browseLevel != 2 ||
                 showingCachedFavoriteCategory?.id != favCat.id
             ) {
-                return@launch
-            }
-            if (tvBreadcrumbBadge.visibility != View.GONE) {
-                tvBreadcrumbBadge.visibility = View.GONE
-            }
-            if (channels.isEmpty()) {
-                layoutPlaylistEmpty.visibility = View.VISIBLE
-                tvPlaylistEmpty.text = if (query != null) getString(R.string.empty_search) else getString(R.string.empty_channels)
-                tvPlaylistEmptySub.visibility = View.GONE
-                rvChannels.visibility = View.GONE
-                ZenMotion.animateEmptyStateFadeIn(layoutPlaylistEmpty)
-                if (focusGrid && btnPlaylistBack.visibility == View.VISIBLE) {
-                    btnPlaylistBack.requestFocus()
-                }
-                endContentFocusLock()
+                // stale
             } else {
-                layoutPlaylistEmpty.visibility = View.GONE
-                rvChannels.visibility = View.VISIBLE
-                cachedCategoryAdapter.submitList(channels) {
-                    if (animateOpen && !isFinishing && !isDestroyed) {
-                        ZenMotion.animateDrillWhenReady(rvChannels, isTvNow, forward = true)
+                if (tvBreadcrumbBadge.visibility != View.GONE) {
+                    tvBreadcrumbBadge.visibility = View.GONE
+                }
+                if (channels.isEmpty()) {
+                    layoutPlaylistEmpty.visibility = View.VISIBLE
+                    tvPlaylistEmpty.text = if (query != null) getString(R.string.empty_search) else getString(R.string.empty_channels)
+                    tvPlaylistEmptySub.visibility = View.GONE
+                    rvChannels.visibility = View.GONE
+                    ZenMotion.animateEmptyStateFadeIn(layoutPlaylistEmpty)
+                    if (focusGrid && btnPlaylistBack.visibility == View.VISIBLE) {
+                        btnPlaylistBack.requestFocus()
                     }
-                    if (!isFinishing && !isDestroyed && rvChannels.isAttachedToWindow) {
-                        val targetPos = when {
-                            restoreChannelId != null -> channels.indexOfFirst { it.id == restoreChannelId }
-                                .takeIf { it >= 0 }
-                                ?: restorePosition.takeIf { it >= 0 }?.coerceAtMost(channels.lastIndex)
-                                ?: if (focusGrid) 0 else RecyclerView.NO_POSITION
-                            restorePosition >= 0 -> restorePosition.coerceAtMost(channels.lastIndex)
-                            focusGrid -> 0
-                            else -> RecyclerView.NO_POSITION
+                    endContentFocusLock()
+                } else {
+                    layoutPlaylistEmpty.visibility = View.GONE
+                    rvChannels.visibility = View.VISIBLE
+                    cachedCategoryAdapter.submitList(channels) {
+                        if (animateOpen && !isFinishing && !isDestroyed) {
+                            ZenMotion.animateDrillWhenReady(rvChannels, isTvNow, forward = true)
                         }
-                        if (targetPos in channels.indices) {
-                            scrollToPositionAndFocus(rvChannels, targetPos)
-                        } else if (focusGrid) {
-                            rvChannels.scrollToPosition(0)
-                            rvChannels.requestFocus()
-                            endContentFocusLock()
+                        if (!isFinishing && !isDestroyed && rvChannels.isAttachedToWindow) {
+                            val targetPos = when {
+                                restoreChannelId != null -> channels.indexOfFirst { it.id == restoreChannelId }
+                                    .takeIf { it >= 0 }
+                                    ?: restorePosition.takeIf { it >= 0 }?.coerceAtMost(channels.lastIndex)
+                                    ?: if (focusGrid) 0 else RecyclerView.NO_POSITION
+                                restorePosition >= 0 -> restorePosition.coerceAtMost(channels.lastIndex)
+                                focusGrid -> 0
+                                else -> RecyclerView.NO_POSITION
+                            }
+                            if (targetPos in channels.indices) {
+                                scrollToPositionAndFocus(rvChannels, targetPos)
+                            } else if (focusGrid) {
+                                rvChannels.scrollToPosition(0)
+                                rvChannels.requestFocus()
+                                endContentFocusLock()
+                            } else {
+                                endContentFocusLock()
+                            }
                         } else {
                             endContentFocusLock()
                         }
-                    } else {
-                        endContentFocusLock()
                     }
                 }
             }
+        }
+        if (effectivePreloaded != null && query == null) {
+            applyChannels(effectivePreloaded)
+            return
+        }
+        displayCachedFavJob = lifecycleScope.launch {
+            val channels = withContext(Dispatchers.IO) {
+                db.getCachedFavoriteCategoryM3uChannels(favCat.id, query)
+            }
+            if (query == null) {
+                cachedM3uFavChannelsByCatId[favCat.id] = channels
+            }
+            applyChannels(channels)
         }
     }
 
@@ -5917,34 +6149,7 @@ class MainActivity : FragmentActivity() {
         fromFavoritesTab: Boolean = true
     ) {
         openFavoriteJob?.cancel()
-        openFavoriteJob = lifecycleScope.launch {
-            val (playlist, hasCached, isMaterialized) = withContext(Dispatchers.IO) {
-                Triple(
-                    db.getPlaylistById(favCat.playlistId),
-                    db.hasCachedFavoriteCategoryItems(favCat.id),
-                    db.isFavoriteCategoryMaterialized(favCat.id)
-                )
-            }
-            if (isFinishing || isDestroyed) return@launch
-            if (fromFavoritesTab && currentTab != TAB_FAVORITES) return@launch
-            if (!fromFavoritesTab && (currentTab != TAB_HOME || homeMode != HomeMode.M3U || activePlaylist?.id != favCat.playlistId)) {
-                return@launch
-            }
-            if (playlist == null && !hasCached && !isMaterialized) {
-                val removedLogos = withContext(Dispatchers.IO) { db.removeFavoriteCategory(favCat.id) }
-                withContext(Dispatchers.IO) {
-                    val loader = TvImageLoader.get(this@MainActivity)
-                    for (logo in removedLogos) {
-                        if (!db.isLogoUrlStillReferencedInFavorites(logo)) {
-                            loader.evictLogo(logo, deletePermanent = true, context = this@MainActivity)
-                        }
-                    }
-                }
-                favoritesDirty = true
-                loadFavorites()
-                return@launch
-            }
-
+        val applyOpenFavoriteCategory = { playlist: Playlist?, preloadedChannels: List<Channel>? ->
             val prevTab = currentTab
             returnToFavoritesOnBack = fromFavoritesTab
             homeMode = HomeMode.M3U
@@ -5979,17 +6184,39 @@ class MainActivity : FragmentActivity() {
             updateContentTopBar()
             if (fromFavoritesTab) {
                 setFlipperChildSafely(TAB_HOME, prevChild = prevTab, animate = false)
-                // Hide stale content cleanly until IO + adapter submit complete so first open is locked 60fps
-                ZenMotion.cancelPendingPreDrawAnim(rvChannels)
-                ZenMotion.cancelViewZeroScale(rvChannels)
-                rvChannels.animate().cancel()
-                rvChannels.alpha = 0f
+                if (preloadedChannels == null) {
+                    ZenMotion.cancelPendingPreDrawAnim(rvChannels)
+                    ZenMotion.cancelViewZeroScale(rvChannels)
+                    rvChannels.animate().cancel()
+                    rvChannels.alpha = 0f
+                }
             } else {
                 setFlipperChildSafely(TAB_HOME, prevChild = prevTab, animate = true)
             }
 
-            if (!isMaterialized) {
-                withContext(Dispatchers.IO) {
+            displayCachedM3uFavoriteCategory(
+                favCat = favCat,
+                focusGrid = true,
+                animateOpen = true,
+                preloadedChannels = preloadedChannels
+            )
+        }
+
+        val memChannels = cachedM3uFavChannelsByCatId[favCat.id]
+        if (memChannels != null) {
+            val memPl = cachedPlaylists?.find { it.id == favCat.playlistId }
+            applyOpenFavoriteCategory(memPl, memChannels)
+            return
+        }
+
+        openFavoriteJob = lifecycleScope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                val pl = db.getPlaylistById(favCat.playlistId)
+                val cachedFlag = db.hasCachedFavoriteCategoryItems(favCat.id)
+                val matFlag = db.isFavoriteCategoryMaterialized(favCat.id)
+                val preloaded = if (matFlag) {
+                    db.getCachedFavoriteCategoryM3uChannels(favCat.id, null)
+                } else if (pl != null || cachedFlag) {
                     val channels = db.playlistCache.getChannelsWithLogos(
                         playlistId = favCat.playlistId,
                         category = if (favCat.isAllChannels) null else favCat.categoryName,
@@ -5997,14 +6224,44 @@ class MainActivity : FragmentActivity() {
                     )
                     if (channels.isNotEmpty()) {
                         db.saveCachedFavoriteCategoryM3uItems(favCat.id, channels, overwriteExisting = false)
+                        db.getCachedFavoriteCategoryM3uChannels(favCat.id, null)
+                    } else null
+                } else null
+                Triple(pl, cachedFlag || matFlag, preloaded)
+            }
+            val (playlist, hasAnyLocal, preloadedChannels) = loaded
+            if (isFinishing || isDestroyed) {
+                endContentFocusLock()
+                return@launch
+            }
+            if (fromFavoritesTab && currentTab != TAB_FAVORITES) {
+                endContentFocusLock()
+                return@launch
+            }
+            if (!fromFavoritesTab && (currentTab != TAB_HOME || homeMode != HomeMode.M3U || activePlaylist?.id != favCat.playlistId)) {
+                endContentFocusLock()
+                return@launch
+            }
+            if (preloadedChannels != null) {
+                cachedM3uFavChannelsByCatId[favCat.id] = preloadedChannels
+            }
+            if (playlist == null && !hasAnyLocal) {
+                val removedLogos = withContext(Dispatchers.IO) { db.removeFavoriteCategory(favCat.id) }
+                withContext(Dispatchers.IO) {
+                    val loader = TvImageLoader.get(this@MainActivity)
+                    for (logo in removedLogos) {
+                        if (!db.isLogoUrlStillReferencedInFavorites(logo)) {
+                            loader.evictLogo(logo, deletePermanent = true, context = this@MainActivity)
+                        }
                     }
                 }
-            }
-            if (isFinishing || isDestroyed || currentTab != TAB_HOME || homeMode != HomeMode.M3U || browseLevel != 2) {
+                invalidateFavoriteMemoryCaches(favCat.id)
+                endContentFocusLock()
+                loadFavorites()
                 return@launch
             }
 
-            displayCachedM3uFavoriteCategory(favCat, focusGrid = true, animateOpen = true)
+            applyOpenFavoriteCategory(playlist, preloadedChannels)
         }
     }
 
@@ -6033,7 +6290,8 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }
-            favoritesDirty = true
+            stalkerController.invalidateMemoryCaches(portalId = fav.portalId, favCatId = fav.id)
+            invalidateFavoriteMemoryCaches()
             loadFavorites(focusGrid = false)
         }
     }
@@ -6124,7 +6382,7 @@ class MainActivity : FragmentActivity() {
                                 }
                                 loader.cacheFavoriteLogoPermanently(this@MainActivity, newUrl, headers)
                             }
-                            favoritesDirty = true
+                            invalidateFavoriteMemoryCaches(favCat.id)
                             displayCachedM3uFavoriteCategory(
                                 favCat = favCat,
                                 focusGrid = true,
@@ -6145,7 +6403,7 @@ class MainActivity : FragmentActivity() {
                             withContext(Dispatchers.IO) {
                                 db.renameCachedFavoriteCategoryItem(favCat.id, channel.id, newName)
                             }
-                            favoritesDirty = true
+                            invalidateFavoriteMemoryCaches(favCat.id)
                             displayCachedM3uFavoriteCategory(
                                 favCat = favCat,
                                 focusGrid = true,
@@ -6173,7 +6431,9 @@ class MainActivity : FragmentActivity() {
                                 withContext(Dispatchers.IO) {
                                     db.moveCachedFavoriteCategoryItem(favCat.id, target.favCategoryId, channel.id)
                                 }
-                                favoritesDirty = true
+                                invalidateFavoriteMemoryCaches(favCat.id)
+                                cachedM3uFavChannelsByCatId.remove(target.favCategoryId)
+                                stalkerController.invalidateMemoryCaches(favCatId = target.favCategoryId)
                                 displayCachedM3uFavoriteCategory(
                                     favCat = favCat,
                                     focusGrid = true,
@@ -6189,7 +6449,7 @@ class MainActivity : FragmentActivity() {
                             db.moveCachedFavoriteCategoryItemOutToFavorites(favCat.id, channel.id)
                         }
                         if (moved) {
-                            favoritesDirty = true
+                            invalidateFavoriteMemoryCaches(favCat.id)
                             Toast.makeText(this@MainActivity, R.string.fav_moved_out_toast, Toast.LENGTH_SHORT).show()
                             displayCachedM3uFavoriteCategory(
                                 favCat = favCat,
@@ -6209,7 +6469,7 @@ class MainActivity : FragmentActivity() {
                                     .evictLogo(oldLogo, deletePermanent = true, context = this@MainActivity)
                             }
                         }
-                        favoritesDirty = true
+                        invalidateFavoriteMemoryCaches(favCat.id)
                         displayCachedM3uFavoriteCategory(
                             favCat = favCat,
                             focusGrid = true,
@@ -6262,7 +6522,7 @@ class MainActivity : FragmentActivity() {
                 loader.evictLogo(newLogoUrl, deletePermanent = false, context = this@MainActivity)
                 loader.cacheFavoriteLogoPermanently(this@MainActivity, newLogoUrl)
             }
-            favoritesDirty = true
+            invalidateFavoriteMemoryCaches()
             loadFavorites(
                 focusGrid = true,
                 restorePosition = position,
@@ -6289,7 +6549,7 @@ class MainActivity : FragmentActivity() {
                         withContext(Dispatchers.IO) {
                             db.renameFavoriteCategory(favCat.id, newName)
                         }
-                        favoritesDirty = true
+                        invalidateFavoriteMemoryCaches(favCat.id)
                         loadFavorites(focusGrid = true, restoreChannelId = favCat.id)
                     }
                 }
@@ -6304,7 +6564,7 @@ class MainActivity : FragmentActivity() {
                         withContext(Dispatchers.IO) {
                             db.updateFavoriteCategoryColor(favCat.id, colorKey)
                         }
-                        favoritesDirty = true
+                        invalidateFavoriteMemoryCaches(favCat.id)
                         loadFavorites(focusGrid = true, restoreChannelId = favCat.id)
                     }
                 }
@@ -6353,7 +6613,7 @@ class MainActivity : FragmentActivity() {
                         withContext(Dispatchers.IO) {
                             db.renameStalkerFavorite(fav.id, newName)
                         }
-                        favoritesDirty = true
+                        invalidateFavoriteMemoryCaches()
                         loadFavorites(
                             focusGrid = true,
                             restorePosition = position,
@@ -6378,7 +6638,7 @@ class MainActivity : FragmentActivity() {
                             withContext(Dispatchers.IO) {
                                 db.updateStalkerFavoriteColor(fav.id, colorKey)
                             }
-                            favoritesDirty = true
+                            invalidateFavoriteMemoryCaches()
                             loadFavorites(
                                 focusGrid = true,
                                 restorePosition = position,
@@ -6462,7 +6722,7 @@ class MainActivity : FragmentActivity() {
                 Toast.LENGTH_SHORT
             ).show()
             if (removedCount > 0) {
-                favoritesDirty = true
+                invalidateFavoriteMemoryCaches(favCat.id)
                 loadFavorites(focusGrid = true, restoreChannelId = favCat.id)
             }
         }
@@ -6495,7 +6755,8 @@ class MainActivity : FragmentActivity() {
                 Toast.LENGTH_SHORT
             ).show()
             if (removedCount > 0) {
-                favoritesDirty = true
+                stalkerController.invalidateMemoryCaches(portalId = fav.portalId, favCatId = fav.id)
+                invalidateFavoriteMemoryCaches()
                 loadFavorites(
                     focusGrid = true,
                     restorePosition = position,
@@ -6563,7 +6824,10 @@ class MainActivity : FragmentActivity() {
                         return@launch
                     }
                     if (addRes.added) {
-                        favoritesDirty = true
+                        if (dest.sourceType == "STALKER") {
+                            stalkerController.invalidateMemoryCaches(favCatId = dest.favCategoryId)
+                        }
+                        invalidateFavoriteMemoryCaches(dest.favCategoryId)
                         Toast.makeText(
                             this@MainActivity,
                             getString(R.string.fav_added_to_category_toast, dest.title),
@@ -6594,7 +6858,8 @@ class MainActivity : FragmentActivity() {
                 val headers = if (portal != null) StalkerPortalClient.buildImageHeaders(portal) else emptyMap()
                 loader.cacheFavoriteLogoPermanently(this@MainActivity, newLogoUrl, headers)
             }
-            favoritesDirty = true
+            stalkerController.invalidateMemoryCaches(portalId = fav.portalId, favCatId = fav.id)
+            invalidateFavoriteMemoryCaches()
             loadFavorites(
                 focusGrid = true,
                 restorePosition = position,
@@ -6618,7 +6883,7 @@ class MainActivity : FragmentActivity() {
                 }
             }
             cachedCategoriesByPlaylist.remove(favCat.playlistId)
-            favoritesDirty = true
+            invalidateFavoriteMemoryCaches(favCat.id)
             loadFavorites(focusGrid = false)
         }
     }
@@ -6634,7 +6899,7 @@ class MainActivity : FragmentActivity() {
             } else {
                 channelAdapter.updateFavorite(position, channel.id, result.isFavorite)
             }
-            favoritesDirty = true
+            invalidateFavoriteMemoryCaches()
 
             val loader = TvImageLoader.get(this@MainActivity)
             if (result.isFavorite) {
@@ -6668,7 +6933,7 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }
-            favoritesDirty = true
+            invalidateFavoriteMemoryCaches()
             loadFavorites(focusGrid = false)
         }
     }

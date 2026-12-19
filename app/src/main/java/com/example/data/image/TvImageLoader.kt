@@ -1150,6 +1150,10 @@ class TvImageLoader private constructor(context: Context) {
                     val key = sha256Hex(clean)
                     File(dir, "$key.png").delete()
                     File(dir, "$key.img").delete()
+                    File(dir, "$key.svg").delete()
+                    File(dir, "$key.png.tmp").delete()
+                    File(dir, "$key.img.tmp").delete()
+                    File(dir, "$key.svg.tmp").delete()
                 }
             }
         }

@@ -207,6 +207,30 @@ object ZenMotion {
     const val TV_SLIDE_MS = 215L
     const val TV_PILL_GLIDE_MS = 260L
 
+    /**
+     * Compensates TV transition durations when the user runs Android TV at reduced animator scales
+     * (e.g. 0.5x) so transitions don't collapse into 2-3 dropped frames on low-end Cortex-A53/Mali-450.
+     * Leaves 0x (handled by animateZeroScale) and >=0.75x untouched.
+     */
+    fun compensateTvDurationMs(baseMs: Long, animatorScale: Float, isTv: Boolean): Long {
+        if (!isTv || animatorScale <= 0.01f || animatorScale >= 0.75f) return baseMs
+        return (baseMs / animatorScale).toLong().coerceAtMost(baseMs * 2L)
+    }
+
+    fun effectiveDurationMs(context: Context, baseMs: Long, isTv: Boolean): Long {
+        if (!isTv) return baseMs
+        val scale = try {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            )
+        } catch (_: Throwable) {
+            1f
+        }
+        return compensateTvDurationMs(baseMs, scale, isTv = true)
+    }
+
     // Subtle Focus Cross-Dissolve depth scales (no blur, pure compositor transform)
     const val TAB_FOCUS_ENTER_SCALE_MOBILE = 0.976f
     const val TAB_FOCUS_EXIT_SCALE_MOBILE = 0.986f
@@ -1589,16 +1613,33 @@ object ZenMotion {
         }
     }
 
+    private fun acquireTempTvHardwareLayer(view: View, isTv: Boolean): Boolean {
+        if (!isTv || !view.isAttachedToWindow || !view.isHardwareAccelerated) return false
+        if (view.layerType != View.LAYER_TYPE_HARDWARE) {
+            view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            return true
+        }
+        return false
+    }
+
+    private fun releaseTempTvHardwareLayer(view: View) {
+        if (view.layerType != View.LAYER_TYPE_NONE) {
+            view.setLayerType(View.LAYER_TYPE_NONE, null)
+        }
+    }
+
     /**
-     * Zero-FBO Apple hierarchical push-open animation for entering a Playlist, Portal,
+     * Apple hierarchical push-open animation for entering a Playlist, Portal,
      * Live TV/Movies/Series section, Category, Series, or Favorite Category.
-     * Tuned for Mali-450 / 1GB RAM: pure translation + tiny scale + alpha, no hardware layer alloc.
+     * On TV uses compensated 0.5x duration + temporary hardware layer strictly during motion
+     * to avoid per-card software saveLayerAlpha on Mali-450.
      */
     fun animateDrillOpen(view: View?, isTv: Boolean) {
         if (view == null) return
         cancelPendingPreDrawAnim(view)
         cancelViewZeroScale(view)
         view.animate().cancel()
+        releaseTempTvHardwareLayer(view)
         val shiftPx = (if (isTv) 16f else 22f) * view.resources.displayMetrics.density
         val startScale = if (isTv) 0.985f else 0.975f
         val startAlpha = if (isTv) 0.25f else 0.15f
@@ -1617,27 +1658,36 @@ object ZenMotion {
         startScale: Float,
         startAlpha: Float
     ) {
-        val durMs = if (isTv) 230L else 270L
+        val durMs = effectiveDurationMs(view.context, if (isTv) 230L else 270L, isTv)
         view.translationX = startX
         view.translationY = 0f
         view.scaleX = startScale
         view.scaleY = startScale
         view.alpha = startAlpha
         if (ValueAnimator.areAnimatorsEnabled()) {
-            view.animate()
+            val acquiredLayer = acquireTempTvHardwareLayer(view, isTv)
+            val anim = view.animate()
                 .translationX(0f)
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(1f)
                 .setDuration(durMs)
                 .setInterpolator(SPRING_SMOOTH_INTERPOLATOR)
-                .withEndAction {
-                    view.translationX = 0f
-                    view.scaleX = 1f
-                    view.scaleY = 1f
-                    view.alpha = 1f
+            anim.setListener(object : AnimatorListenerAdapter() {
+                private fun cleanup(isCancel: Boolean) {
+                    anim.setListener(null)
+                    if (acquiredLayer) releaseTempTvHardwareLayer(view)
+                    if (!isCancel) {
+                        view.translationX = 0f
+                        view.scaleX = 1f
+                        view.scaleY = 1f
+                        view.alpha = 1f
+                    }
                 }
-                .start()
+                override fun onAnimationEnd(animation: Animator) = cleanup(isCancel = false)
+                override fun onAnimationCancel(animation: Animator) = cleanup(isCancel = true)
+            })
+            anim.start()
         } else {
             var handleRef: ZeroScaleAnimHandle? = null
             val handle = animateZeroScale(
@@ -1670,13 +1720,14 @@ object ZenMotion {
     }
 
     /**
-     * Zero-FBO Apple hierarchical pop-back animation (symmetric mirror path: left -> 0).
+     * Apple hierarchical pop-back animation (symmetric mirror path: left -> 0).
      */
     fun animateDrillClose(view: View?, isTv: Boolean) {
         if (view == null) return
         cancelPendingPreDrawAnim(view)
         cancelViewZeroScale(view)
         view.animate().cancel()
+        releaseTempTvHardwareLayer(view)
         val shiftPx = -(if (isTv) 14f else 18f) * view.resources.displayMetrics.density
         val startAlpha = if (isTv) 0.4f else 0.3f
         val alreadyMoving = abs(view.translationX) > 2f && view.alpha < 0.98f
@@ -1691,23 +1742,32 @@ object ZenMotion {
         startX: Float,
         startAlpha: Float
     ) {
-        val durMs = if (isTv) 210L else 250L
+        val durMs = effectiveDurationMs(view.context, if (isTv) 210L else 250L, isTv)
         view.translationX = startX
         view.translationY = 0f
         view.scaleX = 1f
         view.scaleY = 1f
         view.alpha = startAlpha
         if (ValueAnimator.areAnimatorsEnabled()) {
-            view.animate()
+            val acquiredLayer = acquireTempTvHardwareLayer(view, isTv)
+            val anim = view.animate()
                 .translationX(0f)
                 .alpha(1f)
                 .setDuration(durMs)
                 .setInterpolator(SPRING_SMOOTH_INTERPOLATOR)
-                .withEndAction {
-                    view.translationX = 0f
-                    view.alpha = 1f
+            anim.setListener(object : AnimatorListenerAdapter() {
+                private fun cleanup(isCancel: Boolean) {
+                    anim.setListener(null)
+                    if (acquiredLayer) releaseTempTvHardwareLayer(view)
+                    if (!isCancel) {
+                        view.translationX = 0f
+                        view.alpha = 1f
+                    }
                 }
-                .start()
+                override fun onAnimationEnd(animation: Animator) = cleanup(isCancel = false)
+                override fun onAnimationCancel(animation: Animator) = cleanup(isCancel = true)
+            })
+            anim.start()
         } else {
             var handleRef: ZeroScaleAnimHandle? = null
             val handle = animateZeroScale(
@@ -1741,7 +1801,7 @@ object ZenMotion {
         cancelViewZeroScale(view)
         view.animate().cancel()
         val shiftPx = (if (forward) 1f else -1f) * (if (isTv) 8f else 10f) * view.resources.displayMetrics.density
-        val durMs = if (isTv) 200L else 230L
+        val durMs = effectiveDurationMs(view.context, if (isTv) 200L else 230L, isTv)
         view.translationX = shiftPx
         view.alpha = 0.25f
         if (ValueAnimator.areAnimatorsEnabled()) {
