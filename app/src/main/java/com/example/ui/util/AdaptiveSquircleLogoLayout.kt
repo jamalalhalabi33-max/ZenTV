@@ -7,8 +7,6 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PorterDuff
-import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.BitmapDrawable
@@ -31,8 +29,8 @@ import kotlin.math.min
  *   thrashing when Coil loads logos asynchronously during fast TV scrolling.
  * - Adapts the inner Apple squircle shape dynamically to each logo's real visible artwork aspect
  *   ratio (trimming empty transparent margins once per bitmap via a tiny strided alpha scan).
- * - Uses hardware anti-aliased `BitmapShader` (zero `saveLayer`, zero jagged `clipPath`) for
- *   raster logos and anti-aliased `DST_IN` masking for SVGs/vectors.
+ * - Uses hardware anti-aliased `BitmapShader` (zero `saveLayer`, zero jagged `clipPath`,
+ *   zero `INVERSE_WINDING` GPU artifacts) for both raster logos and cached rasterized SVGs/vectors.
  * - Draws the outer bezel stroke strictly on top with no `clipToOutline` corner slicing.
  */
 class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
@@ -50,7 +48,6 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
 
     private val squircleRect = RectF()
     private val clipPath = Path()
-    private val inverseClipPath = Path()
     private val strokePath = Path()
     private val shaderMatrix = Matrix()
     private val srcRect = RectF()
@@ -74,19 +71,12 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         style = Paint.Style.FILL
     }
 
-    private val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = 0xFFFFFFFF.toInt()
-        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
-    }
-
-    private val layerPaint = Paint()
-
     // Cached drawable & geometry state (zero per-frame allocations)
     private var logoView: ImageView? = null
     private var placeholderConstState: Drawable.ConstantState? = null
     private var cachedDrawableRef: Drawable? = null
     private var cachedBitmapRef: Bitmap? = null
+    private var ownedRasterBitmap: Bitmap? = null
     private var cachedBitmapGenId: Int = -1
     private var cachedViewW: Int = -1
     private var cachedViewH: Int = -1
@@ -136,6 +126,14 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         return found
     }
 
+    private fun releaseOwnedRasterBitmap() {
+        val owned = ownedRasterBitmap
+        ownedRasterBitmap = null
+        if (owned != null && !owned.isRecycled) {
+            owned.recycle()
+        }
+    }
+
     private fun invalidateCache() {
         cachedDrawableRef = null
         cachedBitmapRef = null
@@ -143,6 +141,12 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         cachedShader = null
         cachedUseShader = false
         logoShaderPaint.shader = null
+        releaseOwnedRasterBitmap()
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        invalidateCache()
     }
 
     /**
@@ -163,7 +167,7 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         val dr = logoView?.drawable
         if (dr !== cachedDrawableRef) return true
         val bmp = (dr as? BitmapDrawable)?.bitmap
-        if (bmp !== cachedBitmapRef) return true
+        if (dr is BitmapDrawable && bmp !== cachedBitmapRef) return true
         if (bmp != null && !bmp.isRecycled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
             if (bmp.generationId != cachedBitmapGenId) return true
         }
@@ -187,9 +191,9 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
     }
 
     private fun ensureGeometryUpToDate(w: Int, h: Int, drawable: Drawable?) {
-        val bmp = (drawable as? BitmapDrawable)?.bitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
-        val genId = if (bmp != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
-            bmp.generationId
+        val externalBmp = (drawable as? BitmapDrawable)?.bitmap?.takeIf { !it.isRecycled && it.width > 0 && it.height > 0 }
+        val genId = if (externalBmp != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT) {
+            externalBmp.generationId
         } else {
             -1
         }
@@ -200,8 +204,9 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
             it.intrinsicHeight.takeIf { ih -> ih > 0 } ?: it.bounds.height().takeIf { bh -> bh > 0 } ?: -1
         } ?: -1
 
+        val sameBmp = if (drawable is BitmapDrawable) externalBmp === cachedBitmapRef else cachedBitmapRef === ownedRasterBitmap
         if (drawable === cachedDrawableRef &&
-            bmp === cachedBitmapRef &&
+            sameBmp &&
             genId == cachedBitmapGenId &&
             w == cachedViewW &&
             h == cachedViewH &&
@@ -213,7 +218,6 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         }
 
         cachedDrawableRef = drawable
-        cachedBitmapRef = bmp
         cachedBitmapGenId = genId
         cachedViewW = w
         cachedViewH = h
@@ -223,6 +227,7 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         cachedShader = null
         logoShaderPaint.shader = null
         cachedHasTransparency = false
+        releaseOwnedRasterBitmap()
 
         val isPlaceholder = drawable == null || (
             placeholderConstState != null &&
@@ -236,78 +241,124 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         val centerX = paddingLeft + availW * 0.5f
         val centerY = paddingTop + availH * 0.5f
 
-        if (isPlaceholder || dW <= 0 || dH <= 0) {
+        if (isPlaceholder || drawable == null) {
+            cachedBitmapRef = null
             val side = min(availW, availH)
             buildSquircle(centerX, centerY, side, side)
             return
         }
 
-        if (bmp != null) {
-            val bw = bmp.width
-            val bh = bmp.height
-            val hasAlphaPadding = checkHasTransparentBackground(bmp)
-            var cropL = 0
-            var cropT = 0
-            var cropR = bw
-            var cropB = bh
-
-            if (hasAlphaPadding) {
-                val tight = computeTightAlphaBounds(bmp)
-                if (tight != null) {
-                    cropL = tight[0]
-                    cropT = tight[1]
-                    cropR = tight[2]
-                    cropB = tight[3]
-                }
-            }
-            cachedHasTransparency = hasAlphaPadding
-
-            val artW = (cropR - cropL).coerceAtLeast(1).toFloat()
-            val artH = (cropB - cropT).coerceAtLeast(1).toFloat()
-            val rawAspect = artW / artH
-            val clampedAspect = rawAspect.coerceIn(0.50f, 2.0f)
-
-            val (sqW, sqH) = computeAdaptiveBox(availW, availH, clampedAspect)
-            buildSquircle(centerX, centerY, sqW, sqH)
-
-            val shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-            cachedShader = shader
-            logoShaderPaint.shader = shader
-
-            srcRect.set(cropL.toFloat(), cropT.toFloat(), cropR.toFloat(), cropB.toFloat())
-            val aspectClamped = rawAspect < 0.48f || rawAspect > 2.08f
-            val useFitInside = hasAlphaPadding || aspectClamped
-
-            if (useFitInside) {
-                val innerPad = if (hasAlphaPadding) {
-                    (min(sqW, sqH) * 0.10f).coerceIn(transparentPadMinPx, transparentPadMaxPx)
-                } else {
-                    (min(sqW, sqH) * 0.06f).coerceIn(2f * density, 6f * density)
-                }
-                dstRect.set(
-                    squircleRect.left + innerPad,
-                    squircleRect.top + innerPad,
-                    squircleRect.right - innerPad,
-                    squircleRect.bottom - innerPad
-                )
-                shaderMatrix.setRectToRect(srcRect, dstRect, Matrix.ScaleToFit.CENTER)
-            } else {
-                // Edge-to-edge CENTER_CROP into the adaptive Apple continuous squircle (zero dead border)
-                val scale = max(sqW / artW, sqH / artH)
-                val dx = squircleRect.centerX() - srcRect.centerX() * scale
-                val dy = squircleRect.centerY() - srcRect.centerY() * scale
-                shaderMatrix.reset()
-                shaderMatrix.setScale(scale, scale)
-                shaderMatrix.postTranslate(dx, dy)
-            }
-            shader.setLocalMatrix(shaderMatrix)
-            cachedUseShader = true
-        } else {
-            val rawAspect = dW.toFloat() / dH.toFloat()
-            val clampedAspect = rawAspect.coerceIn(0.50f, 2.0f)
-            val (sqW, sqH) = computeAdaptiveBox(availW, availH, clampedAspect)
-            buildSquircle(centerX, centerY, sqW, sqH)
+        // Rasterize non-BitmapDrawables (SVGs, PictureDrawable, VectorDrawable) once into a crisp
+        // cached ARGB_8888 Bitmap so they use the exact same zero-saveLayer BitmapShader path.
+        val bmp = externalBmp ?: rasterizeDrawableToBitmap(drawable, dW, dH, availW, availH)?.also {
+            ownedRasterBitmap = it
         }
+        cachedBitmapRef = bmp
+        if (bmp == null) {
+            val side = min(availW, availH)
+            buildSquircle(centerX, centerY, side, side)
+            return
+        }
+
+        val bw = bmp.width
+        val bh = bmp.height
+        val hasAlphaPadding = checkHasTransparentBackground(bmp)
+        var cropL = 0
+        var cropT = 0
+        var cropR = bw
+        var cropB = bh
+
+        if (hasAlphaPadding) {
+            val tight = computeTightAlphaBounds(bmp)
+            if (tight != null) {
+                cropL = tight[0]
+                cropT = tight[1]
+                cropR = tight[2]
+                cropB = tight[3]
+            }
+        }
+        cachedHasTransparency = hasAlphaPadding
+
+        val artW = (cropR - cropL).coerceAtLeast(1).toFloat()
+        val artH = (cropB - cropT).coerceAtLeast(1).toFloat()
+        val rawAspect = artW / artH
+        val clampedAspect = rawAspect.coerceIn(0.50f, 2.0f)
+
+        val (sqW, sqH) = computeAdaptiveBox(availW, availH, clampedAspect)
+        buildSquircle(centerX, centerY, sqW, sqH)
+
+        val shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        cachedShader = shader
+        logoShaderPaint.shader = shader
+
+        srcRect.set(cropL.toFloat(), cropT.toFloat(), cropR.toFloat(), cropB.toFloat())
+        val aspectClamped = rawAspect < 0.48f || rawAspect > 2.08f
+        val useFitInside = hasAlphaPadding || aspectClamped
+
+        if (useFitInside) {
+            val innerPad = if (hasAlphaPadding) {
+                (min(sqW, sqH) * 0.10f).coerceIn(transparentPadMinPx, transparentPadMaxPx)
+            } else {
+                (min(sqW, sqH) * 0.06f).coerceIn(2f * density, 6f * density)
+            }
+            dstRect.set(
+                squircleRect.left + innerPad,
+                squircleRect.top + innerPad,
+                squircleRect.right - innerPad,
+                squircleRect.bottom - innerPad
+            )
+            shaderMatrix.setRectToRect(srcRect, dstRect, Matrix.ScaleToFit.CENTER)
+        } else {
+            // Edge-to-edge CENTER_CROP into the adaptive Apple continuous squircle (zero dead border)
+            val scale = max(sqW / artW, sqH / artH)
+            val dx = squircleRect.centerX() - srcRect.centerX() * scale
+            val dy = squircleRect.centerY() - srcRect.centerY() * scale
+            shaderMatrix.reset()
+            shaderMatrix.setScale(scale, scale)
+            shaderMatrix.postTranslate(dx, dy)
+        }
+        shader.setLocalMatrix(shaderMatrix)
+        cachedUseShader = true
+    }
+
+    private fun rasterizeDrawableToBitmap(
+        drawable: Drawable,
+        intrinsicW: Int,
+        intrinsicH: Int,
+        availW: Float,
+        availH: Float
+    ): Bitmap? {
+        return runCatching {
+            val maxEdge = max(availW, availH).toInt().coerceIn(64, 216)
+            val targetW: Int
+            val targetH: Int
+            if (intrinsicW > 0 && intrinsicH > 0) {
+                if (intrinsicW >= intrinsicH) {
+                    targetW = maxEdge
+                    targetH = (maxEdge * (intrinsicH.toFloat() / intrinsicW.toFloat())).toInt().coerceIn(1, maxEdge)
+                } else {
+                    targetH = maxEdge
+                    targetW = (maxEdge * (intrinsicW.toFloat() / intrinsicH.toFloat())).toInt().coerceIn(1, maxEdge)
+                }
+            } else {
+                val side = min(availW, availH).toInt().coerceIn(64, 216)
+                targetW = side
+                targetH = side
+            }
+            val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            val offscreen = Canvas(bitmap)
+            if (drawable is android.graphics.drawable.PictureDrawable) {
+                val picture = drawable.picture ?: return@runCatching null
+                val picDst = RectF(0f, 0f, targetW.toFloat(), targetH.toFloat())
+                offscreen.drawPicture(picture, picDst)
+            } else {
+                tempBounds.set(drawable.bounds)
+                drawable.setBounds(0, 0, targetW, targetH)
+                drawable.draw(offscreen)
+                drawable.bounds = tempBounds
+            }
+            bitmap
+        }.getOrNull()
     }
 
     private fun computeAdaptiveBox(availW: Float, availH: Float, aspect: Float): Pair<Float, Float> {
@@ -343,8 +394,6 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
             cornerRadiusPx = radius,
             outPath = clipPath
         )
-        inverseClipPath.set(clipPath)
-        inverseClipPath.fillType = Path.FillType.INVERSE_WINDING
 
         val halfStroke = strokeWidthPx * 0.5f
         val strokeRadius = (radius - halfStroke).coerceAtLeast(0f)
@@ -397,8 +446,8 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
             val w = bmp.width
             val h = bmp.height
             if (w < 8 || h < 8) return null
-            val stepX = max(1, w / 32)
-            val stepY = max(1, h / 32)
+            val stepX = max(1, w / 48)
+            val stepY = max(1, h / 48)
             var minX = w
             var minY = h
             var maxX = -1
@@ -419,8 +468,8 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
                 y += stepY
             }
             if (maxX < minX || maxY < minY) return null
-            val padX = stepX
-            val padY = stepY
+            val padX = stepX + 1
+            val padY = stepY + 1
             val l = (minX - padX).coerceAtLeast(0)
             val t = (minY - padY).coerceAtLeast(0)
             val r = (maxX + padX + 1).coerceAtMost(w)
@@ -467,18 +516,13 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
             drawable.draw(canvas)
             drawable.bounds = tempBounds
         } else if (cachedUseShader && cachedShader != null) {
-            // Zero-saveLayer, zero-jaggy hardware anti-aliased BitmapShader path (60fps!)
+            // Zero-saveLayer, zero-jaggy hardware anti-aliased BitmapShader path (60fps for raster + rasterized SVGs!)
             canvas.drawPath(clipPath, logoShaderPaint)
         } else if (drawable != null) {
-            // Anti-aliased INVERSE_WINDING + DST_OUT squircle mask erases pixels outside the curve cleanly
+            // Safe hardware-compatible fallback without INVERSE_WINDING / DST_OUT
             tempBounds.set(drawable.bounds)
-            val saveCount = canvas.saveLayer(
-                squircleRect.left,
-                squircleRect.top,
-                squircleRect.right,
-                squircleRect.bottom,
-                layerPaint
-            )
+            val saveCount = canvas.save()
+            canvas.clipPath(clipPath)
             val dW = cachedIntrinsicW.coerceAtLeast(1).toFloat()
             val dH = cachedIntrinsicH.coerceAtLeast(1).toFloat()
             val scale = min(squircleRect.width() / dW, squircleRect.height() / dH) * 0.88f
@@ -488,7 +532,6 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
             val cy = squircleRect.centerY().toInt()
             drawable.setBounds(cx - drawW / 2, cy - drawH / 2, cx + drawW / 2, cy + drawH / 2)
             drawable.draw(canvas)
-            canvas.drawPath(inverseClipPath, maskPaint)
             canvas.restoreToCount(saveCount)
             drawable.bounds = tempBounds
         }

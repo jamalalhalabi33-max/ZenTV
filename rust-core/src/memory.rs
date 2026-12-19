@@ -45,30 +45,19 @@ pub fn trim_native_memory(level: i32) -> NativeMemoryStats {
     TRIM_COUNT.fetch_add(1, Ordering::Relaxed);
     LAST_LEVEL.store(level as usize, Ordering::Relaxed);
 
-    // 1. Trim Data Store in-memory caches if critical or backgrounded
-    if level >= TRIM_MEMORY_BACKGROUND || level == TRIM_MEMORY_RUNNING_CRITICAL {
-        crate::data_store::shrink_data_store_capacity();
-    }
-
-    // 2. Clear transient HTTP and search caches
-    if level >= TRIM_MEMORY_UI_HIDDEN {
-        crate::search::clear_search_scratch();
-    }
-
-    // 3. Compact native allocator heap via bionic libc malloc_trim
+    // Compact native allocator heap via bionic libc malloc_trim
     release_native_heap();
 
     get_native_memory_stats()
 }
 
 pub fn get_native_memory_stats() -> NativeMemoryStats {
-    let (channels, categories) = crate::data_store::get_store_counts();
     NativeMemoryStats {
-        cached_channels_count: channels,
-        cached_categories_count: categories,
+        cached_channels_count: 0,
+        cached_categories_count: 0,
         live_sessions_count: 0,
         trim_events_count: TRIM_COUNT.load(Ordering::Relaxed),
         last_trim_level: LAST_LEVEL.load(Ordering::Relaxed) as i32,
-        approximate_allocated_bytes: channels * 256 + categories * 64,
+        approximate_allocated_bytes: 0,
     }
 }

@@ -183,29 +183,35 @@ object ZenMotion {
     const val DURATION_TRANSITION_DEFAULT_MS = 250L
     const val DURATION_TRANSITION_MAX_MS = 400L
 
-    // Tab transition timings (<= 350ms, strictly alpha + translation)
-    const val PORTRAIT_SLIDE_DP = 20f
-    const val PORTRAIT_FADE_OUT_MS = 70L
-    const val PORTRAIT_FADE_IN_MS = 170L
-    const val PORTRAIT_FADE_IN_OVERLAP_DELAY_MS = 25L
-    const val PORTRAIT_SLIDE_MS = 240L
+    // Hybrid Shared-Axis + iOS Focus Cross-Dissolve tab transition timings (zero blur/glass, strictly alpha+scale+translation)
+    const val PORTRAIT_SLIDE_DP = 14f
+    const val PORTRAIT_FADE_OUT_MS = 105L
+    const val PORTRAIT_FADE_IN_MS = 200L
+    const val PORTRAIT_FADE_IN_OVERLAP_DELAY_MS = 20L
+    const val PORTRAIT_SLIDE_MS = 260L
     const val PORTRAIT_COLOR_CROSSFADE_MS = 150L
-    const val PORTRAIT_PILL_MS = 240L
+    const val PORTRAIT_PILL_MS = 250L
 
-    const val LANDSCAPE_SLIDE_DP = 36f
-    const val LANDSCAPE_FADE_OUT_MS = 90L
-    const val LANDSCAPE_FADE_IN_MS = 210L
-    const val LANDSCAPE_FADE_IN_OVERLAP_DELAY_MS = 35L
-    const val LANDSCAPE_SLIDE_MS = 300L
-    const val LANDSCAPE_PILL_SLIDE_MS = 250L
+    const val LANDSCAPE_SLIDE_DP = 22f
+    const val LANDSCAPE_FADE_OUT_MS = 115L
+    const val LANDSCAPE_FADE_IN_MS = 215L
+    const val LANDSCAPE_FADE_IN_OVERLAP_DELAY_MS = 25L
+    const val LANDSCAPE_SLIDE_MS = 275L
+    const val LANDSCAPE_PILL_SLIDE_MS = 260L
     const val LANDSCAPE_ROW_STAGGER_MS = 35L
     const val LANDSCAPE_MAX_STAGGER_ROWS = 3
 
-    // Ultra-lightweight TV Apple spring constants (short distance + fast settle + zero GPU stall)
-    const val TV_SLIDE_DP = 18f
-    const val TV_FADE_OUT_MS = 60L
-    const val TV_SLIDE_MS = 220L
+    // Ultra-lightweight TV Focus Cross-Dissolve constants (short distance + fast settle + zero GPU stall)
+    const val TV_SLIDE_DP = 12f
+    const val TV_FADE_OUT_MS = 95L
+    const val TV_SLIDE_MS = 215L
     const val TV_PILL_GLIDE_MS = 260L
+
+    // Subtle Focus Cross-Dissolve depth scales (no blur, pure compositor transform)
+    const val TAB_FOCUS_ENTER_SCALE_MOBILE = 0.976f
+    const val TAB_FOCUS_EXIT_SCALE_MOBILE = 0.986f
+    const val TAB_FOCUS_ENTER_SCALE_TV = 0.986f
+    const val TAB_FOCUS_EXIT_SCALE_TV = 0.992f
 
     const val TAB_LOAD_DEBOUNCE_MS = 150L
     const val CHROME_ROTATE_CROSSFADE_MS = 150L
@@ -216,6 +222,36 @@ object ZenMotion {
     const val RUBBER_BAND_CONSTANT = 0.55f
 
     private const val LUT_STEPS = 64
+
+    /**
+     * Zero-allocation asymmetric liquid droplet stretch/settle curve for nav gliding pills.
+     * - [out][0] = scale along the travel axis (stretches forward on launch, softly cushions on arrival)
+     * - [out][1] = volume-preserving perpendicular scale
+     * Always equals exact (1f, 1f) at p = 0f and p = 1f.
+     */
+    fun evaluateLiquidPillScale(
+        progress: Float,
+        stretchAmt: Float,
+        settleCompress: Float,
+        out: FloatArray
+    ) {
+        val p = progress.coerceIn(0f, 1f)
+        if (p <= 0f || p >= 1f) {
+            out[0] = 1f
+            out[1] = 1f
+            return
+        }
+        val launchPhase = (p * 1.15f).coerceAtMost(1f)
+        val surge = sin(launchPhase * Math.PI).toFloat() * (1f - 0.32f * p)
+        val cushion = if (p > 0.66f) {
+            val t = ((p - 0.66f) / 0.34f).coerceIn(0f, 1f)
+            sin(t * Math.PI).toFloat() * (1f - 0.25f * t)
+        } else {
+            0f
+        }
+        out[0] = 1f + stretchAmt * surge - settleCompress * cushion
+        out[1] = 1f - (stretchAmt * 0.44f) * surge + (settleCompress * 0.78f) * cushion
+    }
 
     /**
      * Eagerly initializes all precomputed spring LUTs during startup so the very first

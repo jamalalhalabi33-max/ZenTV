@@ -153,7 +153,7 @@ class TvImageLoader private constructor(context: Context) {
             .respectCacheHeaders(false)
             .components {
                 add(DataUriFetcher.Factory())
-                add(SvgDecoder.Factory())
+                add(SvgDecoder.Factory(useViewBoundsAsIntrinsicSize = false))
             }
             .memoryCache {
                 MemoryCache.Builder(appContext)

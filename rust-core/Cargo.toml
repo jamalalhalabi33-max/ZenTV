@@ -2,7 +2,7 @@
 name = "stalkerhek-engine"
 version = "2.0.0"
 edition = "2021"
-description = "ZenTV full Rust backend engine: M3U parser, search, matches, beIN EPG, Stalker client, DoH DNS, and continuous live HLS proxy"
+description = "ZenTV Stalkerhek native engine: Stalker client, DoH DNS, and continuous live HLS proxy"
 
 [lib]
 crate-type = ["lib", "cdylib"]

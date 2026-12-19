@@ -14,8 +14,15 @@ import com.example.data.settings.StarterTab
 import com.example.ui.adapter.PlayerAdapter
 import com.example.ui.adapter.PlayerListRow
 import com.example.ui.adapter.SettingsGroupPosition
+import com.example.ui.util.AdaptiveSquircleLogoLayout
 import com.example.ui.util.CenteredCategoryBarLayout
 import com.example.ui.util.ZenLightweightMoveItemAnimator
+import com.example.ui.util.ZenMotion
+import android.graphics.Canvas
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
+import android.widget.ImageView
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -41,6 +48,8 @@ class UiPolishAndAnimationsTest {
         assertEquals(View.TEXT_ALIGNMENT_GRAVITY, title.textAlignment)
         assertFalse(topBar.clipChildren)
         assertFalse(topBar.clipToPadding)
+        assertNotNull(root.findViewById<View>(R.id.fl_home_container))
+        assertNotNull(root.findViewById<View>(R.id.btn_add_playlist))
     }
 
     @Test
@@ -174,5 +183,87 @@ class UiPolishAndAnimationsTest {
             (48 * ctx.resources.displayMetrics.density).toInt(),
             addPlaylistView.findViewById<View>(R.id.btn_dialog_add_url).layoutParams.height
         )
+    }
+
+    @Test
+    fun `liquid pill scale stretches mid flight and settles cleanly to identity`() {
+        val out = FloatArray(2)
+
+        ZenMotion.evaluateLiquidPillScale(0f, 0.10f, 0.03f, out)
+        assertEquals(1f, out[0], 0.0001f)
+        assertEquals(1f, out[1], 0.0001f)
+
+        ZenMotion.evaluateLiquidPillScale(0.35f, 0.10f, 0.03f, out)
+        assertTrue("Expected travel axis stretch > 1f, got ${out[0]}", out[0] > 1.03f)
+        assertTrue("Expected cross axis compress < 1f, got ${out[1]}", out[1] < 0.99f)
+
+        ZenMotion.evaluateLiquidPillScale(0.88f, 0.06f, 0.05f, out)
+        assertTrue("Expected gentle arrival cushion < 1f, got ${out[0]}", out[0] < 1f)
+
+        ZenMotion.evaluateLiquidPillScale(1f, 0.10f, 0.03f, out)
+        assertEquals(1f, out[0], 0.0001f)
+        assertEquals(1f, out[1], 0.0001f)
+    }
+
+    @Test
+    fun `adaptive squircle rasterizes non bitmap drawables through shader fast path`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val container = AdaptiveSquircleLogoLayout(ctx)
+        val iv = ImageView(ctx).apply { id = R.id.iv_channel_logo }
+        container.addView(iv, ViewGroup.LayoutParams(108, 108))
+
+        val wideSvgLike = object : ColorDrawable(0xFFD4AF37.toInt()) {
+            override fun getIntrinsicWidth(): Int = 400
+            override fun getIntrinsicHeight(): Int = 200
+        }
+        iv.setImageDrawable(wideSvgLike)
+        container.measure(
+            View.MeasureSpec.makeMeasureSpec(108, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(108, View.MeasureSpec.EXACTLY)
+        )
+        container.layout(0, 0, 108, 108)
+        container.draw(Canvas())
+
+        assertTrue("Expected rasterized non-BitmapDrawable to use shader fast path", container.isUsingShaderFastPath())
+        val bounds = container.getComputedSquircleBounds()
+        assertTrue("Expected wider adaptive squircle for 2:1 drawable, got $bounds", bounds.width() > bounds.height())
+
+        // Also ensure intrinsicWidth == -1 drawables rasterize cleanly through the shader fast path
+        val unknownSizeDrawable: Drawable = ColorDrawable(0xFF336699.toInt())
+        iv.setImageDrawable(unknownSizeDrawable)
+        container.draw(Canvas())
+        assertTrue(container.isUsingShaderFastPath())
+    }
+
+    @Test
+    fun `rust edition removed while stalkerhek rust files stay intact`() {
+        val root = generateSequence(File(System.getProperty("user.dir") ?: ".")) { it.parentFile }
+            .firstOrNull { File(it, "settings.gradle.kts").exists() }
+            ?: File("..")
+
+        val removed = listOf(
+            ".github/workflows/rust.yml",
+            "rust-core/src/m3u_parser.rs",
+            "rust-core/src/search.rs",
+            "rust-core/src/data_store.rs",
+            "rust-core/src/matches.rs",
+            "rust-core/src/bein_epg.rs",
+            "rust-core/src/playback.rs"
+        )
+        removed.forEach { rel ->
+            assertFalse("Expected removed file to be absent: $rel", File(root, rel).exists())
+        }
+
+        val preserved = listOf(
+            ".github/workflows/sign.yml",
+            "rust-core/src/stalker/mod.rs",
+            "rust-core/src/live_hls/mod.rs",
+            "rust-core/src/http_bridge.rs",
+            "rust-core/src/dns.rs",
+            "rust-core/src/memory.rs"
+        )
+        preserved.forEach { rel ->
+            assertTrue("Expected Stalkerhek file to stay intact: $rel", File(root, rel).exists())
+        }
     }
 }
