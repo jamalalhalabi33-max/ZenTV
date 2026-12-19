@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import com.example.R
 import com.example.data.model.VideoPlayerApp
@@ -191,6 +195,8 @@ class SettingsManager(private val context: Context) {
             isSystemDefault = true
         )
 
+        val iconMaxPx = (context.resources.displayMetrics.density * 32f).toInt().coerceIn(48, 96)
+
         // 2. Query Intent for video/*
         val videoIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(Uri.parse("http://example.com/video.mp4"), "video/*")
@@ -200,7 +206,7 @@ class SettingsManager(private val context: Context) {
             val pkg = info.activityInfo.packageName
             if (pkg != context.packageName && !playersMap.containsKey(pkg)) {
                 val label = info.loadLabel(pm).toString()
-                val icon = info.loadIcon(pm)
+                val icon = normalizePlayerIcon(info.loadIcon(pm), iconMaxPx)
                 playersMap[pkg] = VideoPlayerApp(
                     packageName = pkg,
                     activityName = info.activityInfo.name,
@@ -219,7 +225,7 @@ class SettingsManager(private val context: Context) {
             val pkg = info.activityInfo.packageName
             if (pkg != context.packageName && !playersMap.containsKey(pkg)) {
                 val label = info.loadLabel(pm).toString()
-                val icon = info.loadIcon(pm)
+                val icon = normalizePlayerIcon(info.loadIcon(pm), iconMaxPx)
                 playersMap[pkg] = VideoPlayerApp(
                     packageName = pkg,
                     activityName = info.activityInfo.name,
@@ -235,7 +241,7 @@ class SettingsManager(private val context: Context) {
                 try {
                     val appInfo = pm.getApplicationInfo(pkg, 0)
                     val label = pm.getApplicationLabel(appInfo).toString()
-                    val icon = pm.getApplicationIcon(appInfo)
+                    val icon = normalizePlayerIcon(pm.getApplicationIcon(appInfo), iconMaxPx)
                     playersMap[pkg] = VideoPlayerApp(
                         packageName = pkg,
                         activityName = null,
@@ -251,6 +257,45 @@ class SettingsManager(private val context: Context) {
         result.add(defaultApp)
         result.addAll(playersMap.values.sortedBy { it.label.lowercase() })
         return result
+    }
+
+    private fun normalizePlayerIcon(icon: Drawable?, maxPx: Int): Drawable? {
+        if (icon == null) return null
+        if (icon is BitmapDrawable) {
+            val existing = icon.bitmap
+            if (existing != null && !existing.isRecycled &&
+                existing.width in 1..maxPx && existing.height in 1..maxPx
+            ) {
+                return icon
+            }
+        }
+        val safeMax = maxPx.coerceAtLeast(16)
+        val intrW = icon.intrinsicWidth
+        val intrH = icon.intrinsicHeight
+        val targetW: Int
+        val targetH: Int
+        if (intrW > 0 && intrH > 0) {
+            val scale = minOf(
+                safeMax.toFloat() / intrW.toFloat(),
+                safeMax.toFloat() / intrH.toFloat()
+            )
+            targetW = (intrW * scale).toInt().coerceIn(1, safeMax)
+            targetH = (intrH * scale).toInt().coerceIn(1, safeMax)
+        } else {
+            targetW = safeMax
+            targetH = safeMax
+        }
+        return try {
+            val prevBounds = icon.copyBounds()
+            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            icon.setBounds(0, 0, targetW, targetH)
+            icon.draw(canvas)
+            icon.bounds = prevBounds
+            BitmapDrawable(context.resources, bmp)
+        } catch (_: Throwable) {
+            icon
+        }
     }
 
     fun buildStreamIntent(

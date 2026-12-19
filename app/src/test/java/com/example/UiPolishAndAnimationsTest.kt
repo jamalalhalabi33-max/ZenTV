@@ -186,23 +186,80 @@ class UiPolishAndAnimationsTest {
     }
 
     @Test
-    fun `liquid pill scale stretches mid flight and settles cleanly to identity`() {
-        val out = FloatArray(2)
+    fun `liquid pill scale executes 4 phase soft liquid curve and settles to identity`() {
+        val out = FloatArray(3)
 
-        ZenMotion.evaluateLiquidPillScale(0f, 0.10f, 0.03f, out)
+        // Rest at t = 0
+        ZenMotion.evaluateLiquidPillScale(0f, 0.25f, 0.10f, out, reboundAmt = 0.04f)
         assertEquals(1f, out[0], 0.0001f)
         assertEquals(1f, out[1], 0.0001f)
+        assertEquals(0f, out[2], 0.0001f)
 
-        ZenMotion.evaluateLiquidPillScale(0.35f, 0.10f, 0.03f, out)
-        assertTrue("Expected travel axis stretch > 1f, got ${out[0]}", out[0] > 1.03f)
-        assertTrue("Expected cross axis compress < 1f, got ${out[1]}", out[1] < 0.99f)
+        // Acceleration / fast glide peak around t = 0.34: elongates, squashes cross axis, trailing edge lags (< 0)
+        ZenMotion.evaluateLiquidPillScale(0.34f, 0.25f, 0.10f, out, reboundAmt = 0.04f)
+        assertTrue("Expected fast glide stretch > 1.20f, got ${out[0]}", out[0] > 1.20f)
+        assertTrue("Expected vertical squash < 0.90f, got ${out[1]}", out[1] < 0.90f)
+        assertTrue("Expected trailing-edge lag bias < 0f, got ${out[2]}", out[2] < 0f)
 
-        ZenMotion.evaluateLiquidPillScale(0.88f, 0.06f, 0.05f, out)
-        assertTrue("Expected gentle arrival cushion < 1f, got ${out[0]}", out[0] < 1f)
+        // Arrival compression around t = 0.67: compresses, swells cross axis, leads into wall (> 0)
+        ZenMotion.evaluateLiquidPillScale(0.67f, 0.25f, 0.10f, out, reboundAmt = 0.04f)
+        assertTrue("Expected arrival compression < 0.93f, got ${out[0]}", out[0] < 0.93f)
+        assertTrue("Expected perpendicular swell > 1.03f, got ${out[1]}", out[1] > 1.03f)
+        assertTrue("Expected arrival lag bias > 0f, got ${out[2]}", out[2] > 0f)
 
-        ZenMotion.evaluateLiquidPillScale(1f, 0.10f, 0.03f, out)
+        // Rebound around t = 0.86: subtle overshoot > 1.01f before rest
+        ZenMotion.evaluateLiquidPillScale(0.86f, 0.25f, 0.10f, out, reboundAmt = 0.04f)
+        assertTrue("Expected surface-tension rebound > 1.01f, got ${out[0]}", out[0] > 1.01f)
+
+        // Rest at t = 1: exact identity
+        ZenMotion.evaluateLiquidPillScale(1f, 0.25f, 0.10f, out, reboundAmt = 0.04f)
         assertEquals(1f, out[0], 0.0001f)
         assertEquals(1f, out[1], 0.0001f)
+        assertEquals(0f, out[2], 0.0001f)
+    }
+
+    @Test
+    fun `player adapter only inflates MaterialSwitch for toggle rows`() {
+        val ctx = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext<Context>(),
+            R.style.Theme_ZenTV
+        )
+        val parent = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val adapter = PlayerAdapter(
+            onPlayerSelected = {},
+            onStarterTabClick = {},
+            onMatchSourceClick = {}
+        )
+        val sysApp = VideoPlayerApp(
+            packageName = "system_default",
+            label = "System Default",
+            activityName = "",
+            icon = null,
+            isSystemDefault = true
+        )
+        adapter.applyFilter(ctx, "")
+        adapter.submitData(
+            newList = listOf(sysApp),
+            currentPrefPackage = null,
+            starterTab = StarterTab.HOME,
+            matchSourceMode = MatchSourceMode.DEFAULT,
+            beinCategoryName = ""
+        )
+
+        val playerPos = adapter.findPositionByRowTag(PlayerAdapter.TAG_PLAYER_DEFAULT)
+        assertTrue(playerPos >= 0)
+        val playerVh = adapter.onCreateViewHolder(parent, adapter.getItemViewType(playerPos))
+        assertEquals(
+            null,
+            playerVh.itemView.findViewById<View>(R.id.sw_setting_toggle)
+        )
+
+        val hlsPos = adapter.findPositionByRowTag(PlayerAdapter.TAG_FULL_HLS_MODE)
+        assertTrue(hlsPos >= 0)
+        val hlsVh = adapter.onCreateViewHolder(parent, adapter.getItemViewType(hlsPos))
+        val toggle = hlsVh.itemView.findViewById<View>(R.id.sw_setting_toggle)
+        assertNotNull(toggle)
+        assertTrue(toggle is com.google.android.material.materialswitch.MaterialSwitch)
     }
 
     @Test

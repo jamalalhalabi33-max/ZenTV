@@ -242,7 +242,7 @@ class MainActivity : FragmentActivity() {
     private var channelPlayJob: Job? = null
     private var settingsPrewarmJob: Job? = null
     private var settingsLoadJob: Job? = null
-    private val pillScaleScratch = FloatArray(2)
+    private val pillScaleScratch = FloatArray(3)
     private val inFlightCategoryFavKeys = HashSet<String>()
     private val m3uCategoryCacheJobs = HashMap<String, Job>()
 
@@ -1904,18 +1904,27 @@ class MainActivity : FragmentActivity() {
         navFocusStartY = startY
         val deltaX = targetX - startX
         val deltaY = targetY - startY
-        val durMs = (240f + ((distPx / targetH.toFloat().coerceAtLeast(1f)) - 1f).coerceAtLeast(0f) * 38f)
-            .toLong().coerceIn(220L, 320L)
+        val focusDirY = if (deltaY >= 0f) 1f else -1f
         val rowJump = ((distPx / targetH.toFloat().coerceAtLeast(1f)) - 1f).coerceIn(0f, 3f)
-        val focusStretchY = (0.044f + 0.014f * rowJump).coerceAtMost(0.078f)
-        val focusSettleY = 0.015f
+        val durMs = (255f + rowJump * 35f).toLong().coerceIn(245L, 345L)
+        val focusStretchY = (0.08f + 0.018f * rowJump).coerceAtMost(0.13f)
+        val focusCompressY = 0.042f
+        val focusReboundY = 0.018f
+        val focusLagScalePx = focusStretchY * targetH.toFloat().coerceAtLeast(1f) * 0.14f
         vNavFocusPill.pivotX = targetW * 0.5f
         vNavFocusPill.pivotY = targetH * 0.5f
 
-        val applyFocusStep: (Float) -> Unit = { p ->
+        val applyFocusStep: (Float, Float) -> Unit = { rawT, p ->
+            ZenMotion.evaluateLiquidPillScale(
+                timeFraction = rawT,
+                stretchAmt = focusStretchY,
+                compressAmt = focusCompressY,
+                out = pillScaleScratch,
+                reboundAmt = focusReboundY
+            )
+            val lagOffsetY = pillScaleScratch[2] * focusDirY * focusLagScalePx
             vNavFocusPill.translationX = navFocusStartX + deltaX * p
-            vNavFocusPill.translationY = navFocusStartY + deltaY * p
-            ZenMotion.evaluateLiquidPillScale(p, focusStretchY, focusSettleY, pillScaleScratch)
+            vNavFocusPill.translationY = navFocusStartY + deltaY * p + lagOffsetY
             vNavFocusPill.scaleY = pillScaleScratch[0]
             vNavFocusPill.scaleX = pillScaleScratch[1]
             if (startAlpha < 0.99f) {
@@ -1923,13 +1932,13 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        // Zero FBO allocation: pure GPU translation + subtle liquid stretch + precomputed Apple spring LUT (locked 60fps on Mali-450)
+        // Zero FBO allocation: pure GPU translation + 4-phase liquid LUT + Apple spring LUT (locked 60fps on Mali-450)
         if (ValueAnimator.areAnimatorsEnabled()) {
             val anim = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = durMs
                 interpolator = ZenMotion.SPRING_APPLE_PILL_INTERPOLATOR
                 addUpdateListener { va ->
-                    applyFocusStep(va.animatedValue as Float)
+                    applyFocusStep(va.animatedFraction, va.animatedValue as Float)
                 }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
@@ -1957,7 +1966,7 @@ class MainActivity : FragmentActivity() {
             navFocusPillZeroScaleAnim = ZenMotion.animateZeroScale(
                 durationMs = durMs,
                 interpolator = ZenMotion.SPRING_APPLE_PILL_INTERPOLATOR,
-                onUpdate = { _, p -> applyFocusStep(p) },
+                onUpdate = { rawT, p -> applyFocusStep(rawT, p) },
                 onEnd = {
                     navFocusPillZeroScaleAnim = null
                     vNavFocusPill.translationX = targetX
@@ -2121,11 +2130,11 @@ class MainActivity : FragmentActivity() {
         val isTv = MobileScreenHelper.isTelevisionDevice(this)
         val tabPitch = if (isPortrait) targetW.toFloat().coerceAtLeast(1f) else targetH.toFloat().coerceAtLeast(1f)
         val tabsCrossed = (distPx / tabPitch).coerceIn(0.4f, 3.2f)
+        val jumpFactor = (tabsCrossed - 1f).coerceIn(0f, 2f)
         val durMs = when {
-            isPortrait -> (235f + (tabsCrossed - 1f).coerceAtLeast(0f) * 58f).toLong().coerceIn(220L, 360L)
-            isTv -> (ZenMotion.TV_PILL_GLIDE_MS.toFloat() + (tabsCrossed - 1f).coerceAtLeast(0f) * 52f)
-                .toLong().coerceIn(230L, 360L)
-            else -> (230f + (tabsCrossed - 1f).coerceAtLeast(0f) * 48f).toLong().coerceIn(215L, 335L)
+            isPortrait -> (305f + jumpFactor * 52f).toLong().coerceIn(290L, 415L)
+            isTv -> (270f + jumpFactor * 42f).toLong().coerceIn(255L, 355L)
+            else -> (285f + jumpFactor * 46f).toLong().coerceIn(270L, 385L)
         }
 
         pillSpringTargetX = targetX
@@ -2175,27 +2184,44 @@ class MainActivity : FragmentActivity() {
             ZenMotion.SPRING_APPLE_PILL_INTERPOLATOR
         }
 
-        val jumpFactor = (tabsCrossed - 1f).coerceIn(0f, 2f)
-        val pillStretchAmt = if (isPortrait) {
-            (0.068f + 0.032f * jumpFactor).coerceAtMost(0.128f)
+        val travelDir = if (isPortrait) {
+            if (deltaX >= 0f) 1f else -1f
         } else {
-            (0.038f + 0.018f * jumpFactor).coerceAtMost(0.072f)
+            if (deltaY >= 0f) 1f else -1f
         }
-        val pillSettleCompress = if (isPortrait) {
-            (0.022f + 0.007f * jumpFactor).coerceAtMost(0.036f)
-        } else {
-            0.014f
+        val pillStretchAmt = when {
+            isPortrait -> (0.22f + 0.042f * jumpFactor).coerceAtMost(0.30f)
+            isTv -> (0.10f + 0.022f * jumpFactor).coerceAtMost(0.15f)
+            else -> (0.15f + 0.032f * jumpFactor).coerceAtMost(0.22f)
         }
+        val pillCompressAmt = when {
+            isPortrait -> (0.095f + 0.012f * jumpFactor).coerceAtMost(0.12f)
+            isTv -> 0.046f
+            else -> 0.068f
+        }
+        val pillReboundAmt = when {
+            isPortrait -> (0.038f + 0.006f * jumpFactor).coerceAtMost(0.05f)
+            isTv -> 0.019f
+            else -> 0.028f
+        }
+        val lagScalePx = pillStretchAmt * tabPitch * 0.16f
         vNavSlidingPill.pivotX = targetW * 0.5f
         vNavSlidingPill.pivotY = targetH * 0.5f
 
-        val applyStep: (Float) -> Unit = { p ->
-            val curPillX = pillStartX + deltaX * p
-            vNavSlidingPill.translationX = curPillX
-            vNavSlidingPill.translationY = pillStartY + deltaY * p
+        val applyStep: (Float, Float) -> Unit = { rawT, p ->
+            ZenMotion.evaluateLiquidPillScale(
+                timeFraction = rawT,
+                stretchAmt = pillStretchAmt,
+                compressAmt = pillCompressAmt,
+                out = pillScaleScratch,
+                reboundAmt = pillReboundAmt
+            )
+            val lagOffset = pillScaleScratch[2] * travelDir * lagScalePx
 
-            ZenMotion.evaluateLiquidPillScale(p, pillStretchAmt, pillSettleCompress, pillScaleScratch)
             if (isPortrait) {
+                val curPillX = pillStartX + deltaX * p + lagOffset
+                vNavSlidingPill.translationX = curPillX
+                vNavSlidingPill.translationY = pillStartY + deltaY * p
                 vNavSlidingPill.scaleX = pillScaleScratch[0]
                 vNavSlidingPill.scaleY = pillScaleScratch[1]
 
@@ -2203,14 +2229,14 @@ class MainActivity : FragmentActivity() {
                 val distToTarget = kotlin.math.abs(pillCenterX - targetCenterX)
                 val rawArrive = (1f - distToTarget / arrivalZonePx).coerceIn(0f, 1f)
                 val smoothArrive = rawArrive * rawArrive * (3f - 2f * rawArrive)
-                val rawDepart = (p / 0.45f).coerceIn(0f, 1f)
+                val rawDepart = (rawT / 0.45f).coerceIn(0f, 1f)
                 val departDecay = 1f - rawDepart * rawDepart * (3f - 2f * rawDepart)
 
                 for (entry in navTabUiList) {
                     val idx = entry.index
                     if (idx !in navTabLitWeights.indices) continue
                     val targetLit = if (idx == selectedTabIndex) {
-                        maxOf(navTabStartLits[idx] * (1f - p), smoothArrive)
+                        maxOf(navTabStartLits[idx] * (1f - rawT), smoothArrive)
                     } else {
                         navTabStartLits[idx] * departDecay
                     }
@@ -2221,6 +2247,8 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             } else {
+                vNavSlidingPill.translationX = pillStartX + deltaX * p
+                vNavSlidingPill.translationY = pillStartY + deltaY * p + lagOffset
                 vNavSlidingPill.scaleY = pillScaleScratch[0]
                 vNavSlidingPill.scaleX = pillScaleScratch[1]
             }
@@ -2261,7 +2289,7 @@ class MainActivity : FragmentActivity() {
                 interpolator = interp
                 addUpdateListener { va ->
                     if (!isNavPillAnimating) return@addUpdateListener
-                    applyStep(va.animatedValue as Float)
+                    applyStep(va.animatedFraction, va.animatedValue as Float)
                 }
                 addListener(object : AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: Animator) {
@@ -2293,8 +2321,8 @@ class MainActivity : FragmentActivity() {
             pillZeroScaleAnim = ZenMotion.animateZeroScale(
                 durationMs = durMs,
                 interpolator = interp,
-                onUpdate = { _, p ->
-                    if (isNavPillAnimating) applyStep(p)
+                onUpdate = { rawT, p ->
+                    if (isNavPillAnimating) applyStep(rawT, p)
                 },
                 onEnd = {
                     if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
@@ -2673,6 +2701,13 @@ class MainActivity : FragmentActivity() {
         )
         rvPlayers.setHasFixedSize(false)
         rvPlayers.setItemViewCacheSize(12)
+        rvPlayers.recycledViewPool.setMaxRecycledViews(PlayerAdapter.VIEW_TYPE_PLAYER, 10)
+        rvPlayers.recycledViewPool.setMaxRecycledViews(PlayerAdapter.VIEW_TYPE_HEADER, 4)
+        rvPlayers.recycledViewPool.setMaxRecycledViews(PlayerAdapter.VIEW_TYPE_FOOTER, 4)
+        rvPlayers.recycledViewPool.setMaxRecycledViews(PlayerAdapter.VIEW_TYPE_SETTING_STARTER_TAB, 2)
+        rvPlayers.recycledViewPool.setMaxRecycledViews(PlayerAdapter.VIEW_TYPE_SETTING_MATCH_SOURCE, 2)
+        rvPlayers.recycledViewPool.setMaxRecycledViews(PlayerAdapter.VIEW_TYPE_SETTING_FULL_HLS, 2)
+        rvPlayers.recycledViewPool.setMaxRecycledViews(PlayerAdapter.VIEW_TYPE_SETTING_STALKERHEK, 2)
         rvPlayers.preserveFocusAfterLayout = true
         rvPlayers.itemAnimator = null
 
@@ -3875,7 +3910,7 @@ class MainActivity : FragmentActivity() {
         val key = currentTabStateKey(TAB_SETTINGS)
         savedScrollStateByTabKey.remove(key)
         savedFocusPosByTabKey.remove(key)
-        if (::rvPlayers.isInitialized) {
+        if (::rvPlayers.isInitialized && rvPlayers.computeVerticalScrollOffset() != 0) {
             (rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
                 ?.scrollToPositionWithOffset(0, 0)
         }
@@ -4066,8 +4101,10 @@ class MainActivity : FragmentActivity() {
             activeOutgoingTabChild = outgoing
             outgoing.visibility = View.VISIBLE
             outgoing.alpha = startOutAlpha
-            outgoing.pivotX = outgoing.width * 0.5f
-            outgoing.pivotY = outgoing.height * 0.5f
+            val outW = if (outgoing.width > 0) outgoing.width else contentFlipper.width
+            val outH = if (outgoing.height > 0) outgoing.height else contentFlipper.height
+            outgoing.pivotX = outW * 0.5f
+            outgoing.pivotY = outH * 0.5f
             outgoing.translationX = startOutTransX
             outgoing.translationY = 0f
             outgoing.translationZ = 0f
@@ -4140,8 +4177,10 @@ class MainActivity : FragmentActivity() {
         incoming.translationZ = 1f
         val startInAlpha = if (isTv) 0.18f else 0.06f
         incoming.alpha = startInAlpha
-        incoming.pivotX = incoming.width * 0.5f
-        incoming.pivotY = incoming.height * 0.5f
+        val inW = if (incoming.width > 0) incoming.width else contentFlipper.width
+        val inH = if (incoming.height > 0) incoming.height else contentFlipper.height
+        incoming.pivotX = inW * 0.5f
+        incoming.pivotY = inH * 0.5f
         incoming.scaleX = enterScale
         incoming.scaleY = enterScale
         incoming.translationX = shiftPx
@@ -4302,8 +4341,8 @@ class MainActivity : FragmentActivity() {
         navTabMatches.isSelected = (index == TAB_MATCHES)
         navTabSettings.isSelected = (index == TAB_SETTINGS)
         updateMobileChromeForTab(index, animate = false)
-        updateMobileTabVisuals(index, animateSelection = shouldAnimate)
         updateContentTopBar()
+        updateMobileTabVisuals(index, animateSelection = shouldAnimate)
 
         var fadeCompleted = false
         var deferredFocusPending = false
@@ -7029,7 +7068,7 @@ class MainActivity : FragmentActivity() {
     private fun scheduleSettingsPrewarm() {
         if (cachedPlayersList != null || settingsPrewarmJob?.isActive == true) return
         settingsPrewarmJob = lifecycleScope.launch {
-            delay(320L)
+            delay(100L)
             if (isFinishing || isDestroyed || cachedPlayersList != null) return@launch
             val players = withContext(Dispatchers.IO) {
                 settingsManager.getInstalledVideoPlayers()
@@ -7038,7 +7077,35 @@ class MainActivity : FragmentActivity() {
             cachedPlayersList = players
             if (currentTab != TAB_SETTINGS && ::playerAdapter.isInitialized && playerAdapter.itemCount == 0) {
                 bindSettingsAdapter(players)
+                prewarmSettingsViewHolders()
             }
+        }
+    }
+
+    private suspend fun prewarmSettingsViewHolders() {
+        if (!::rvPlayers.isInitialized || !::playerAdapter.isInitialized) return
+        val pool = rvPlayers.recycledViewPool
+        val viewTypesToWarm = intArrayOf(
+            PlayerAdapter.VIEW_TYPE_HEADER,
+            PlayerAdapter.VIEW_TYPE_PLAYER,
+            PlayerAdapter.VIEW_TYPE_PLAYER,
+            PlayerAdapter.VIEW_TYPE_PLAYER,
+            PlayerAdapter.VIEW_TYPE_PLAYER,
+            PlayerAdapter.VIEW_TYPE_FOOTER,
+            PlayerAdapter.VIEW_TYPE_SETTING_STARTER_TAB,
+            PlayerAdapter.VIEW_TYPE_SETTING_MATCH_SOURCE,
+            PlayerAdapter.VIEW_TYPE_SETTING_FULL_HLS,
+            PlayerAdapter.VIEW_TYPE_SETTING_STALKERHEK
+        )
+        for (vt in viewTypesToWarm) {
+            if (isFinishing || isDestroyed || currentTab == TAB_SETTINGS) return
+            try {
+                val vh = playerAdapter.createViewHolder(rvPlayers, vt)
+                pool.putRecycledView(vh)
+            } catch (_: Throwable) {
+                return
+            }
+            kotlinx.coroutines.yield()
         }
     }
 
@@ -7097,7 +7164,23 @@ class MainActivity : FragmentActivity() {
             if (isFinishing || isDestroyed) return@launch
             cachedPlayersList = players
             if (currentTab == TAB_SETTINGS) {
+                val wasEmpty = playerAdapter.itemCount == 0
+                if (wasEmpty) {
+                    rvPlayers.animate().cancel()
+                    rvPlayers.alpha = 0f
+                }
                 bindSettingsAdapter(players)
+                if (wasEmpty) {
+                    if (ValueAnimator.areAnimatorsEnabled()) {
+                        rvPlayers.animate()
+                            .alpha(1f)
+                            .setDuration(140L)
+                            .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                            .start()
+                    } else {
+                        rvPlayers.alpha = 1f
+                    }
+                }
                 finishSettingsFocus(focusGrid)
             }
         }

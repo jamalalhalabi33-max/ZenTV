@@ -223,38 +223,128 @@ object ZenMotion {
 
     private const val LUT_STEPS = 64
 
-    /**
-     * Zero-allocation asymmetric liquid droplet stretch/settle curve for nav gliding pills.
-     * - [out][0] = scale along the travel axis (stretches forward on launch, softly cushions on arrival)
-     * - [out][1] = volume-preserving perpendicular scale
-     * Always equals exact (1f, 1f) at p = 0f and p = 1f.
-     */
-    fun evaluateLiquidPillScale(
-        progress: Float,
-        stretchAmt: Float,
-        settleCompress: Float,
-        out: FloatArray
-    ) {
-        val p = progress.coerceIn(0f, 1f)
-        if (p <= 0f || p >= 1f) {
-            out[0] = 1f
-            out[1] = 1f
-            return
+    // Precomputed 65-entry 4-phase soft-liquid-under-tension LUTs (0 trig, 0 allocs per frame on Mali-450/Cortex-A53)
+    private val liquidStretchLut = FloatArray(LUT_STEPS + 1).apply {
+        for (i in 1 until LUT_STEPS) {
+            val t = i.toFloat() / LUT_STEPS
+            // Phase 1 & 2: pulls sharply during acceleration (0..0.24), peaks at fast glide (~0.34), releases by 0.58
+            val v = if (t < 0.58f) {
+                val u = t / 0.58f
+                val rise = sin(u * Math.PI).toFloat()
+                // Skew peak earlier toward u≈0.58 (t≈0.34) for snappy acceleration pull
+                val skew = sin((u * 1.12f).coerceAtMost(1f) * Math.PI * 0.5f).toFloat()
+                (rise * (0.62f + 0.48f * skew)).coerceIn(0f, 1.0f)
+            } else {
+                0f
+            }
+            this[i] = v
         }
-        val launchPhase = (p * 1.15f).coerceAtMost(1f)
-        val surge = sin(launchPhase * Math.PI).toFloat() * (1f - 0.32f * p)
-        val cushion = if (p > 0.66f) {
-            val t = ((p - 0.66f) / 0.34f).coerceIn(0f, 1f)
-            sin(t * Math.PI).toFloat() * (1f - 0.25f * t)
-        } else {
-            0f
+        // Normalize exact peak to 1.0 so caller stretchAmt maps 1:1
+        val peak = this.maxOrNull()?.takeIf { it > 0.001f } ?: 1f
+        for (i in 1 until LUT_STEPS) this[i] /= peak
+        this[0] = 0f
+        this[LUT_STEPS] = 0f
+    }
+
+    private val liquidCompressLut = FloatArray(LUT_STEPS + 1).apply {
+        for (i in 1 until LUT_STEPS) {
+            val t = i.toFloat() / LUT_STEPS
+            // Phase 3: brief arrival compression window (0.52..0.80), peaks around t=0.67
+            val v = if (t in 0.52f..0.80f) {
+                val u = (t - 0.52f) / 0.28f
+                val bell = sin(u * Math.PI).toFloat()
+                bell * bell
+            } else {
+                0f
+            }
+            this[i] = v
         }
-        out[0] = 1f + stretchAmt * surge - settleCompress * cushion
-        out[1] = 1f - (stretchAmt * 0.44f) * surge + (settleCompress * 0.78f) * cushion
+        this[0] = 0f
+        this[LUT_STEPS] = 0f
+    }
+
+    private val liquidReboundLut = FloatArray(LUT_STEPS + 1).apply {
+        for (i in 1 until LUT_STEPS) {
+            val t = i.toFloat() / LUT_STEPS
+            // Phase 4: elastic surface-tension rebound (0.76..1.00), peaks around t=0.86, exact 0 at 1.0
+            val v = if (t in 0.76f..1.00f) {
+                val u = (t - 0.76f) / 0.24f
+                val bell = sin(u * Math.PI).toFloat()
+                bell * (1f - 0.28f * u)
+            } else {
+                0f
+            }
+            this[i] = v
+        }
+        val peak = this.maxOrNull()?.takeIf { it > 0.001f } ?: 1f
+        for (i in 1 until LUT_STEPS) this[i] /= peak
+        this[0] = 0f
+        this[LUT_STEPS] = 0f
+    }
+
+    private val liquidLagBiasLut = FloatArray(LUT_STEPS + 1).apply {
+        for (i in 1 until LUT_STEPS) {
+            val t = i.toFloat() / LUT_STEPS
+            // Negative while trailing edge drags behind during acceleration; positive as it catches up & squashes at arrival
+            val v = when {
+                t < 0.46f -> -sin((t / 0.46f) * Math.PI).toFloat()
+                t < 0.84f -> sin(((t - 0.46f) / 0.38f) * Math.PI).toFloat() * 0.78f
+                else -> 0f
+            }
+            this[i] = v
+        }
+        this[0] = 0f
+        this[LUT_STEPS] = 0f
+    }
+
+    private fun sampleLut(lut: FloatArray, t: Float): Float {
+        if (t <= 0f || t >= 1f) return 0f
+        val scaled = t * LUT_STEPS
+        val idx = scaled.toInt().coerceIn(0, LUT_STEPS - 1)
+        val frac = scaled - idx
+        val v0 = lut[idx]
+        return v0 + (lut[idx + 1] - v0) * frac
     }
 
     /**
-     * Eagerly initializes all precomputed spring LUTs during startup so the very first
+     * Zero-allocation 4-phase soft-liquid-under-tension curve driven by raw normalized TIME `t ∈ [0, 1]`.
+     * - Acceleration (0.00..0.24): begins to pull & elongate with trailing edge lag.
+     * - Fast glide (0.24..0.56): stretches along travel axis and squashes perpendicularly.
+     * - Arrival (0.56..0.78): briefly compresses & swells perpendicularly against destination edge.
+     * - Rebound & rest (0.78..1.00): rebounds subtly past 1.0 then settles to exact (1f, 1f, 0f).
+     *
+     * Outputs:
+     * - [out][0] = primary (travel-axis) scale
+     * - [out][1] = volume-preserving perpendicular scale
+     * - Optional [out][2] (when `out.size >= 3`) = signed trailing-edge lag bias in [-1..+0.78]
+     */
+    fun evaluateLiquidPillScale(
+        timeFraction: Float,
+        stretchAmt: Float,
+        compressAmt: Float,
+        out: FloatArray,
+        reboundAmt: Float = compressAmt * 0.40f
+    ) {
+        val t = timeFraction.coerceIn(0f, 1f)
+        if (t <= 0f || t >= 1f) {
+            out[0] = 1f
+            out[1] = 1f
+            if (out.size >= 3) out[2] = 0f
+            return
+        }
+        val stretch = sampleLut(liquidStretchLut, t)
+        val compress = sampleLut(liquidCompressLut, t)
+        val rebound = sampleLut(liquidReboundLut, t)
+
+        out[0] = 1f + stretchAmt * stretch - compressAmt * compress + reboundAmt * rebound
+        out[1] = 1f - (stretchAmt * 0.48f) * stretch + (compressAmt * 0.56f) * compress - (reboundAmt * 0.52f) * rebound
+        if (out.size >= 3) {
+            out[2] = sampleLut(liquidLagBiasLut, t)
+        }
+    }
+
+    /**
+     * Eagerly initializes all precomputed spring & liquid LUTs during startup so the very first
      * tap/open/close animation has zero class-init or trig-table latency on low-end CPUs.
      */
     fun warmUp() {
@@ -267,6 +357,9 @@ object ZenMotion {
         MOBILE_NAV_GLIDE_INTERPOLATOR.getInterpolation(0.5f)
         DECELERATE_INTERPOLATOR.getInterpolation(0.5f)
         EASE_OUT_INTERPOLATOR.getInterpolation(0.5f)
+        // Touch liquid LUTs so class init finishes before first touch/D-pad event
+        val _ignored = liquidStretchLut[1] + liquidCompressLut[1] + liquidReboundLut[1] + liquidLagBiasLut[1]
+        if (_ignored.isNaN()) return
     }
 
     /**

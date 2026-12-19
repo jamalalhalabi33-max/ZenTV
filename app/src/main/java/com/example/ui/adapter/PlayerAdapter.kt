@@ -87,13 +87,13 @@ class PlayerAdapter(
     }
 
     companion object {
-        private const val VIEW_TYPE_PLAYER = 0
-        private const val VIEW_TYPE_SETTING_STARTER_TAB = 4
-        private const val VIEW_TYPE_SETTING_MATCH_SOURCE = 5
-        private const val VIEW_TYPE_HEADER = 6
-        private const val VIEW_TYPE_FOOTER = 7
-        private const val VIEW_TYPE_SETTING_FULL_HLS = 8
-        private const val VIEW_TYPE_SETTING_STALKERHEK = 9
+        internal const val VIEW_TYPE_PLAYER = 0
+        internal const val VIEW_TYPE_SETTING_STARTER_TAB = 4
+        internal const val VIEW_TYPE_SETTING_MATCH_SOURCE = 5
+        internal const val VIEW_TYPE_HEADER = 6
+        internal const val VIEW_TYPE_FOOTER = 7
+        internal const val VIEW_TYPE_SETTING_FULL_HLS = 8
+        internal const val VIEW_TYPE_SETTING_STALKERHEK = 9
         private const val ROW_CLICK_DEBOUNCE_MS = 220L
 
         const val TAG_PLAYER_BUILTIN = "setting_player_builtin"
@@ -400,10 +400,10 @@ class PlayerAdapter(
                 inflater.inflate(R.layout.item_player_row, parent, false)
             )
             VIEW_TYPE_SETTING_FULL_HLS -> FullHlsModeViewHolder(
-                inflater.inflate(R.layout.item_player_row, parent, false)
+                inflater.inflate(R.layout.item_player_toggle_row, parent, false)
             )
             VIEW_TYPE_SETTING_STALKERHEK -> StalkerhekViewHolder(
-                inflater.inflate(R.layout.item_player_row, parent, false)
+                inflater.inflate(R.layout.item_player_toggle_row, parent, false)
             )
             else -> PlayerViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
