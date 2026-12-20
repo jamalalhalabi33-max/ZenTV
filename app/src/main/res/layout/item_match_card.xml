@@ -19,18 +19,28 @@
         android:layout_height="wrap_content"
         android:layout_gravity="center"
         android:baselineAligned="false"
-        android:gravity="center_vertical"
+        android:gravity="center"
         android:orientation="horizontal">
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
         <ImageView
             android:id="@+id/iv_match_home_logo"
-            android:layout_width="0dp"
-            android:layout_height="80dp"
+            android:layout_width="68dp"
+            android:layout_height="68dp"
             android:layout_gravity="center_vertical"
-            android:layout_weight="1"
             android:contentDescription="@null"
+            android:padding="2dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_nav_matches" />
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
         <!-- VERTICALLY CENTERED VS / FINAL SCORE / 24H KICKOFF CLOCK (SYMMETRIC FIXED CENTER COLUMN) -->
         <LinearLayout
@@ -74,15 +84,25 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
         <ImageView
             android:id="@+id/iv_match_away_logo"
-            android:layout_width="0dp"
-            android:layout_height="76dp"
+            android:layout_width="68dp"
+            android:layout_height="68dp"
             android:layout_gravity="center_vertical"
-            android:layout_weight="1"
             android:contentDescription="@null"
+            android:padding="2dp"
             android:scaleType="fitCenter"
             android:src="@drawable/ic_nav_matches" />
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
 
     </LinearLayout>
 

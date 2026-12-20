@@ -18,6 +18,7 @@ import java.io.File
 import java.util.Calendar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -165,5 +166,164 @@ class ZenTvAuditFixesTest {
             }
         }
         assertTrue(layout.checkHasTransparentBackground(beinLike))
+    }
+
+    @Test
+    fun tvsiiirLogoCache_parsesPairs_preventsCollisions_andPurgesAt02Am() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cache = com.example.data.matches.TvsiiirLogoCache
+        cache.init(context)
+        cache.clearForTest()
+
+        val sampleHtml = """
+            <div class="AY_Match not-started AY_WithJS" id="m-1">
+                <div class="AY_Inner">
+                    <div class='MT_Team TM1'>
+                        <div class="TM_Logo"><img alt="أرسنال" src="https://tvsiiir.co/wp-content/uploads/2026/12/arsenal.webp" width="70" height="70"/></div>
+                        <div class="TM_Name">أرسنال</div>
+                    </div>
+                    <div class="MT_Data"><span class='MT_Time'>18:00</span></div>
+                    <div class='MT_Team TM2'>
+                        <div class="TM_Logo"><img alt="مانشستر يونايتد" src="https://tvsiiir.co/wp-content/uploads/2026/12/manutd.webp" width="70" height="70"/></div>
+                        <div class="TM_Name">مانشستر يونايتد</div>
+                    </div>
+                </div>
+                <div class="MT_Info"><ul><li><span>x</span></li></ul></div>
+                <a href="https://tvsiiir.co/matches/arsenal-vs-manchester-united-%d9%81%d9%8a-%d8%a7%d9%84%d8%af%d9%88%d8%b1%d9%8a-2026-12-20/"><div class='MT_Mask'></div></a>
+            </div>
+            <div class="AY_Match not-started AY_WithJS" id="m-2">
+                <div class="AY_Inner">
+                    <div class='MT_Team TM1'>
+                        <div class="TM_Logo"><img alt="الأهلي" src="https://tvsiiir.co/wp-content/uploads/2026/12/al-ahly-egypt.webp" width="70" height="70"/></div>
+                        <div class="TM_Name">الأهلي</div>
+                    </div>
+                    <div class="MT_Data"><span class='MT_Time'>20:00</span></div>
+                    <div class='MT_Team TM2'>
+                        <div class="TM_Logo"><img alt="الرجاء البيضاوي" src="https://tvsiiir.co/wp-content/uploads/2026/12/raja.webp" width="70" height="70"/></div>
+                        <div class="TM_Name">الرجاء البيضاوي</div>
+                    </div>
+                </div>
+                <div class="MT_Info"><ul><li><span>x</span></li></ul></div>
+                <a href="https://tvsiiir.co/matches/al-ahly-sc-vs-raja-casablanca-2026-12-20/"><div class='MT_Mask'></div></a>
+            </div>
+            <div class="siir-leagues-picker"><img alt="الدوري الإنجليزي" src="https://tvsiiir.co/wp-content/uploads/2026/12/epl-league.webp"/></div>
+        """.trimIndent()
+
+        val index = cache.parseIndexFromHtml(sampleHtml)
+        assertEquals(2, index.entries.size)
+
+        // Exact Arabic + English canonical match succeeds; league image ignored
+        val matches = listOf(
+            com.example.data.matches.SportMatch(
+                id = "s1",
+                externalMatchId = "1",
+                homeName = "Arsenal",
+                awayName = "Manchester United",
+                homeLogo = "https://siretv.net/old_arsenal.png",
+                awayLogo = "https://siretv.net/old_utd.png",
+                rawTimeText = "18:00",
+                startEpochMs = 1L,
+                localTimeText = "18:00",
+                status = com.example.data.matches.MatchStatus.NOT_STARTED,
+                watchUrl = ""
+            ),
+            // Saudi Al-Ahli must NOT receive Egyptian Al Ahly SC crest!
+            com.example.data.matches.SportMatch(
+                id = "s2",
+                externalMatchId = "2",
+                homeName = "الأهلي السعودي",
+                awayName = "الفتح",
+                homeLogo = "https://siretv.net/old_ahli_saudi.png",
+                awayLogo = "https://siretv.net/old_fateh.png",
+                rawTimeText = "21:00",
+                startEpochMs = 2L,
+                localTimeText = "21:00",
+                status = com.example.data.matches.MatchStatus.NOT_STARTED,
+                watchUrl = ""
+            )
+        )
+
+        val enriched = cache.applyLogosToMatches(matches, index)
+        assertEquals("https://tvsiiir.co/wp-content/uploads/2026/12/arsenal.webp", enriched[0].homeLogo)
+        assertEquals("https://tvsiiir.co/wp-content/uploads/2026/12/manutd.webp", enriched[0].awayLogo)
+        assertEquals("https://siretv.net/old_ahli_saudi.png", enriched[1].homeLogo)
+        assertEquals("https://siretv.net/old_fateh.png", enriched[1].awayLogo)
+        assertNull(index.resolveSingleTeam("الدوري الإنجليزي"))
+
+        // Verify disk round-trip and 02:00 AM purge lifecycle
+        val json = cache.serializeIndex(index)
+        val restored = cache.deserializeIndex(json)
+        assertNotNull(restored)
+        assertEquals(2, restored!!.entries.size)
+
+        val before02 = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 20, 1, 30, 0) }.timeInMillis
+        val after02 = Calendar.getInstance().apply { set(2026, Calendar.DECEMBER, 20, 2, 5, 0) }.timeInMillis
+        assertFalse(cache.purgeIfDue(before02))
+        assertTrue(cache.purgeIfDue(after02))
+        cache.clearForTest()
+    }
+
+    @Test
+    fun matchesAdapter_usesSymmetricSquareLogosAcrossAllTiers() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val parent = android.widget.FrameLayout(context)
+        val adapter = com.example.ui.adapter.MatchesAdapter { _, _ -> }
+        val sample = listOf(
+            com.example.data.matches.SportMatch(
+                id = "m1",
+                externalMatchId = "m1",
+                homeName = "Team A",
+                awayName = "Team B",
+                homeLogo = "",
+                awayLogo = "",
+                rawTimeText = "19:00",
+                startEpochMs = 1L,
+                localTimeText = "19:00",
+                status = com.example.data.matches.MatchStatus.NOT_STARTED,
+                watchUrl = ""
+            )
+        )
+        adapter.submitList(sample)
+        val holder = adapter.onCreateViewHolder(parent, 0)
+        val homeIv = holder.itemView.findViewById<android.widget.ImageView>(com.example.R.id.iv_match_home_logo)
+        val awayIv = holder.itemView.findViewById<android.widget.ImageView>(com.example.R.id.iv_match_away_logo)
+
+        for (tier in com.example.ui.adapter.MatchesAdapter.LayoutTier.values()) {
+            holder.bind(sample[0], 0L, tier)
+            assertEquals("Home logo must be square for $tier", homeIv.layoutParams.width, homeIv.layoutParams.height)
+            assertEquals("Away logo must be square for $tier", awayIv.layoutParams.width, awayIv.layoutParams.height)
+            assertEquals("Home & away logo sizes must match for $tier", homeIv.layoutParams.width, awayIv.layoutParams.width)
+            assertEquals("Home & away logo padding must match for $tier", homeIv.paddingLeft, awayIv.paddingLeft)
+        }
+    }
+
+    @Test
+    fun zenMotion_momentumBounce_isMonotonicStrictlyCappedAndSmooth() {
+        val density = 2.0f
+        val viewportH = 1200f
+        val maxCap = minOf(viewportH * 0.085f, 44f * density)
+
+        assertEquals(0f, ZenMotion.computeMomentumBouncePx(0f, viewportH, density), 0.001f)
+        assertEquals(0f, ZenMotion.computeMomentumBouncePx(400f * density, viewportH, density), 0.001f)
+
+        val slow = ZenMotion.computeMomentumBouncePx(900f * density, viewportH, density)
+        val fast = ZenMotion.computeMomentumBouncePx(2500f * density, viewportH, density)
+        val extreme = ZenMotion.computeMomentumBouncePx(25000f * density, viewportH, density)
+        assertTrue(slow > 0f)
+        assertTrue(fast > slow)
+        assertTrue(extreme >= fast)
+        assertTrue(extreme <= maxCap + 0.01f)
+
+        // Critically-damped single-impulse starts at 0, peaks cleanly near 1, ends at 0
+        assertEquals(0f, ZenMotion.criticallyDampedImpulse(0f), 0.0001f)
+        assertEquals(0f, ZenMotion.criticallyDampedImpulse(1f), 0.0001f)
+        var peak = 0f
+        for (i in 0..100) {
+            val v = ZenMotion.criticallyDampedImpulse(i / 100f)
+            assertTrue("Impulse must stay >= 0 at $i%", v >= 0f)
+            assertTrue("Impulse must stay <= 1 at $i%", v <= 1.001f)
+            if (v > peak) peak = v
+        }
+        assertTrue("Impulse peak should reach near 1.0, got $peak", peak >= 0.96f)
     }
 }

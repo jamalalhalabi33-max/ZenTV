@@ -773,13 +773,63 @@ object ZenMotion {
         }
     }
 
+    private const val MIN_MOMENTUM_VELOCITY_DP_PER_SEC = 420f
+    private const val MAX_MOMENTUM_BOUNCE_DP = 44f
+    private const val MAX_MOMENTUM_BOUNCE_HEIGHT_FRACTION = 0.085f
+    private const val MOMENTUM_VELOCITY_SCALE_DP_PER_SEC = 1550f
+    private const val MOMENTUM_PEAK_FRACTION = 0.24f
+
     /**
-     * Mobile-only refined kinetic scrolling & natural organic elastic bounce.
+     * Maps scroll impact velocity (px/s) monotonically to a strictly bounded overscroll bounce peak (px).
+     * Returns 0f below the gentle-scroll threshold so slow stops rest without unnecessary motion.
+     */
+    internal fun computeMomentumBouncePx(
+        velocityPxPerSec: Float,
+        viewportHeightPx: Float,
+        density: Float
+    ): Float {
+        val safeDensity = density.coerceAtLeast(1f)
+        val absVel = abs(velocityPxPerSec)
+        val minVel = MIN_MOMENTUM_VELOCITY_DP_PER_SEC * safeDensity
+        if (absVel <= minVel || !absVel.isFinite()) return 0f
+
+        val maxBouncePx = minOf(
+            viewportHeightPx.coerceAtLeast(180f * safeDensity) * MAX_MOMENTUM_BOUNCE_HEIGHT_FRACTION,
+            MAX_MOMENTUM_BOUNCE_DP * safeDensity
+        )
+        val norm = (absVel - minVel) / (MOMENTUM_VELOCITY_SCALE_DP_PER_SEC * safeDensity)
+        val curve = (1f - exp(-norm)).coerceIn(0f, 1f)
+        return (maxBouncePx * curve).coerceIn(0f, maxBouncePx)
+    }
+
+    /**
+     * Critically-damped single-impulse curve: starts at 0, peaks cleanly near [peakFraction] with value ~1.0,
+     * and settles smoothly back to exact 0.0 with zero opposite overshoot or discontinuity.
+     */
+    internal fun criticallyDampedImpulse(
+        progress: Float,
+        peakFraction: Float = MOMENTUM_PEAK_FRACTION
+    ): Float {
+        val t = progress.coerceIn(0f, 1f)
+        if (t <= 0f || t >= 1f) return 0f
+        val tp = peakFraction.coerceIn(0.12f, 0.45f)
+        val u = t / tp
+        val raw = u * exp(1f - u)
+        val endTail = (1f / tp) * exp(1f - 1f / tp)
+        val denom = (1f - endTail * tp).coerceAtLeast(0.01f)
+        return ((raw - endTail * t) / denom).coerceIn(0f, 1f)
+    }
+
+    /**
+     * Mobile-only refined kinetic scrolling & natural organic elastic bounce (both drag-at-edge
+     * and velocity-based momentum overscroll when flinging into top/bottom boundaries).
      * Strictly NO-OPs on Android TV devices so TV D-pad and focus scrolling stay 100% native.
      */
     fun attachSmoothScrollPhysics(rv: RecyclerView) {
         if (MobileScreenHelper.isTelevisionDevice(rv.context)) {
-            if (rv.onFlingListener is ZenFlingListener) {
+            val prev = rv.onFlingListener
+            if (prev is ZenFlingListener) {
+                prev.cancelMomentumBounce()
                 rv.onFlingListener = null
             }
             rv.overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
@@ -790,10 +840,13 @@ object ZenMotion {
         rv.overScrollMode = View.OVER_SCROLL_NEVER
 
         val prevListener = rv.onFlingListener
-        if (prevListener !is ZenFlingListener) {
-            rv.onFlingListener = ZenFlingListener(rv)
+        if (prevListener is ZenFlingListener) {
+            return
         }
+        val flingListener = ZenFlingListener(rv)
+        rv.onFlingListener = flingListener
 
+        val density = rv.resources.displayMetrics.density.coerceAtLeast(1f)
         val touchSlop = ViewConfiguration.get(rv.context).scaledTouchSlop.toFloat()
         var downX = 0f
         var downY = 0f
@@ -803,6 +856,20 @@ object ZenMotion {
         var overPullDirection = 0 // 1 = top bounce (pulling down), -1 = bottom bounce (pulling up)
         var wasAtTopOnDown = false
         var wasAtBottomOnDown = false
+
+        // Velocity-based momentum overscroll tracking (zero per-frame allocations)
+        var scrollState = RecyclerView.SCROLL_STATE_IDLE
+        var lastScrollEventNs = 0L
+        var smoothedVelocityPxPerSec = 0f
+        var peakRecentVelocityPxPerSec = 0f
+        var peakVelocityTimeNs = 0L
+        var lastScrollDir = 0 // 1 = scrolling down toward bottom, -1 = scrolling up toward top
+        var wasAbleToScrollUp = false
+        var wasAbleToScrollDown = false
+        var isFlingSettling = false
+        var momentumBouncePlayedForFling = false
+        var momentumAnimator: ValueAnimator? = null
+        var momentumBounceActive = false
 
         val clipRect = Rect()
         val applyOverPullTranslation = { recyclerView: RecyclerView, ty: Float ->
@@ -827,15 +894,152 @@ object ZenMotion {
             }
         }
 
+        val cancelMomentumBounce = {
+            val anim = momentumAnimator
+            momentumAnimator = null
+            momentumBounceActive = false
+            anim?.cancel()
+        }
+        flingListener.onCancelBounce = {
+            cancelMomentumBounce()
+            isFlingSettling = false
+            smoothedVelocityPxPerSec = 0f
+            peakRecentVelocityPxPerSec = 0f
+            lastScrollEventNs = 0L
+            peakVelocityTimeNs = 0L
+            lastScrollDir = 0
+        }
+
+        val resetVelocityTracking = {
+            smoothedVelocityPxPerSec = 0f
+            peakRecentVelocityPxPerSec = 0f
+            lastScrollEventNs = 0L
+            peakVelocityTimeNs = 0L
+            lastScrollDir = 0
+            flingListener.clearFlingVelocity()
+        }
+
         val resetOverPullImmediate = { recyclerView: RecyclerView ->
             isOverPulling = false
             overPullDirection = 0
             accumulatedPull = 0f
+            cancelMomentumBounce()
             cancelViewZeroScale(recyclerView)
             if (recyclerView.translationY != 0f || recyclerView.clipBounds != null) {
                 recyclerView.animate().cancel()
                 recyclerView.translationY = 0f
                 recyclerView.clipBounds = null
+            }
+        }
+
+        val triggerMomentumBounce = { recyclerView: RecyclerView, direction: Float, peakPx: Float ->
+            if (!momentumBounceActive &&
+                !isOverPulling &&
+                peakPx > 1f &&
+                recyclerView.height > 0 &&
+                recyclerView.isAttachedToWindow &&
+                !MobileScreenHelper.isTelevisionDevice(recyclerView.context)
+            ) {
+                momentumBounceActive = true
+                momentumBouncePlayedForFling = true
+                isFlingSettling = false
+                val maxRef = minOf(
+                    recyclerView.height.toFloat() * MAX_MOMENTUM_BOUNCE_HEIGHT_FRACTION,
+                    MAX_MOMENTUM_BOUNCE_DP * density
+                ).coerceAtLeast(1f)
+                val intensity = (peakPx / maxRef).coerceIn(0f, 1f)
+                val durationMs = (255f + intensity * 125f).toLong().coerceIn(255L, 380L)
+                val signedPeak = peakPx * direction
+
+                recyclerView.animate().cancel()
+                cancelViewZeroScale(recyclerView)
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    val anim = ValueAnimator.ofFloat(0f, 1f)
+                    anim.duration = durationMs
+                    anim.addUpdateListener { va ->
+                        if (momentumAnimator !== anim) return@addUpdateListener
+                        val p = va.animatedValue as Float
+                        val factor = criticallyDampedImpulse(p)
+                        applyOverPullTranslation(recyclerView, signedPeak * factor)
+                    }
+                    anim.addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationEnd(animation: Animator) {
+                            if (momentumAnimator === anim) {
+                                momentumAnimator = null
+                                momentumBounceActive = false
+                                applyOverPullTranslation(recyclerView, 0f)
+                            }
+                        }
+
+                        override fun onAnimationCancel(animation: Animator) {
+                            if (momentumAnimator === anim) {
+                                momentumAnimator = null
+                                momentumBounceActive = false
+                            }
+                        }
+                    })
+                    momentumAnimator = anim
+                    anim.start()
+                } else {
+                    var handleRef: ZeroScaleAnimHandle? = null
+                    val handle = animateZeroScale(
+                        durationMs = durationMs,
+                        interpolator = android.view.animation.LinearInterpolator(),
+                        onUpdate = { rawProgress, _ ->
+                            val factor = criticallyDampedImpulse(rawProgress)
+                            applyOverPullTranslation(recyclerView, signedPeak * factor)
+                        },
+                        onEnd = {
+                            momentumBounceActive = false
+                            applyOverPullTranslation(recyclerView, 0f)
+                            handleRef?.let { clearViewZeroScaleIfSame(recyclerView, it) }
+                        }
+                    )
+                    handleRef = handle
+                    trackViewZeroScale(recyclerView, handle)
+                }
+            }
+        }
+
+        val maybeTriggerBoundaryBounce = { recyclerView: RecyclerView, dir: Int ->
+            if (!momentumBouncePlayedForFling &&
+                !momentumBounceActive &&
+                !isOverPulling &&
+                dir != 0 &&
+                recyclerView.height > 0
+            ) {
+                val hitTop = dir < 0 && !recyclerView.canScrollVertically(-1)
+                val hitBottom = dir > 0 && !recyclerView.canScrollVertically(1)
+                if (hitTop || hitBottom) {
+                    val nowNs = System.nanoTime()
+                    val peakAgeSec = if (peakVelocityTimeNs > 0L) {
+                        ((nowNs - peakVelocityTimeNs) / 1_000_000_000f).coerceAtLeast(0f)
+                    } else {
+                        10f
+                    }
+                    val decayedPeak = if (peakAgeSec <= 0.45f) {
+                        abs(peakRecentVelocityPxPerSec) * exp(-peakAgeSec * 2.2f)
+                    } else {
+                        0f
+                    }
+                    val flingAgeSec = if (flingListener.lastFlingTimeNs > 0L) {
+                        ((nowNs - flingListener.lastFlingTimeNs) / 1_000_000_000f).coerceAtLeast(0f)
+                    } else {
+                        10f
+                    }
+                    val flingDirMatches = (dir > 0 && flingListener.lastFlingVelocityY > 0f) ||
+                        (dir < 0 && flingListener.lastFlingVelocityY < 0f)
+                    val decayedFling = if (flingDirMatches && flingAgeSec <= 0.35f) {
+                        abs(flingListener.lastFlingVelocityY) * exp(-flingAgeSec * 3.0f)
+                    } else {
+                        0f
+                    }
+                    val impactVel = maxOf(abs(smoothedVelocityPxPerSec), decayedPeak, decayedFling)
+                    val bouncePx = computeMomentumBouncePx(impactVel, recyclerView.height.toFloat(), density)
+                    if (bouncePx > 1f) {
+                        triggerMomentumBounce(recyclerView, if (hitTop) 1f else -1f, bouncePx)
+                    }
+                }
             }
         }
 
@@ -897,22 +1101,102 @@ object ZenMotion {
             }
         })
 
-        // Cancel edge-pull animations cleanly when RecyclerView detaches or scrolls programmatically
+        // Cancel edge-pull & momentum bounce animations cleanly when RecyclerView detaches
         rv.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {}
             override fun onViewDetachedFromWindow(v: View) {
                 resetOverPullImmediate(rv)
+                resetVelocityTracking()
                 resetRecyclerStagger(rv)
             }
         })
 
         rv.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
-                if (newState == RecyclerView.SCROLL_STATE_SETTLING &&
-                    (accumulatedPull != 0f || recyclerView.translationY != 0f)
-                ) {
-                    resetOverPullImmediate(recyclerView)
+                val prevState = scrollState
+                scrollState = newState
+                when (newState) {
+                    RecyclerView.SCROLL_STATE_DRAGGING -> {
+                        isFlingSettling = false
+                        momentumBouncePlayedForFling = false
+                        wasAbleToScrollUp = recyclerView.canScrollVertically(-1)
+                        wasAbleToScrollDown = recyclerView.canScrollVertically(1)
+                    }
+                    RecyclerView.SCROLL_STATE_SETTLING -> {
+                        if (accumulatedPull != 0f || (recyclerView.translationY != 0f && !momentumBounceActive)) {
+                            resetOverPullImmediate(recyclerView)
+                        }
+                        isFlingSettling = true
+                        momentumBouncePlayedForFling = false
+                        wasAbleToScrollUp = recyclerView.canScrollVertically(-1)
+                        wasAbleToScrollDown = recyclerView.canScrollVertically(1)
+                        // Seed initial direction from captured fling velocity for ultra-short flings near edge
+                        if (lastScrollDir == 0 && flingListener.lastFlingVelocityY != 0f) {
+                            lastScrollDir = if (flingListener.lastFlingVelocityY > 0f) 1 else -1
+                        }
+                    }
+                    RecyclerView.SCROLL_STATE_IDLE -> {
+                        if (prevState == RecyclerView.SCROLL_STATE_SETTLING &&
+                            isFlingSettling &&
+                            !momentumBouncePlayedForFling &&
+                            !isOverPulling
+                        ) {
+                            val dir = when {
+                                lastScrollDir != 0 -> lastScrollDir
+                                flingListener.lastFlingVelocityY > 0f -> 1
+                                flingListener.lastFlingVelocityY < 0f -> -1
+                                else -> 0
+                            }
+                            maybeTriggerBoundaryBounce(recyclerView, dir)
+                        }
+                        isFlingSettling = false
+                        resetVelocityTracking()
+                    }
                 }
+            }
+
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy == 0) return
+                val nowNs = System.nanoTime()
+                val dir = if (dy > 0) 1 else -1
+                if (lastScrollEventNs > 0L) {
+                    val rawDtSec = (nowNs - lastScrollEventNs) / 1_000_000_000f
+                    if (rawDtSec > 0.14f || (lastScrollDir != 0 && lastScrollDir != dir)) {
+                        smoothedVelocityPxPerSec = 0f
+                        peakRecentVelocityPxPerSec = 0f
+                        peakVelocityTimeNs = 0L
+                    } else {
+                        val dtSec = rawDtSec.coerceIn(0.004f, 0.12f)
+                        val instantVel = abs(dy.toFloat() / dtSec)
+                        smoothedVelocityPxPerSec = if (smoothedVelocityPxPerSec == 0f) {
+                            instantVel
+                        } else {
+                            smoothedVelocityPxPerSec * 0.35f + instantVel * 0.65f
+                        }
+                        if (smoothedVelocityPxPerSec >= peakRecentVelocityPxPerSec * 0.9f ||
+                            (peakVelocityTimeNs > 0L && nowNs - peakVelocityTimeNs > 180_000_000L)
+                        ) {
+                            peakRecentVelocityPxPerSec = smoothedVelocityPxPerSec
+                            peakVelocityTimeNs = nowNs
+                        }
+                    }
+                }
+                lastScrollEventNs = nowNs
+                lastScrollDir = dir
+
+                val canUp = recyclerView.canScrollVertically(-1)
+                val canDown = recyclerView.canScrollVertically(1)
+
+                if (scrollState == RecyclerView.SCROLL_STATE_SETTLING && isFlingSettling && !momentumBouncePlayedForFling) {
+                    val crossedTop = dir < 0 && !canUp && (wasAbleToScrollUp || flingListener.lastFlingVelocityY < 0f)
+                    val crossedBottom = dir > 0 && !canDown && (wasAbleToScrollDown || flingListener.lastFlingVelocityY > 0f)
+                    if (crossedTop || crossedBottom) {
+                        maybeTriggerBoundaryBounce(recyclerView, dir)
+                    }
+                }
+
+                wasAbleToScrollUp = canUp
+                wasAbleToScrollDown = canDown
             }
         })
 
@@ -932,9 +1216,15 @@ object ZenMotion {
                         isOverPulling = false
                         overPullDirection = 0
                         accumulatedPull = 0f
+                        isFlingSettling = false
+                        momentumBouncePlayedForFling = false
                         wasAtTopOnDown = !recyclerView.canScrollVertically(-1)
                         wasAtBottomOnDown = !recyclerView.canScrollVertically(1)
+                        wasAbleToScrollUp = !wasAtTopOnDown
+                        wasAbleToScrollDown = !wasAtBottomOnDown
+                        cancelMomentumBounce()
                         cancelViewZeroScale(recyclerView)
+                        resetVelocityTracking()
                         if (recyclerView.translationY != 0f || recyclerView.clipBounds != null) {
                             recyclerView.animate().cancel()
                             applyOverPullTranslation(recyclerView, 0f)
@@ -1184,15 +1474,38 @@ object ZenMotion {
     }
 
     private class ZenFlingListener(private val rv: RecyclerView) : RecyclerView.OnFlingListener() {
+        @Volatile
+        var lastFlingVelocityY: Float = 0f
+            private set
+
+        @Volatile
+        var lastFlingTimeNs: Long = 0L
+            private set
+
+        var onCancelBounce: (() -> Unit)? = null
+
         override fun onFling(velocityX: Int, velocityY: Int): Boolean {
+            lastFlingVelocityY = velocityY.toFloat()
+            lastFlingTimeNs = System.nanoTime()
             // Defer to RecyclerView's native OverScroller so rapid/long finger flings travel naturally
-            // without artificial distance/duration clipping while edge rubber-band bounce stays intact.
+            // while boundary-hit momentum bounce carries impact velocity through seamlessly.
             return false
+        }
+
+        fun clearFlingVelocity() {
+            lastFlingVelocityY = 0f
+            lastFlingTimeNs = 0L
+        }
+
+        fun cancelMomentumBounce() {
+            clearFlingVelocity()
+            onCancelBounce?.invoke()
         }
     }
 
     fun resetRecyclerStagger(rv: RecyclerView?) {
         if (rv == null) return
+        (rv.onFlingListener as? ZenFlingListener)?.cancelMomentumBounce()
         cancelViewZeroScale(rv)
         cancelPendingPreDrawAnim(rv)
         if (rv.translationY != 0f || rv.clipBounds != null) {

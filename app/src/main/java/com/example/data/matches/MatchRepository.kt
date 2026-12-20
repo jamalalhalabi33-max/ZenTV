@@ -4,6 +4,8 @@ import android.net.Uri
 import android.util.Base64
 import com.example.data.network.NetworkClients
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
@@ -43,10 +45,15 @@ object MatchRepository {
 
     suspend fun fetchTodayMatches(): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
         runCatching {
-            val html = fetchHtml(BASE_URL, BASE_URL)
-            val matches = MatchHtmlParser.parseTodayMatches(html)
-            TeamLogoMatcher.recordLogos(matches)
-            matches
+            coroutineScope {
+                val logoIndexDeferred = async { TvsiiirLogoCache.ensureIndex(NetworkClients.matchClient) }
+                val html = fetchHtml(BASE_URL, BASE_URL)
+                val rawMatches = MatchHtmlParser.parseTodayMatches(html)
+                val logoIndex = logoIndexDeferred.await()
+                val matches = TvsiiirLogoCache.applyLogosToMatches(rawMatches, logoIndex)
+                TeamLogoMatcher.recordLogos(matches)
+                matches
+            }
         }
     }
 
