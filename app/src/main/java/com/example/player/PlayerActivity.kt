@@ -174,10 +174,7 @@ class PlayerActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (isMatchPlayback) {
-                    val handled = matchUiController?.handleKeyEvent(
-                        KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)
-                    ) == true
-                    if (!handled) closeAndFinishPlayer()
+                    closeAndFinishPlayer()
                 } else if (isVodPlayback) {
                     val handled = vodUiController?.handleKeyEvent(
                         KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)
@@ -355,7 +352,8 @@ class PlayerActivity : AppCompatActivity() {
             controller.onEmbedFocusReturnRequested = {
                 webEmbedManager?.getFocusableView()?.requestFocus()
             }
-            controller.setEmbedMode(false)
+            // Start hidden (Zero-UI) until server pills are resolved for direct-HLS matches
+            controller.setEmbedMode(true)
             controller.updatePlayerView(pv)
 
             val engine = MatchExoPlayerEngine(
@@ -454,6 +452,7 @@ class PlayerActivity : AppCompatActivity() {
                     } else {
                         resolvedMatchServers = result.servers
                         activeMatchServerIdx = 0
+                        controller.setEmbedMode(false)
                         controller.setServers(result.servers, 0)
                         engine.playServer(result.servers[0])
                         // Probe HLS master playlists in the background (max 64KB each) to add "Server X HD" pills
@@ -1167,17 +1166,23 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
 
-        window.addFlags(
-            WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
-                WindowManager.LayoutParams.FLAG_FULLSCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_FULLSCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            )
+        }
 
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
             window.isStatusBarContrastEnforced = false
+            runCatching { window.decorView.systemGestureExclusionRects = emptyList() }
         }
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -1186,15 +1191,17 @@ class PlayerActivity : AppCompatActivity() {
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         insetsController.hide(WindowInsetsCompat.Type.systemBars())
 
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or View.SYSTEM_UI_FLAG_FULLSCREEN
-            )
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                )
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -1321,15 +1328,6 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-        if (isMatchPlayback && webEmbedManager != null && ev.actionMasked == MotionEvent.ACTION_DOWN) {
-            val controller = matchUiController
-            if (controller != null && !controller.isControllerVisible()) {
-                val topLeftZonePx = 72f * resources.displayMetrics.density
-                if (ev.x <= topLeftZonePx && ev.y <= topLeftZonePx) {
-                    controller.showController(focusActiveServer = false)
-                }
-            }
-        }
         return super.dispatchTouchEvent(ev)
     }
 

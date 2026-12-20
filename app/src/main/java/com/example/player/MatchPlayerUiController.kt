@@ -87,16 +87,22 @@ class MatchPlayerUiController(
 
     fun setEmbedMode(enabled: Boolean) {
         isEmbedMode = enabled
+        handler.removeCallbacks(hideHudRunnable)
+        hudGroup.animate().cancel()
+        ZenMotion.cancelViewZeroScale(hudGroup)
         if (enabled) {
+            isHudVisible = false
             controllerRoot.setOnClickListener(null)
             controllerRoot.isClickable = false
+            controllerRoot.visibility = View.GONE
+            hudGroup.visibility = View.GONE
             topBar.layoutParams = (topBar.layoutParams as ViewGroup.LayoutParams).apply {
                 width = ViewGroup.LayoutParams.WRAP_CONTENT
             }
             topBar.background = null
             hsvServers.visibility = View.GONE
-            showController(focusActiveServer = false)
         } else {
+            controllerRoot.visibility = View.VISIBLE
             controllerRoot.setOnClickListener(controllerRootClickListener)
             controllerRoot.isClickable = true
             topBar.layoutParams = (topBar.layoutParams as ViewGroup.LayoutParams).apply {
@@ -243,9 +249,10 @@ class MatchPlayerUiController(
     fun getActiveServerIndex(): Int = activeServerIndex
     fun getCurrentErrorDialog(): AlertDialog? = activeErrorDialog
 
-    fun isControllerVisible(): Boolean = isHudVisible && hudGroup.visibility == View.VISIBLE
+    fun isControllerVisible(): Boolean = !isEmbedMode && isHudVisible && controllerRoot.visibility == View.VISIBLE && hudGroup.visibility == View.VISIBLE
 
     fun showController(focusActiveServer: Boolean = true) {
+        if (isEmbedMode) return
         isHudVisible = true
         hudGroup.animate().cancel()
         val shouldFocus = focusActiveServer &&
@@ -372,18 +379,6 @@ class MatchPlayerUiController(
         }
 
         if (isEmbedMode) {
-            if (keyCode == KeyEvent.KEYCODE_MENU) {
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    if (isControllerVisible()) {
-                        hideController()
-                        onEmbedFocusReturnRequested?.invoke()
-                    } else {
-                        showController(focusActiveServer = false)
-                        btnBack.requestFocus()
-                    }
-                }
-                return true
-            }
             return false
         }
 

@@ -9,11 +9,11 @@
     android:clipChildren="false"
     android:clipToPadding="false"
     android:focusable="true"
-    android:minHeight="132dp"
+    android:minHeight="136dp"
     android:paddingStart="14dp"
-    android:paddingTop="14dp"
+    android:paddingTop="10dp"
     android:paddingEnd="14dp"
-    android:paddingBottom="14dp">
+    android:paddingBottom="10dp">
 
     <LinearLayout
         android:id="@+id/match_card_content"
@@ -38,13 +38,13 @@
 
             <ImageView
                 android:id="@+id/iv_match_home_logo"
-                android:layout_width="80dp"
-                android:layout_height="80dp"
+                android:layout_width="96dp"
+                android:layout_height="96dp"
                 android:layout_gravity="center"
                 android:adjustViewBounds="false"
                 android:contentDescription="@null"
                 android:cropToPadding="false"
-                android:padding="5dp"
+                android:padding="4dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_nav_matches" />
         </FrameLayout>
@@ -101,13 +101,13 @@
 
             <ImageView
                 android:id="@+id/iv_match_away_logo"
-                android:layout_width="80dp"
-                android:layout_height="80dp"
+                android:layout_width="96dp"
+                android:layout_height="96dp"
                 android:layout_gravity="center"
                 android:adjustViewBounds="false"
                 android:contentDescription="@null"
                 android:cropToPadding="false"
-                android:padding="5dp"
+                android:padding="4dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_nav_matches" />
         </FrameLayout>

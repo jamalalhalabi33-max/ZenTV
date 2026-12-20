@@ -199,11 +199,11 @@ class MatchesAdapter(
             ivAwayLogo.scaleType = ImageView.ScaleType.FIT_CENTER
             when (tier) {
                 LayoutTier.MOBILE_PORTRAIT -> {
-                    itemView.minimumHeight = dp(86f)
-                    itemView.setPadding(dp(6f), dp(10f), dp(6f), dp(10f))
+                    itemView.minimumHeight = dp(90f)
+                    itemView.setPadding(dp(5f), dp(8f), dp(5f), dp(8f))
                     lpCard?.setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
-                    val logoSize = dp(46f)
-                    val logoPad = dp(4f)
+                    val logoSize = dp(52f)
+                    val logoPad = dp(2f)
                     lpHome.width = logoSize
                     lpHome.height = logoSize
                     lpAway.width = logoSize
@@ -215,11 +215,11 @@ class MatchesAdapter(
                     lpCenter?.marginEnd = 0
                 }
                 LayoutTier.MOBILE_SHORT_LANDSCAPE -> {
-                    itemView.minimumHeight = dp(106f)
-                    itemView.setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+                    itemView.minimumHeight = dp(112f)
+                    itemView.setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
                     lpCard?.setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
-                    val logoSize = dp(66f)
-                    val logoPad = dp(4f)
+                    val logoSize = dp(82f)
+                    val logoPad = dp(3f)
                     lpHome.width = logoSize
                     lpHome.height = logoSize
                     lpAway.width = logoSize
@@ -231,11 +231,11 @@ class MatchesAdapter(
                     lpCenter?.marginEnd = 0
                 }
                 LayoutTier.STANDARD -> {
-                    itemView.minimumHeight = dp(132f)
-                    itemView.setPadding(dp(14f), dp(14f), dp(14f), dp(14f))
+                    itemView.minimumHeight = dp(136f)
+                    itemView.setPadding(dp(14f), dp(10f), dp(14f), dp(10f))
                     lpCard?.setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
-                    val logoSize = dp(80f)
-                    val logoPad = dp(5f)
+                    val logoSize = dp(96f)
+                    val logoPad = dp(4f)
                     lpHome.width = logoSize
                     lpHome.height = logoSize
                     lpAway.width = logoSize

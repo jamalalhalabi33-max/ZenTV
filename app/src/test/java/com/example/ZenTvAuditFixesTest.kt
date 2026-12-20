@@ -642,15 +642,17 @@ class ZenTvAuditFixesTest {
             "siiir.online",
             com.example.player.MatchWebEmbedViewManager.extractRegistrableDomain("912acsss8af382.siiir.online")
         )
-        assertTrue(com.example.player.MatchWebEmbedViewManager.isBlockedPromoHost("t.me"))
-        assertTrue(com.example.player.MatchWebEmbedViewManager.isBlockedPromoHost("telegram.me"))
-        assertFalse(com.example.player.MatchWebEmbedViewManager.isBlockedPromoHost("912acsss8af382.siiir.online"))
+        assertTrue(com.example.player.MatchWebEmbedViewManager.isBlockedAdOrPromoHost("t.me"))
+        assertTrue(com.example.player.MatchWebEmbedViewManager.isBlockedAdOrPromoHost("telegram.me"))
+        assertTrue(com.example.player.MatchWebEmbedViewManager.isBlockedAdOrPromoHost("doubleclick.net"))
+        assertFalse(com.example.player.MatchWebEmbedViewManager.isBlockedAdOrPromoHost("912acsss8af382.siiir.online"))
         assertTrue(com.example.player.MatchWebEmbedViewManager.EMBED_UI_ENHANCER_JS.contains("zen-fs-player"))
-        assertTrue(com.example.player.MatchWebEmbedViewManager.EMBED_UI_ENHANCER_JS.contains("sweepTelegramAds"))
+        assertTrue(com.example.player.MatchWebEmbedViewManager.EMBED_UI_ENHANCER_JS.contains("zen-hidden-ui"))
+        assertTrue(com.example.player.MatchWebEmbedViewManager.EMBED_UI_ENHANCER_JS.contains("sweepPromoNode"))
     }
 
     @Test
-    fun matchPlayerUiController_embedModePassesTouchesAndDpadToWebView() {
+    fun matchPlayerUiController_embedModeIsZeroUiAndPassesDpadToWebView() {
         val activity = org.robolectric.Robolectric.buildActivity(com.example.player.PlayerActivity::class.java)
             .create()
             .get()
@@ -668,23 +670,21 @@ class ZenTvAuditFixesTest {
         controller.setEmbedMode(true)
         assertTrue(controller.isEmbedMode())
         assertFalse(controllerRoot.isClickable)
-        val topBar = controllerRoot.findViewById<android.view.View>(com.example.R.id.match_top_bar)
+        assertEquals(android.view.View.GONE, controllerRoot.visibility)
+        assertFalse(controller.isControllerVisible())
+        val hudGroup = controllerRoot.findViewById<android.view.View>(com.example.R.id.match_hud_group)
         val hsv = controllerRoot.findViewById<android.view.View>(com.example.R.id.hsv_match_servers)
-        assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, topBar.layoutParams.width)
-        assertNull(topBar.background)
+        assertEquals(android.view.View.GONE, hudGroup.visibility)
         assertEquals(android.view.View.GONE, hsv.visibility)
 
-        // D-pad & Enter & Space must NOT be consumed in embed mode so WebView player controls work
+        // Zero-UI embed mode never shows HUD via showController or MENU key, and forwards D-pad/Enter/Space
+        controller.showController(focusActiveServer = true)
+        assertFalse(controller.isControllerVisible())
+        assertFalse(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MENU)))
+        assertFalse(controller.isControllerVisible())
         assertFalse(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)))
         assertFalse(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_CENTER)))
         assertFalse(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_SPACE)))
-
-        // MENU toggles the compact Back pill visibility
-        assertTrue(controller.isControllerVisible())
-        assertTrue(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MENU)))
-        assertFalse(controller.isControllerVisible())
-        assertTrue(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MENU)))
-        assertTrue(controller.isControllerVisible())
 
         // BACK exits immediately
         assertTrue(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK)))
