@@ -41,6 +41,7 @@ class MatchPlayerUiController(
     private val handler = Handler(Looper.getMainLooper())
 
     private val hudGroup: View = controllerRoot.findViewById(R.id.match_hud_group)
+    private val topBar: View = controllerRoot.findViewById(R.id.match_top_bar)
     private val btnBack: View = controllerRoot.findViewById(R.id.btn_match_back)
     private val hsvServers: HorizontalScrollView = controllerRoot.findViewById(R.id.hsv_match_servers)
     private val serversContainer: LinearLayout = controllerRoot.findViewById(R.id.ll_match_servers_container)
@@ -51,10 +52,18 @@ class MatchPlayerUiController(
     private var isHudVisible = true
     private var isBuffering = false
     private var isDialogOpen = false
+    private var isEmbedMode = false
     private var activeErrorDialog: AlertDialog? = null
+    var onEmbedFocusReturnRequested: (() -> Unit)? = null
+
+    private val controllerRootClickListener = View.OnClickListener {
+        if (!isEmbedMode) {
+            if (isHudVisible) hideController() else showController(focusActiveServer = false)
+        }
+    }
 
     private val hideHudRunnable = Runnable {
-        if (!isDialogOpen && servers.isNotEmpty()) {
+        if (!isDialogOpen && (servers.isNotEmpty() || isEmbedMode)) {
             hideController()
         }
     }
@@ -71,12 +80,34 @@ class MatchPlayerUiController(
         playerView.setOnClickListener {
             if (isHudVisible) hideController() else showController(focusActiveServer = false)
         }
-        controllerRoot.setOnClickListener {
-            if (isHudVisible) hideController() else showController(focusActiveServer = false)
-        }
+        controllerRoot.setOnClickListener(controllerRootClickListener)
 
         showController(focusActiveServer = false)
     }
+
+    fun setEmbedMode(enabled: Boolean) {
+        isEmbedMode = enabled
+        if (enabled) {
+            controllerRoot.setOnClickListener(null)
+            controllerRoot.isClickable = false
+            topBar.layoutParams = (topBar.layoutParams as ViewGroup.LayoutParams).apply {
+                width = ViewGroup.LayoutParams.WRAP_CONTENT
+            }
+            topBar.background = null
+            hsvServers.visibility = View.GONE
+            showController(focusActiveServer = false)
+        } else {
+            controllerRoot.setOnClickListener(controllerRootClickListener)
+            controllerRoot.isClickable = true
+            topBar.layoutParams = (topBar.layoutParams as ViewGroup.LayoutParams).apply {
+                width = ViewGroup.LayoutParams.MATCH_PARENT
+            }
+            topBar.setBackgroundResource(R.drawable.bg_vod_top_scrim)
+            hsvServers.visibility = View.VISIBLE
+        }
+    }
+
+    fun isEmbedMode(): Boolean = isEmbedMode
 
     fun updatePlayerView(newPlayerView: PlayerView) {
         this.playerView = newPlayerView
@@ -273,6 +304,7 @@ class MatchPlayerUiController(
 
     fun hideController() {
         if (isDialogOpen) return
+        val shouldRestoreEmbedFocus = isEmbedMode && btnBack.hasFocus()
         isHudVisible = false
         ZenMotion.cancelViewZeroScale(hudGroup)
         hudGroup.animate().cancel()
@@ -310,21 +342,25 @@ class MatchPlayerUiController(
             hudGroup.visibility = View.GONE
             hudGroup.alpha = 1f
         }
+        if (shouldRestoreEmbedFocus) {
+            onEmbedFocusReturnRequested?.invoke()
+        }
         handler.removeCallbacks(hideHudRunnable)
     }
 
     private fun resetHideTimer() {
         handler.removeCallbacks(hideHudRunnable)
-        if (isHudVisible && !isDialogOpen && !isBuffering && servers.isNotEmpty()) {
-            handler.postDelayed(hideHudRunnable, HUD_TIMEOUT_MS)
+        if (isHudVisible && !isDialogOpen && !isBuffering && (servers.isNotEmpty() || isEmbedMode)) {
+            val delayMs = if (isEmbedMode) EMBED_HUD_TIMEOUT_MS else HUD_TIMEOUT_MS
+            handler.postDelayed(hideHudRunnable, delayMs)
         }
     }
 
     /**
      * Handles TV D-pad & media keys:
      * - Pressing Back immediately exits and kills the match player.
-     * - Strictly blocks/consumes Pause, Play/Pause, Rewind, Fast-Forward, Next, Previous, Space.
-     * - Reveals top-left HUD and focuses active server pill when hidden.
+     * - In WebView embed mode, routes D-pad/Enter keys directly to WebView and uses MENU to toggle Back pill.
+     * - In ExoPlayer mode, blocks Pause/Rewind/Fast-Forward and reveals top-left HUD when hidden.
      */
     fun handleKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
@@ -335,7 +371,23 @@ class MatchPlayerUiController(
             return true
         }
 
-        // Strictly forbid pause, rewind, or fast-forward in Live Match player
+        if (isEmbedMode) {
+            if (keyCode == KeyEvent.KEYCODE_MENU) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    if (isControllerVisible()) {
+                        hideController()
+                        onEmbedFocusReturnRequested?.invoke()
+                    } else {
+                        showController(focusActiveServer = false)
+                        btnBack.requestFocus()
+                    }
+                }
+                return true
+            }
+            return false
+        }
+
+        // Strictly forbid pause, rewind, or fast-forward in Live Match ExoPlayer mode
         when (keyCode) {
             KeyEvent.KEYCODE_MEDIA_PAUSE,
             KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
@@ -384,5 +436,6 @@ class MatchPlayerUiController(
 
     companion object {
         private const val HUD_TIMEOUT_MS = 4500L
+        private const val EMBED_HUD_TIMEOUT_MS = 3500L
     }
 }

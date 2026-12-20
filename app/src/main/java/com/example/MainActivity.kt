@@ -7204,7 +7204,8 @@ class MainActivity : FragmentActivity() {
                 context = this,
                 watchUrl = match.watchUrl,
                 externalMatchId = match.externalMatchId,
-                title = title
+                title = title,
+                matchCardId = match.id
             )
         } catch (e: Exception) {
             Log.w("ZenTV", "Match launch failed: ${e.message}")

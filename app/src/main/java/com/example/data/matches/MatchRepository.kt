@@ -55,11 +55,13 @@ object MatchRepository {
 
     suspend fun resolveMatchStreams(
         watchUrl: String,
-        externalMatchId: String = ""
+        externalMatchId: String = "",
+        matchCardId: String = ""
     ): MatchStreamResult = withContext(Dispatchers.IO) {
         MatchStreamResolver.resolveWithFinalUrl(
             watchUrl = watchUrl,
             externalMatchId = externalMatchId,
+            matchCardId = matchCardId,
             pageFetcher = { url, referer -> fetchPage(url, referer) }
         )
     }
@@ -799,6 +801,7 @@ object MatchStreamResolver {
     internal suspend fun resolveWithFinalUrl(
         watchUrl: String,
         externalMatchId: String,
+        matchCardId: String = "",
         pageFetcher: suspend (url: String, referer: String) -> MatchRepository.FetchedPage
     ): MatchStreamResult {
         if (watchUrl.isBlank()) {
@@ -812,19 +815,36 @@ object MatchStreamResolver {
         val normalizedWatchUrl = if (watchUrl.startsWith("http", ignoreCase = true)) {
             watchUrl
         } else {
-            MatchRepository.BASE_URL.trimEnd('/') + "/" + watchUrl.trimStart('/')
+            MatchRepository.BASE_ORIGIN.trimEnd('/') + "/" + watchUrl.trimStart('/')
         }
 
         return try {
             val matchId = externalMatchId.ifBlank { null }
                 ?: MatchHtmlParser.extractExternalMatchId(normalizedWatchUrl)
 
-            // On siretv.net, /api/board swaps a match's href from /matches/<slug> to the live stream URL
-            // once the stream opens (~30 min before kickoff). Check it before loading the HTML page.
             var effectiveWatchUrl = normalizedWatchUrl
+
+            // If user clicked a match card cached just before kickoff (`fabor-tv.to/matches/...`),
+            // check the live fabor5 listing once to grab its updated `kora-live.app` stream link.
+            if (matchCardId.isNotBlank() &&
+                normalizedWatchUrl.contains("fabor-tv.to/matches/", ignoreCase = true)
+            ) {
+                val freshHref = runCatching {
+                    val boardHtml = pageFetcher(MatchRepository.BASE_URL, MatchRepository.BASE_ORIGIN).body
+                    MatchHtmlParser.parseTodayMatches(boardHtml)
+                        .firstOrNull { it.id == matchCardId }
+                        ?.watchUrl
+                        ?.takeIf { it.isNotBlank() && !it.contains("fabor-tv.to/matches/", ignoreCase = true) }
+                }.getOrNull()
+                if (!freshHref.isNullOrBlank()) {
+                    effectiveWatchUrl = freshHref
+                }
+            }
+
+            // Legacy siretv.net /api/board swap if watchUrl points to siretv.net/matches/
             if (matchId != null &&
                 matchId.all { it.isDigit() } &&
-                normalizedWatchUrl.contains("siretv.net/matches/", ignoreCase = true)
+                effectiveWatchUrl.contains("siretv.net/matches/", ignoreCase = true)
             ) {
                 val liveHref = runCatching {
                     val boardUrl = "${MatchRepository.BOARD_API_URL}?d=${System.currentTimeMillis()}"
@@ -835,12 +855,17 @@ object MatchStreamResolver {
                     effectiveWatchUrl = if (liveHref.startsWith("http", ignoreCase = true)) {
                         liveHref
                     } else {
-                        MatchRepository.BASE_URL.trimEnd('/') + "/" + liveHref.trimStart('/')
+                        "https://siretv.net/" + liveHref.trimStart('/')
                     }
                 }
             }
 
-            val hop1 = pageFetcher(effectiveWatchUrl, MatchRepository.BASE_URL)
+            val firstReferer = if (effectiveWatchUrl.contains("siretv.net", ignoreCase = true)) {
+                "https://siretv.net/"
+            } else {
+                MatchRepository.BASE_URL
+            }
+            val hop1 = pageFetcher(effectiveWatchUrl, firstReferer)
             val hop1Url = hop1.finalUrl.ifBlank { effectiveWatchUrl }
             val hop1Html = hop1.body
             // Prefer query/path stream ID from the final redirected URL or live href (`?match=4750744` / `?m=4750744`) over card `data-mid` (`70542`).
@@ -929,6 +954,15 @@ object MatchStreamResolver {
                 )
             }
 
+            if (shouldLoadDirectlyInEmbedView(playerSrc)) {
+                return MatchStreamResult(
+                    servers = emptyList(),
+                    watchUrl = effectiveWatchUrl,
+                    embedUrl = playerSrc,
+                    embedReferer = wrapperUrl
+                )
+            }
+
             val playerPage = pageFetcher(playerSrc, wrapperUrl)
             val effectivePlayerUrl = playerPage.finalUrl.ifBlank { playerSrc }
             val playerHtml = playerPage.body
@@ -965,10 +999,16 @@ object MatchStreamResolver {
                 MatchStreamResult(
                     servers = emptyList(),
                     watchUrl = effectiveWatchUrl,
-                    errorMessage = "No live servers available for this match yet."
+                    embedUrl = effectivePlayerUrl,
+                    embedReferer = wrapperUrl
                 )
             } else {
-                MatchStreamResult(servers = servers, watchUrl = effectiveWatchUrl)
+                MatchStreamResult(
+                    servers = servers,
+                    watchUrl = effectiveWatchUrl,
+                    embedUrl = effectivePlayerUrl,
+                    embedReferer = wrapperUrl
+                )
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
@@ -1000,6 +1040,13 @@ object MatchStreamResolver {
         val pathMid = PATH_MID_REGEX.find(watchHtml)?.groupValues?.get(1) ?: ".html?match="
 
         return "https://$playerHost$pathPrefix$pid$pathMid${URLEncoder.encode(m, "UTF-8")}"
+    }
+
+    internal fun shouldLoadDirectlyInEmbedView(playerSrc: String): Boolean {
+        val lower = playerSrc.lowercase(Locale.US)
+        return lower.contains("siiir.online") ||
+            lower.contains("playerv5") ||
+            lower.contains("playervv5")
     }
 
     internal fun extractRelativeRedirectUrl(currentUrl: String, html: String): String? {

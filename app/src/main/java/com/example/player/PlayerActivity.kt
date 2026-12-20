@@ -17,6 +17,7 @@ import android.util.Log
 import android.util.Rational
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
@@ -69,6 +70,7 @@ class PlayerActivity : AppCompatActivity() {
     private var afrHelper: AutoFrameRateHelper? = null
     private var vodUiController: VodPlayerUiController? = null
     private var matchUiController: MatchPlayerUiController? = null
+    private var webEmbedManager: MatchWebEmbedViewManager? = null
 
     @androidx.annotation.VisibleForTesting
     internal fun getVodUiController(): VodPlayerUiController? = vodUiController
@@ -84,6 +86,9 @@ class PlayerActivity : AppCompatActivity() {
 
     @androidx.annotation.VisibleForTesting
     internal fun getMatchEngine(): MatchExoPlayerEngine? = matchEngine
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getWebEmbedManager(): MatchWebEmbedViewManager? = webEmbedManager
 
     @androidx.annotation.VisibleForTesting
     internal fun getVodPlayerView(): PlayerView? = vodPlayerView
@@ -115,6 +120,7 @@ class PlayerActivity : AppCompatActivity() {
     private var activeExternalSubUrl: String? = null
     private var activeMatchWatchUrl: String = ""
     private var activeMatchExternalId: String = ""
+    private var activeMatchCardId: String = ""
     private var resolvedMatchServers: List<MatchServer> = emptyList()
     private var activeMatchServerIdx: Int = 0
     private var matchResolveJob: Job? = null
@@ -238,6 +244,7 @@ class PlayerActivity : AppCompatActivity() {
             val watchUrl = targetIntent?.getStringExtra(EXTRA_MATCH_WATCH_URL)?.trim().orEmpty()
                 .ifBlank { targetIntent?.dataString.orEmpty() }
             val extId = targetIntent?.getStringExtra(EXTRA_MATCH_EXTERNAL_ID)?.trim().orEmpty()
+            val cardId = targetIntent?.getStringExtra(EXTRA_MATCH_CARD_ID)?.trim().orEmpty()
             if (watchUrl.isBlank()) {
                 Log.e(tag, "Invalid match URL")
                 finish()
@@ -245,6 +252,7 @@ class PlayerActivity : AppCompatActivity() {
             }
             activeMatchWatchUrl = watchUrl
             activeMatchExternalId = extId
+            activeMatchCardId = cardId
             resolvedMatchServers = emptyList()
             activeMatchServerIdx = 0
             activeRecoveryTier = 0
@@ -344,6 +352,10 @@ class PlayerActivity : AppCompatActivity() {
                     onClosePlayer = { closeAndFinishPlayer() }
                 ).also { matchUiController = it }
             }
+            controller.onEmbedFocusReturnRequested = {
+                webEmbedManager?.getFocusableView()?.requestFocus()
+            }
+            controller.setEmbedMode(false)
             controller.updatePlayerView(pv)
 
             val engine = MatchExoPlayerEngine(
@@ -417,10 +429,19 @@ class PlayerActivity : AppCompatActivity() {
                 try {
                     val result = MatchRepository.resolveMatchStreams(
                         watchUrl = watchUrl,
-                        externalMatchId = externalMatchId
+                        externalMatchId = externalMatchId,
+                        matchCardId = activeMatchCardId
                     )
                     if (isFinishing || isDestroyed) return@launch
                     if (result.servers.isEmpty()) {
+                        val embedUrl = result.embedUrl?.takeIf { it.isNotBlank() }
+                        if (embedUrl != null) {
+                            startMatchWebEmbed(
+                                embedUrl = embedUrl,
+                                referer = result.embedReferer.ifBlank { result.watchUrl }
+                            )
+                            return@launch
+                        }
                         val reason = result.errorMessage?.takeIf { it.isNotBlank() }
                             ?: "No playable stream servers found for this match."
                         Log.w(tag, "Match resolve returned 0 servers for $watchUrl: $reason")
@@ -469,7 +490,48 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun startMatchWebEmbed(embedUrl: String, referer: String) {
+        val container = rootContainer ?: return
+        val controller = matchUiController ?: return
+        matchHdExpandJob?.cancel()
+        matchHdExpandJob = null
+
+        // Release ExoPlayer & PlayerView BEFORE attaching WebView so low-end TVs never contend for hardware codecs
+        vodPlayerView?.let { oldPv ->
+            oldPv.player = null
+            container.removeView(oldPv)
+        }
+        vodPlayerView = null
+        matchEngine?.release()
+        matchEngine = null
+
+        controller.setEmbedMode(true)
+        controller.setConnecting(true)
+
+        val manager = webEmbedManager ?: MatchWebEmbedViewManager(
+            context = this,
+            container = container,
+            onPageReady = {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        matchUiController?.setConnecting(false)
+                    }
+                }
+            },
+            onRendererDied = {
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        closeAndFinishPlayer()
+                    }
+                }
+            }
+        ).also { webEmbedManager = it }
+        manager.attachAndLoad(embedUrl = embedUrl, referer = referer)
+    }
+
     private fun releaseActiveMatchEngineOnly(container: FrameLayout, keepUiController: Boolean) {
+        webEmbedManager?.release()
+        webEmbedManager = null
         if (!keepUiController) {
             matchUiController?.release()
             matchUiController = null
@@ -954,6 +1016,8 @@ class PlayerActivity : AppCompatActivity() {
         matchResolveJob = null
         matchHdExpandJob?.cancel()
         matchHdExpandJob = null
+        webEmbedManager?.release()
+        webEmbedManager = null
         matchUiController?.release()
         matchUiController = null
         matchEngine?.release()
@@ -1256,6 +1320,19 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (isMatchPlayback && webEmbedManager != null && ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            val controller = matchUiController
+            if (controller != null && !controller.isControllerVisible()) {
+                val topLeftZonePx = 72f * resources.displayMetrics.density
+                if (ev.x <= topLeftZonePx && ev.y <= topLeftZonePx) {
+                    controller.showController(focusActiveServer = false)
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val mController = matchUiController
         if (isMatchPlayback && mController != null) {
@@ -1348,6 +1425,21 @@ class PlayerActivity : AppCompatActivity() {
         super.onStart()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (isMatchPlayback) {
+            webEmbedManager?.onResume()
+        }
+    }
+
+    override fun onPause() {
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        if (!inPip && isMatchPlayback) {
+            webEmbedManager?.onPause()
+        }
+        super.onPause()
+    }
+
     override fun onStop() {
         super.onStop()
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
@@ -1379,6 +1471,8 @@ class PlayerActivity : AppCompatActivity() {
         runCatching { afrHelper?.restore() }
         runCatching { fallbackErrorDialog?.dismiss() }
         fallbackErrorDialog = null
+        webEmbedManager?.release()
+        webEmbedManager = null
         matchUiController?.release()
         matchUiController = null
         matchEngine?.release()
@@ -1419,6 +1513,7 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_IS_MATCH = "extra_is_match"
         const val EXTRA_MATCH_WATCH_URL = "extra_match_watch_url"
         const val EXTRA_MATCH_EXTERNAL_ID = "extra_match_external_id"
+        const val EXTRA_MATCH_CARD_ID = "extra_match_card_id"
 
         private val URL_EXTRACT_REGEX =
             Regex("""(https?|rtmps?|rtsp|mms|mmsh|udp|rtp|content|file)://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
@@ -1452,13 +1547,17 @@ class PlayerActivity : AppCompatActivity() {
             context: Context,
             watchUrl: String,
             externalMatchId: String,
-            title: String
+            title: String,
+            matchCardId: String = ""
         ) {
             val intent = Intent(context, PlayerActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 putExtra(EXTRA_IS_MATCH, true)
                 putExtra(EXTRA_MATCH_WATCH_URL, watchUrl)
                 putExtra(EXTRA_MATCH_EXTERNAL_ID, externalMatchId)
+                if (matchCardId.isNotBlank()) {
+                    putExtra(EXTRA_MATCH_CARD_ID, matchCardId)
+                }
                 if (title.isNotBlank()) {
                     putExtra(EXTRA_TITLE, title)
                 }

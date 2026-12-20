@@ -95,5 +95,7 @@ data class MatchServer(
 data class MatchStreamResult(
     val servers: List<MatchServer>,
     val watchUrl: String,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val embedUrl: String? = null,
+    val embedReferer: String = ""
 )

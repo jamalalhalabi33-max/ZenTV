@@ -596,4 +596,91 @@ class ZenTvAuditFixesTest {
         }
         assertTrue("Impulse peak should reach near 1.0, got $peak", peak >= 0.96f)
     }
+
+    @Test
+    fun embedResolution_skipsFetchingPlayerV5_andUpgradesStaleMatchCardUrl() = kotlinx.coroutines.runBlocking {
+        val fetchedUrls = mutableListOf<String>()
+        val embedSrc = "https://912acsss8af382.siiir.online/playerv5.php?match=4741942&key=298a5fb08863d3e7ec37e2ded1df0ee3"
+        val wrapperUrl = "https://n2.sirtv.info/hard/2908c7d4425d87350.html?match=4741942"
+        val faborBoardHtml = """
+            <div class="AY_Match live" id="m-991" data-start="2026-12-20 15:00:00+01:00">
+              <div class="AY_Inner">
+                <div class='MT_Team TM1'><div class="TM_Logo"><img src="https://fabor-tv.to/a.webp"/></div><div class="TM_Name">Crystal Palace</div></div>
+                <div class="MT_Data"><span class='MT_Time'><span>15:00</span></span><div class='MT_Stat'>مباشر</div></div>
+                <div class='MT_Team TM2'><div class="TM_Logo"><img src="https://fabor-tv.to/b.webp"/></div><div class="TM_Name">Sunderland</div></div>
+              </div>
+              <a href="https://fabortvto.kora-live.app/?m=4741942&p=87350"><div class='MT_Mask'></div></a>
+            </div>
+        """.trimIndent()
+
+        val result = MatchStreamResolver.resolveWithFinalUrl(
+            watchUrl = "https://fabor-tv.to/matches/watch-crystal-palace-vs-sunderland/",
+            externalMatchId = "",
+            matchCardId = "m-991"
+        ) { url, _ ->
+            fetchedUrls.add(url)
+            when (url) {
+                MatchRepository.BASE_URL -> MatchRepository.FetchedPage(url, faborBoardHtml)
+                "https://fabortvto.kora-live.app/?m=4741942&p=87350" -> MatchRepository.FetchedPage(
+                    finalUrl = wrapperUrl,
+                    body = """<iframe id="player"></iframe><script>window.__playerSrc = '$embedSrc';</script>"""
+                )
+                else -> error("Must not fetch protected embed script URL: $url")
+            }
+        }
+
+        assertTrue(fetchedUrls.none { it.contains("playerv5") || it.contains("siiir.online") })
+        assertTrue(result.servers.isEmpty())
+        assertEquals(embedSrc, result.embedUrl)
+        assertEquals(wrapperUrl, result.embedReferer)
+        assertEquals("https://fabortvto.kora-live.app/?m=4741942&p=87350", result.watchUrl)
+        assertEquals(
+            "siiir.online",
+            com.example.player.MatchWebEmbedViewManager.extractRegistrableDomain("912acsss8af382.siiir.online")
+        )
+    }
+
+    @Test
+    fun matchPlayerUiController_embedModePassesTouchesAndDpadToWebView() {
+        val activity = org.robolectric.Robolectric.buildActivity(com.example.player.PlayerActivity::class.java)
+            .create()
+            .get()
+        val pv = androidx.media3.ui.PlayerView(activity)
+        val controllerRoot = activity.layoutInflater.inflate(com.example.R.layout.view_match_controller, null)
+        var closeCalls = 0
+        val controller = com.example.player.MatchPlayerUiController(
+            activity = activity,
+            playerView = pv,
+            controllerRoot = controllerRoot,
+            onServerSelected = { _, _ -> },
+            onClosePlayer = { closeCalls++ }
+        )
+
+        controller.setEmbedMode(true)
+        assertTrue(controller.isEmbedMode())
+        assertFalse(controllerRoot.isClickable)
+        val topBar = controllerRoot.findViewById<android.view.View>(com.example.R.id.match_top_bar)
+        val hsv = controllerRoot.findViewById<android.view.View>(com.example.R.id.hsv_match_servers)
+        assertEquals(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, topBar.layoutParams.width)
+        assertNull(topBar.background)
+        assertEquals(android.view.View.GONE, hsv.visibility)
+
+        // D-pad & Enter & Space must NOT be consumed in embed mode so WebView player controls work
+        assertFalse(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_RIGHT)))
+        assertFalse(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_CENTER)))
+        assertFalse(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_SPACE)))
+
+        // MENU toggles the compact Back pill visibility
+        assertTrue(controller.isControllerVisible())
+        assertTrue(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MENU)))
+        assertFalse(controller.isControllerVisible())
+        assertTrue(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_MENU)))
+        assertTrue(controller.isControllerVisible())
+
+        // BACK exits immediately
+        assertTrue(controller.handleKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_BACK)))
+        assertEquals(1, closeCalls)
+
+        controller.release()
+    }
 }
