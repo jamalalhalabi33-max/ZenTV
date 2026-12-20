@@ -5,6 +5,7 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Color
 import android.os.Build
 import android.view.View
 import android.view.Window
@@ -52,15 +53,20 @@ object MobileScreenHelper {
 
     fun applySplashImmersive(window: Window?) {
         if (window == null) return
-        applyImmersiveWindowInternal(window)
+        applyImmersiveWindowInternal(window, hideNavigationBar = false)
     }
 
     fun applyImmersiveFullscreen(window: Window?, context: Context) {
         if (window == null || isTelevisionDevice(context)) return
-        applyImmersiveWindowInternal(window)
+        applyImmersiveWindowInternal(window, hideNavigationBar = false)
     }
 
-    private fun applyImmersiveWindowInternal(window: Window) {
+    fun applyPlayerImmersiveFullscreen(window: Window?, context: Context) {
+        if (window == null || isTelevisionDevice(context)) return
+        applyImmersiveWindowInternal(window, hideNavigationBar = true)
+    }
+
+    private fun applyImmersiveWindowInternal(window: Window, hideNavigationBar: Boolean) {
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -77,22 +83,52 @@ object MobileScreenHelper {
             }
         }
 
+        @Suppress("DEPRECATION")
+        window.clearFlags(
+            WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS or
+                WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION
+        )
+        @Suppress("DEPRECATION")
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.TRANSPARENT
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+            window.isStatusBarContrastEnforced = false
+        }
+
         val decorView = window.decorView
         val controller = WindowCompat.getInsetsController(window, decorView)
         controller.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+
+        if (hideNavigationBar) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.hide(WindowInsetsCompat.Type.statusBars())
+            controller.show(WindowInsetsCompat.Type.navigationBars())
+        }
 
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             @Suppress("DEPRECATION")
-            decorView.systemUiVisibility = (
+            decorView.systemUiVisibility = if (hideNavigationBar) {
                 View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
                     View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
                     View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
                     View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
                     View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                     View.SYSTEM_UI_FLAG_FULLSCREEN
-                )
+            } else {
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                    View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                    View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION or
+                    View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                    View.SYSTEM_UI_FLAG_FULLSCREEN
+            }
         }
     }
 
@@ -110,9 +146,8 @@ object MobileScreenHelper {
                 maxOf(cutout.bottom, ime.bottom)
             )
 
-            val barsVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars()) ||
-                insets.isVisible(WindowInsetsCompat.Type.navigationBars())
-            if (ime.bottom == 0 && barsVisible && !rehideScheduled) {
+            val statusBarVisible = insets.isVisible(WindowInsetsCompat.Type.statusBars())
+            if (ime.bottom == 0 && statusBarVisible && !rehideScheduled) {
                 rehideScheduled = true
                 view.post {
                     rehideScheduled = false

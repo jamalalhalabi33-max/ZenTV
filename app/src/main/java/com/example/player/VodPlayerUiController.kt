@@ -880,7 +880,7 @@ class VodPlayerUiController(
             .setNegativeButton("Close") { d, _ -> d.dismiss() }
             .setOnDismissListener {
                 isDialogOpen = false
-                MobileScreenHelper.applyImmersiveFullscreen(activity.window, activity)
+                MobileScreenHelper.applyPlayerImmersiveFullscreen(activity.window, activity)
                 resetHideTimer()
             }
             .create()
@@ -889,7 +889,7 @@ class VodPlayerUiController(
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { win ->
             win.setBackgroundDrawableResource(R.drawable.bg_dialog)
-            MobileScreenHelper.applyImmersiveFullscreen(win, activity)
+            MobileScreenHelper.applyPlayerImmersiveFullscreen(win, activity)
             val dm = activity.resources.displayMetrics
             val targetW = minOf((440 * dm.density).toInt(), (dm.widthPixels * 0.88f).toInt())
             win.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT)
