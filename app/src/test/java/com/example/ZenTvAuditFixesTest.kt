@@ -564,6 +564,10 @@ class ZenTvAuditFixesTest {
             assertEquals("Away logo must be square for $tier", awayIv.layoutParams.width, awayIv.layoutParams.height)
             assertEquals("Home & away logo sizes must match for $tier", homeIv.layoutParams.width, awayIv.layoutParams.width)
             assertEquals("Home & away logo padding must match for $tier", homeIv.paddingLeft, awayIv.paddingLeft)
+            val homeSlotLp = (homeIv.parent as android.view.View).layoutParams as android.widget.LinearLayout.LayoutParams
+            val awaySlotLp = (awayIv.parent as android.view.View).layoutParams as android.widget.LinearLayout.LayoutParams
+            assertEquals("Home slot weight must equal 1f for $tier", 1f, homeSlotLp.weight, 0.001f)
+            assertEquals("Away slot weight must equal 1f for $tier", 1f, awaySlotLp.weight, 0.001f)
         }
     }
 
@@ -638,6 +642,11 @@ class ZenTvAuditFixesTest {
             "siiir.online",
             com.example.player.MatchWebEmbedViewManager.extractRegistrableDomain("912acsss8af382.siiir.online")
         )
+        assertTrue(com.example.player.MatchWebEmbedViewManager.isBlockedPromoHost("t.me"))
+        assertTrue(com.example.player.MatchWebEmbedViewManager.isBlockedPromoHost("telegram.me"))
+        assertFalse(com.example.player.MatchWebEmbedViewManager.isBlockedPromoHost("912acsss8af382.siiir.online"))
+        assertTrue(com.example.player.MatchWebEmbedViewManager.EMBED_UI_ENHANCER_JS.contains("zen-fs-player"))
+        assertTrue(com.example.player.MatchWebEmbedViewManager.EMBED_UI_ENHANCER_JS.contains("sweepTelegramAds"))
     }
 
     @Test

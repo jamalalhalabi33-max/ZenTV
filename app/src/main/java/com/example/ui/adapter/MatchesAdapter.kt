@@ -195,28 +195,30 @@ class MatchesAdapter(
 
             ivHomeLogo.cropToPadding = false
             ivAwayLogo.cropToPadding = false
+            ivHomeLogo.scaleType = ImageView.ScaleType.FIT_CENTER
+            ivAwayLogo.scaleType = ImageView.ScaleType.FIT_CENTER
             when (tier) {
                 LayoutTier.MOBILE_PORTRAIT -> {
-                    itemView.minimumHeight = dp(88f)
+                    itemView.minimumHeight = dp(86f)
                     itemView.setPadding(dp(6f), dp(10f), dp(6f), dp(10f))
                     lpCard?.setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
-                    val logoSize = dp(52f)
-                    val logoPad = dp(3f)
+                    val logoSize = dp(46f)
+                    val logoPad = dp(4f)
                     lpHome.width = logoSize
                     lpHome.height = logoSize
                     lpAway.width = logoSize
                     lpAway.height = logoSize
                     ivHomeLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
                     ivAwayLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
-                    lpCenter?.width = dp(50f)
-                    lpCenter?.marginStart = dp(2f)
-                    lpCenter?.marginEnd = dp(2f)
+                    lpCenter?.width = dp(44f)
+                    lpCenter?.marginStart = 0
+                    lpCenter?.marginEnd = 0
                 }
                 LayoutTier.MOBILE_SHORT_LANDSCAPE -> {
-                    itemView.minimumHeight = dp(108f)
+                    itemView.minimumHeight = dp(106f)
                     itemView.setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
                     lpCard?.setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
-                    val logoSize = dp(68f)
+                    val logoSize = dp(66f)
                     val logoPad = dp(4f)
                     lpHome.width = logoSize
                     lpHome.height = logoSize
@@ -224,25 +226,25 @@ class MatchesAdapter(
                     lpAway.height = logoSize
                     ivHomeLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
                     ivAwayLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
-                    lpCenter?.width = dp(68f)
-                    lpCenter?.marginStart = dp(4f)
-                    lpCenter?.marginEnd = dp(4f)
+                    lpCenter?.width = dp(54f)
+                    lpCenter?.marginStart = 0
+                    lpCenter?.marginEnd = 0
                 }
                 LayoutTier.STANDARD -> {
-                    itemView.minimumHeight = dp(134f)
-                    itemView.setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
+                    itemView.minimumHeight = dp(132f)
+                    itemView.setPadding(dp(14f), dp(14f), dp(14f), dp(14f))
                     lpCard?.setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
-                    val logoSize = dp(84f)
-                    val logoPad = dp(4f)
+                    val logoSize = dp(80f)
+                    val logoPad = dp(5f)
                     lpHome.width = logoSize
                     lpHome.height = logoSize
                     lpAway.width = logoSize
                     lpAway.height = logoSize
                     ivHomeLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
                     ivAwayLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
-                    lpCenter?.width = dp(84f)
-                    lpCenter?.marginStart = dp(6f)
-                    lpCenter?.marginEnd = dp(6f)
+                    lpCenter?.width = dp(64f)
+                    lpCenter?.marginStart = 0
+                    lpCenter?.marginEnd = 0
                 }
             }
             if (lpCard != null) itemView.layoutParams = lpCard

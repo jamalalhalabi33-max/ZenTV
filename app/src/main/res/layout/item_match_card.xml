@@ -6,11 +6,13 @@
     android:layout_margin="6dp"
     android:background="@drawable/bg_match_card_upcoming"
     android:clickable="false"
+    android:clipChildren="false"
+    android:clipToPadding="false"
     android:focusable="true"
-    android:minHeight="134dp"
-    android:paddingStart="16dp"
+    android:minHeight="132dp"
+    android:paddingStart="14dp"
     android:paddingTop="14dp"
-    android:paddingEnd="16dp"
+    android:paddingEnd="14dp"
     android:paddingBottom="14dp">
 
     <LinearLayout
@@ -24,35 +26,35 @@
         android:gravity="center"
         android:orientation="horizontal">
 
-        <Space
+        <!-- Left half: centers home logo equidistantly between card left edge and center text -->
+        <FrameLayout
+            android:id="@+id/match_home_slot"
             android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="1.15" />
-
-        <ImageView
-            android:id="@+id/iv_match_home_logo"
-            android:layout_width="84dp"
-            android:layout_height="84dp"
-            android:layout_gravity="center_vertical"
-            android:contentDescription="@null"
-            android:cropToPadding="false"
-            android:padding="4dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_nav_matches" />
-
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="0.85" />
-
-        <!-- VERTICALLY CENTERED VS / FINAL SCORE / 24H KICKOFF CLOCK (SYMMETRIC FIXED CENTER COLUMN) -->
-        <LinearLayout
-            android:id="@+id/match_center_column"
-            android:layout_width="84dp"
             android:layout_height="wrap_content"
             android:layout_gravity="center_vertical"
-            android:layout_marginStart="6dp"
-            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:clipChildren="false"
+            android:clipToPadding="false">
+
+            <ImageView
+                android:id="@+id/iv_match_home_logo"
+                android:layout_width="80dp"
+                android:layout_height="80dp"
+                android:layout_gravity="center"
+                android:adjustViewBounds="false"
+                android:contentDescription="@null"
+                android:cropToPadding="false"
+                android:padding="5dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_nav_matches" />
+        </FrameLayout>
+
+        <!-- Center VS / Final Score / 24h Kickoff Clock -->
+        <LinearLayout
+            android:id="@+id/match_center_column"
+            android:layout_width="64dp"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
             android:gravity="center"
             android:orientation="vertical">
 
@@ -87,26 +89,28 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <Space
+        <!-- Right half: centers away logo equidistantly between center text and card right edge -->
+        <FrameLayout
+            android:id="@+id/match_away_slot"
             android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="0.85" />
-
-        <ImageView
-            android:id="@+id/iv_match_away_logo"
-            android:layout_width="84dp"
-            android:layout_height="84dp"
+            android:layout_height="wrap_content"
             android:layout_gravity="center_vertical"
-            android:contentDescription="@null"
-            android:cropToPadding="false"
-            android:padding="4dp"
-            android:scaleType="fitCenter"
-            android:src="@drawable/ic_nav_matches" />
+            android:layout_weight="1"
+            android:clipChildren="false"
+            android:clipToPadding="false">
 
-        <Space
-            android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="1.15" />
+            <ImageView
+                android:id="@+id/iv_match_away_logo"
+                android:layout_width="80dp"
+                android:layout_height="80dp"
+                android:layout_gravity="center"
+                android:adjustViewBounds="false"
+                android:contentDescription="@null"
+                android:cropToPadding="false"
+                android:padding="5dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_nav_matches" />
+        </FrameLayout>
 
     </LinearLayout>
 
