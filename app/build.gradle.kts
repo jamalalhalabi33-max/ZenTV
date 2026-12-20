@@ -1,11 +1,9 @@
-import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
-
 plugins {
   alias(libs.plugins.android.application)
   // alias(libs.plugins.kotlin.compose)
   // alias(libs.plugins.google.devtools.ksp)
   alias(libs.plugins.secrets)
-  alias(libs.plugins.google.services)
+  // alias(libs.plugins.google.services)
 }
 
 android {
@@ -16,8 +14,8 @@ android {
     applicationId = "com.zen.tv"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = (project.findProperty("versionCodeOverride") as String?)?.toIntOrNull() ?: 1
+    versionName = (project.findProperty("versionNameOverride") as String?)?.takeIf { it.isNotBlank() } ?: "1.0"
     buildConfigField("boolean", "RUST_BACKEND_ENABLED", "false")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -43,7 +41,11 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
+      isShrinkResources = true
+      ndk {
+        abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+      }
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
@@ -71,10 +73,7 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
 }
-
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
 
 // APK Size & TV Optimization: Only lightweight, high-performance dependencies needed for ZenTV
 dependencies {
@@ -82,7 +81,7 @@ dependencies {
   implementation(libs.androidx.appcompat)
   implementation(libs.google.material)
   implementation(libs.androidx.recyclerview)
-  implementation(libs.androidx.leanback)
+  // implementation(libs.androidx.leanback)
   implementation(libs.androidx.paging.runtime.ktx)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
@@ -96,10 +95,10 @@ dependencies {
   implementation(libs.androidx.media3.datasource.okhttp)
   implementation(libs.androidx.media3.ui)
   implementation(libs.jellyfin.media3.ffmpeg)
-  implementation(platform(libs.firebase.bom))
-  implementation(libs.firebase.ai)
-  implementation(libs.firebase.appcheck.recaptcha)
-  implementation(libs.firebase.appcheck.debug)
+  // implementation(platform(libs.firebase.bom))
+  // implementation(libs.firebase.ai)
+  // implementation(libs.firebase.appcheck.recaptcha)
+  // implementation(libs.firebase.appcheck.debug)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
   testImplementation(libs.junit)

@@ -1529,15 +1529,6 @@ class ZeroStreamEngine(
 
         private val CODEC_NAME_REGEX = Regex("""Decoder(?:\s+init)?\s+failed:\s*([^\s,]+)""", RegexOption.IGNORE_CASE)
 
-        private val liveConnectionPool by lazy {
-            ConnectionPool(8, 15, TimeUnit.SECONDS)
-        }
-        private val liveDispatcher by lazy {
-            Dispatcher().apply {
-                maxRequests = 32
-                maxRequestsPerHost = 16
-            }
-        }
         internal data class LiveBufferConfig(
             val minBufferMs: Int,
             val maxBufferMs: Int,
@@ -1555,8 +1546,8 @@ class ZeroStreamEngine(
                 isTvDevice && constrainedHeap -> LiveBufferConfig(
                     minBufferMs = 8_000,
                     maxBufferMs = 16_000,
-                    bufferForPlaybackMs = 150,
-                    bufferForPlaybackAfterRebufferMs = 100,
+                    bufferForPlaybackMs = 250,
+                    bufferForPlaybackAfterRebufferMs = 350,
                     targetBufferBytes = 10 * 1024 * 1024,
                     backBufferMs = 0
                 )
@@ -1587,17 +1578,8 @@ class ZeroStreamEngine(
             }
         }
 
-        private val liveSharedBaseClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .dns(FastDns)
-                .dispatcher(liveDispatcher)
-                .connectionPool(liveConnectionPool)
-                .retryOnConnectionFailure(true)
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-                .build()
-        }
+        private val liveSharedBaseClient: OkHttpClient
+            get() = com.example.data.network.NetworkClients.liveBaseClient
 
         val sessionBlacklistedCodecs: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
@@ -1638,10 +1620,15 @@ class ZeroStreamEngine(
                 val hw = eligible.filterNot { isSoftwareCodec(it) }
                 sw + hw
             } else if (amlogicFix && isVideo) {
-                val nonTunneledHw = eligible.filter { !it.tunneling && !isSoftwareCodec(it) }
+                val amlogicHw = eligible.filter {
+                    !it.tunneling && !isSoftwareCodec(it) && PlayerStreamHelpers.isPreferredAmlogicVideoCodec(it.name)
+                }
+                val otherNonTunneledHw = eligible.filter {
+                    !it.tunneling && !isSoftwareCodec(it) && !PlayerStreamHelpers.isPreferredAmlogicVideoCodec(it.name)
+                }
                 val tunneledHw = eligible.filter { it.tunneling && !isSoftwareCodec(it) }
                 val sw = eligible.filter { isSoftwareCodec(it) }
-                (nonTunneledHw + tunneledHw + sw).distinctBy { it.name }
+                (amlogicHw + otherNonTunneledHw + tunneledHw + sw).distinctBy { it.name }
             } else {
                 val hw = eligible.filterNot { isSoftwareCodec(it) }
                 val sw = eligible.filter { isSoftwareCodec(it) }

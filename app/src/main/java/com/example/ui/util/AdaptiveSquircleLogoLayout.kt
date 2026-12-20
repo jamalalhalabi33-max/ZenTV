@@ -51,6 +51,8 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
     private val strokePath = Path()
     private val shaderMatrix = Matrix()
     private val srcRect = RectF()
+    private val directSrcRect = android.graphics.Rect()
+    private val directDstRect = RectF()
     private val dstRect = RectF()
     private val tempBounds = android.graphics.Rect()
 
@@ -85,6 +87,8 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
     private var cachedIsPlaceholder: Boolean = true
     private var cachedHasTransparency: Boolean = false
     private var cachedUseShader: Boolean = false
+    private var cachedUseDirectBitmapDraw: Boolean = false
+    private var cachedIsSvgTag: Boolean = false
     private var cachedShader: BitmapShader? = null
 
     init {
@@ -140,6 +144,8 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         cachedBitmapGenId = -1
         cachedShader = null
         cachedUseShader = false
+        cachedUseDirectBitmapDraw = false
+        cachedIsSvgTag = false
         logoShaderPaint.shader = null
         releaseOwnedRasterBitmap()
     }
@@ -155,6 +161,8 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
     internal fun getComputedSquircleBounds(): RectF = RectF(squircleRect)
 
     internal fun isUsingShaderFastPath(): Boolean = cachedUseShader
+
+    internal fun isUsingDirectBitmapDraw(): Boolean = cachedUseDirectBitmapDraw
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
@@ -204,6 +212,7 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
             it.intrinsicHeight.takeIf { ih -> ih > 0 } ?: it.bounds.height().takeIf { bh -> bh > 0 } ?: -1
         } ?: -1
 
+        val isSvgTag = (logoView?.getTag(R.id.fl_logo_container) as? Boolean) == true
         val sameBmp = if (drawable is BitmapDrawable) externalBmp === cachedBitmapRef else cachedBitmapRef === ownedRasterBitmap
         if (drawable === cachedDrawableRef &&
             sameBmp &&
@@ -212,6 +221,7 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
             h == cachedViewH &&
             dW == cachedIntrinsicW &&
             dH == cachedIntrinsicH &&
+            isSvgTag == cachedIsSvgTag &&
             !clipPath.isEmpty
         ) {
             return
@@ -223,7 +233,9 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         cachedViewH = h
         cachedIntrinsicW = dW
         cachedIntrinsicH = dH
+        cachedIsSvgTag = isSvgTag
         cachedUseShader = false
+        cachedUseDirectBitmapDraw = false
         cachedShader = null
         logoShaderPaint.shader = null
         cachedHasTransparency = false
@@ -249,7 +261,9 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         }
 
         // Rasterize non-BitmapDrawables (SVGs, PictureDrawable, VectorDrawable) once into a crisp
-        // cached ARGB_8888 Bitmap so they use the exact same zero-saveLayer BitmapShader path.
+        // cached ARGB_8888 Bitmap preserving exact intrinsic aspect ratio.
+        val isNonBitmapDrawable = externalBmp == null
+        val isSvgOrVector = isSvgTag || isNonBitmapDrawable
         val bmp = externalBmp ?: rasterizeDrawableToBitmap(drawable, dW, dH, availW, availH)?.also {
             ownedRasterBitmap = it
         }
@@ -262,13 +276,14 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
 
         val bw = bmp.width
         val bh = bmp.height
-        val hasAlphaPadding = checkHasTransparentBackground(bmp)
+        val hasAlphaPadding = isSvgOrVector || checkHasTransparentBackground(bmp)
         var cropL = 0
         var cropT = 0
         var cropR = bw
         var cropB = bh
 
-        if (hasAlphaPadding) {
+        // Never trim SVG/vector viewBox bounds so framing matches Change Channel Image identically
+        if (hasAlphaPadding && !isSvgOrVector) {
             val tight = computeTightAlphaBounds(bmp)
             if (tight != null) {
                 cropL = tight[0]
@@ -287,13 +302,9 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
         val (sqW, sqH) = computeAdaptiveBox(availW, availH, clampedAspect)
         buildSquircle(centerX, centerY, sqW, sqH)
 
-        val shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
-        cachedShader = shader
-        logoShaderPaint.shader = shader
-
         srcRect.set(cropL.toFloat(), cropT.toFloat(), cropR.toFloat(), cropB.toFloat())
         val aspectClamped = rawAspect < 0.48f || rawAspect > 2.08f
-        val useFitInside = hasAlphaPadding || aspectClamped
+        val useFitInside = isSvgOrVector || hasAlphaPadding || aspectClamped
 
         if (useFitInside) {
             val innerPad = if (hasAlphaPadding) {
@@ -307,18 +318,37 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
                 squircleRect.right - innerPad,
                 squircleRect.bottom - innerPad
             )
-            shaderMatrix.setRectToRect(srcRect, dstRect, Matrix.ScaleToFit.CENTER)
+            // Direct drawBitmap(src, dst) avoids Mali-450/Android 9 BitmapShader clip quirks
+            // and guarantees both SVGs and tight-cropped PNGs stay strictly inside the padded box.
+            val activeSrc = if (isSvgOrVector) {
+                RectF(0f, 0f, bw.toFloat(), bh.toFloat())
+            } else {
+                srcRect
+            }
+            shaderMatrix.setRectToRect(activeSrc, dstRect, Matrix.ScaleToFit.CENTER)
+            directDstRect.set(activeSrc)
+            shaderMatrix.mapRect(directDstRect)
+            directSrcRect.set(
+                activeSrc.left.toInt(),
+                activeSrc.top.toInt(),
+                activeSrc.right.toInt(),
+                activeSrc.bottom.toInt()
+            )
+            cachedUseDirectBitmapDraw = true
         } else {
-            // Edge-to-edge CENTER_CROP into the adaptive Apple continuous squircle (zero dead border)
+            // Truly opaque full-bleed card: edge-to-edge CENTER_CROP into adaptive Apple continuous squircle
+            val shader = BitmapShader(bmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            cachedShader = shader
+            logoShaderPaint.shader = shader
             val scale = max(sqW / artW, sqH / artH)
             val dx = squircleRect.centerX() - srcRect.centerX() * scale
             val dy = squircleRect.centerY() - srcRect.centerY() * scale
             shaderMatrix.reset()
             shaderMatrix.setScale(scale, scale)
             shaderMatrix.postTranslate(dx, dy)
+            shader.setLocalMatrix(shaderMatrix)
+            cachedUseShader = true
         }
-        shader.setLocalMatrix(shaderMatrix)
-        cachedUseShader = true
     }
 
     private fun rasterizeDrawableToBitmap(
@@ -330,15 +360,25 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
     ): Bitmap? {
         return runCatching {
             val maxEdge = max(availW, availH).toInt().coerceIn(64, 216)
+            val picW = if (drawable is android.graphics.drawable.PictureDrawable) {
+                drawable.picture?.width?.takeIf { it > 0 } ?: intrinsicW
+            } else {
+                intrinsicW
+            }
+            val picH = if (drawable is android.graphics.drawable.PictureDrawable) {
+                drawable.picture?.height?.takeIf { it > 0 } ?: intrinsicH
+            } else {
+                intrinsicH
+            }
             val targetW: Int
             val targetH: Int
-            if (intrinsicW > 0 && intrinsicH > 0) {
-                if (intrinsicW >= intrinsicH) {
+            if (picW > 0 && picH > 0) {
+                if (picW >= picH) {
                     targetW = maxEdge
-                    targetH = (maxEdge * (intrinsicH.toFloat() / intrinsicW.toFloat())).toInt().coerceIn(1, maxEdge)
+                    targetH = (maxEdge * (picH.toFloat() / picW.toFloat())).toInt().coerceIn(1, maxEdge)
                 } else {
                     targetH = maxEdge
-                    targetW = (maxEdge * (intrinsicW.toFloat() / intrinsicH.toFloat())).toInt().coerceIn(1, maxEdge)
+                    targetW = (maxEdge * (picW.toFloat() / picH.toFloat())).toInt().coerceIn(1, maxEdge)
                 }
             } else {
                 val side = min(availW, availH).toInt().coerceIn(64, 216)
@@ -350,7 +390,20 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
             if (drawable is android.graphics.drawable.PictureDrawable) {
                 val picture = drawable.picture ?: return@runCatching null
                 val picDst = RectF(0f, 0f, targetW.toFloat(), targetH.toFloat())
-                offscreen.drawPicture(picture, picDst)
+                if (picW > 0 && picH > 0) {
+                    val m = Matrix()
+                    m.setRectToRect(
+                        RectF(0f, 0f, picW.toFloat(), picH.toFloat()),
+                        picDst,
+                        Matrix.ScaleToFit.CENTER
+                    )
+                    offscreen.save()
+                    offscreen.concat(m)
+                    offscreen.drawPicture(picture)
+                    offscreen.restore()
+                } else {
+                    offscreen.drawPicture(picture, picDst)
+                }
             } else {
                 tempBounds.set(drawable.bounds)
                 drawable.setBounds(0, 0, targetW, targetH)
@@ -411,29 +464,45 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
      * Distinguishes floating transparent logos (edge midpoints transparent) from full-bleed
      * broadcast cards that only have tiny baked-in rounded corners (edge midpoints opaque).
      */
-    private fun checkHasTransparentBackground(bmp: Bitmap): Boolean {
+    internal fun checkHasTransparentBackground(bmp: Bitmap): Boolean {
         if (!bmp.hasAlpha()) return false
         return runCatching {
             val w = bmp.width
             val h = bmp.height
-            val midX = w / 2
-            val midY = h / 2
-            var transparentEdges = 0
-            if (((bmp.getPixel(midX, 0) ushr 24) and 0xFF) < 220) transparentEdges++
-            if (((bmp.getPixel(midX, h - 1) ushr 24) and 0xFF) < 220) transparentEdges++
-            if (((bmp.getPixel(0, midY) ushr 24) and 0xFF) < 220) transparentEdges++
-            if (((bmp.getPixel(w - 1, midY) ushr 24) and 0xFF) < 220) transparentEdges++
-            if (transparentEdges >= 2) {
-                true
-            } else {
-                // Also detect transparent horizontal/vertical cutout inset logos
-                val a0 = (bmp.getPixel(0, 0) ushr 24) and 0xFF
-                val a1 = (bmp.getPixel(w - 1, 0) ushr 24) and 0xFF
-                val a2 = (bmp.getPixel(0, h - 1) ushr 24) and 0xFF
-                val a3 = (bmp.getPixel(w - 1, h - 1) ushr 24) and 0xFF
-                val allCornersTransparent = a0 < 120 && a1 < 120 && a2 < 120 && a3 < 120
-                allCornersTransparent && transparentEdges >= 1
+            if (w <= 0 || h <= 0) return false
+            val maxX = w - 1
+            val maxY = h - 1
+            // Check 4 corners and 4 edge midpoints plus quarter points: ANY transparent perimeter
+            // sample means it's a shaped/cutout logo (like beIN Sports 1) that must never be cropped.
+            val samplePoints = intArrayOf(
+                0, 0,
+                maxX, 0,
+                0, maxY,
+                maxX, maxY,
+                w / 2, 0,
+                w / 2, maxY,
+                0, h / 2,
+                maxX, h / 2,
+                w / 4, 0,
+                (w * 3) / 4, 0,
+                w / 4, maxY,
+                (w * 3) / 4, maxY,
+                0, h / 4,
+                0, (h * 3) / 4,
+                maxX, h / 4,
+                maxX, (h * 3) / 4
+            )
+            var transparentCount = 0
+            var i = 0
+            while (i < samplePoints.size) {
+                val a = (bmp.getPixel(samplePoints[i], samplePoints[i + 1]) ushr 24) and 0xFF
+                if (a < 235) {
+                    transparentCount++
+                    if (transparentCount >= 1) return@runCatching true
+                }
+                i += 2
             }
+            false
         }.getOrDefault(false)
     }
 
@@ -515,8 +584,11 @@ class AdaptiveSquircleLogoLayout @JvmOverloads constructor(
             drawable.setBounds(cx - iconHalf, cy - iconHalf, cx + iconHalf, cy + iconHalf)
             drawable.draw(canvas)
             drawable.bounds = tempBounds
+        } else if (cachedUseDirectBitmapDraw && cachedBitmapRef != null && !cachedBitmapRef!!.isRecycled) {
+            // Fast, distortion-free FIT_CENTER render for SVGs and transparent logos
+            canvas.drawBitmap(cachedBitmapRef!!, directSrcRect, directDstRect, logoShaderPaint)
         } else if (cachedUseShader && cachedShader != null) {
-            // Zero-saveLayer, zero-jaggy hardware anti-aliased BitmapShader path (60fps for raster + rasterized SVGs!)
+            // Zero-saveLayer, zero-jaggy hardware anti-aliased BitmapShader path for opaque full-bleed cards
             canvas.drawPath(clipPath, logoShaderPaint)
         } else if (drawable != null) {
             // Safe hardware-compatible fallback without INVERSE_WINDING / DST_OUT

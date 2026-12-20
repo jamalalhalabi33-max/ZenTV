@@ -23,6 +23,7 @@ class ZenTvApplication : Application() {
         FootballTeamLogoResolver.init(this)
         BeinArabicEpgRepository.init(this)
         Thread {
+            runCatching { TvImageLoader.get(applicationContext).purgeMatchTeamLogosIfDue() }
             runCatching { com.example.player.StalkerHlsProxyManager.ensureInitialized(applicationContext) }
         }.apply {
             name = "ZenHlsProxyInit"
@@ -34,7 +35,9 @@ class ZenTvApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         TvImageLoader.get(this).trimMemory(level)
-        com.stalkerhek.tv.engine.RustEngineBridge.safeTrimMemory(level)
+        if (com.example.player.StalkerHlsProxyManager.isNativeEngineInitialized()) {
+            com.stalkerhek.tv.engine.RustEngineBridge.safeTrimMemory(level)
+        }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
@@ -46,13 +49,13 @@ class ZenTvApplication : Application() {
     override fun onLowMemory() {
         super.onLowMemory()
         TvImageLoader.get(this).trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
-        com.stalkerhek.tv.engine.RustEngineBridge.safeTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        if (com.example.player.StalkerHlsProxyManager.isNativeEngineInitialized()) {
+            com.stalkerhek.tv.engine.RustEngineBridge.safeTrimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        }
         SQLiteDatabase.releaseMemory()
     }
 
     companion object {
-        @Volatile
-        var hasActiveNavigationSession: Boolean = false
         @Volatile
         var hasShownSplashScreen: Boolean = false
     }

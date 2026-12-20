@@ -2,8 +2,7 @@ package com.example.data.matches
 
 import android.content.Context
 import android.content.SharedPreferences
-import com.example.player.FastDns
-import com.stalkerhek.tv.engine.RustEngineBridge
+import com.example.data.network.NetworkClients
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,10 +13,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -62,8 +58,10 @@ object BeinArabicEpgRepository {
     private const val DISK_SCHEDULE_PREFS = "zentv_bein_epg_cache_v2"
     private const val KEY_DAY_KEY = "day_key"
     private const val KEY_LAST_FETCHED_HOUR_KEY = "last_fetched_hour_key"
+    private const val KEY_FETCHED_AT_MS = "fetched_at_ms"
     private const val KEY_EXPIRATION_MS = "expiration_ms"
     private const val KEY_MATCHES_JSON = "matches_json"
+    internal const val CACHE_TTL_MS = 24L * 60L * 60L * 1000L
 
     private const val MIN_MATCH_SCORE = 200
 
@@ -111,29 +109,11 @@ object BeinArabicEpgRepository {
         }
     }
 
-    private val epgClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .dns(FastDns)
-            .dispatcher(Dispatcher().apply {
-                maxRequests = 16
-                maxRequestsPerHost = 6
-            })
-            .connectionPool(ConnectionPool(8, 60, TimeUnit.SECONDS))
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(8, TimeUnit.SECONDS)
-            .writeTimeout(5, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .build()
-    }
+    private val epgClient: OkHttpClient
+        get() = NetworkClients.epgClient
 
-    private val xmltvClient: OkHttpClient by lazy {
-        epgClient.newBuilder()
-            .readTimeout(14, TimeUnit.SECONDS)
-            .build()
-    }
+    private val xmltvClient: OkHttpClient
+        get() = NetworkClients.epgXmltvClient
 
     private val localDayKeyFmt = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue(): SimpleDateFormat =
@@ -155,7 +135,9 @@ object BeinArabicEpgRepository {
         if (appContext == null) {
             appContext = context.applicationContext
         }
-        purgeExpiredCacheIfAny(System.currentTimeMillis())
+        repositoryScope.launch {
+            purgeExpiredCacheIfAny(System.currentTimeMillis())
+        }
     }
 
     fun clearCachesForTest() {
@@ -195,7 +177,7 @@ object BeinArabicEpgRepository {
         val prefs = schedulePrefs() ?: return false
         val expMs = prefs.getLong(KEY_EXPIRATION_MS, 0L)
         if (expMs > 0L && nowMs >= expMs) {
-            prefs.edit().clear().commit()
+            prefs.edit().clear().apply()
             cachedSchedule = emptyList()
             return true
         }
@@ -203,25 +185,20 @@ object BeinArabicEpgRepository {
     }
 
     /**
-     * Checks if an hourly update is due.
-     * The beIN EPG updates strictly at every o'clock (18:00, 19:00, 20:00, etc.) in user local time.
+     * Checks if a schedule refresh is due.
+     * The beIN schedule is lightweight text and stays cached for 24 hours without hourly polling.
      */
     fun isHourlyUpdateDue(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (purgeExpiredCacheIfAny(nowMs)) return true
         val prefs = schedulePrefs() ?: return true
-        val currentDay = localDayKeyFmt.get()?.format(Date(nowMs)).orEmpty()
-        val currentHour = localHourKeyFmt.get()?.format(Date(nowMs)).orEmpty()
-        val cachedDay = prefs.getString(KEY_DAY_KEY, "").orEmpty()
-        val lastFetchedHour = prefs.getString(KEY_LAST_FETCHED_HOUR_KEY, "").orEmpty()
-
-        if (cachedDay != currentDay) return true
-        if (lastFetchedHour != currentHour) return true
         if (cachedSchedule.isEmpty() && prefs.getString(KEY_MATCHES_JSON, "").isNullOrBlank()) return true
-        return false
+        val fetchedAtMs = prefs.getLong(KEY_FETCHED_AT_MS, 0L)
+        if (fetchedAtMs <= 0L) return true
+        return (nowMs - fetchedAtMs) >= CACHE_TTL_MS
     }
 
     /**
-     * Triggers a lightweight hourly background update if a new hour (o'clock) has started.
+     * Triggers a lightweight background refresh only when the 24-hour cache has expired.
      */
     fun checkAndTriggerHourlyUpdate(nowMs: Long = System.currentTimeMillis()) {
         if (!isHourlyUpdateDue(nowMs)) return
@@ -279,14 +256,6 @@ object BeinArabicEpgRepository {
         val schedule = ensureSchedule(nowMs)
         if (schedule.isEmpty()) return@withContext null
 
-        if (RustEngineBridge.isFullRustBackendActive) {
-            val ch = RustEngineBridge.safeFindBeinChannelForMatch(
-                sportMatchToJson(match).toString(),
-                scheduleToJsonArray(schedule).toString()
-            )
-            if (ch != null && ch in 1..9) return@withContext ch
-        }
-
         var bestChannel: Int? = null
         var bestScore = -1
 
@@ -311,18 +280,6 @@ object BeinArabicEpgRepository {
     ): List<SportMatch> = withContext(Dispatchers.IO) {
         if (defaultMatches.isEmpty()) return@withContext emptyList()
         val schedule = ensureSchedule(nowMs)
-
-        if (RustEngineBridge.isFullRustBackendActive && schedule.isNotEmpty()) {
-            val mArr = JSONArray().apply { defaultMatches.forEach { put(sportMatchToJson(it)) } }
-            val sArr = scheduleToJsonArray(schedule)
-            val annotatedJson = RustEngineBridge.safeAnnotateMatchesForBeinMode(mArr.toString(), sArr.toString())
-            if (!annotatedJson.isNullOrBlank()) {
-                val parsed = runCatching { MatchRepository.sportMatchesFromJsonArray(JSONArray(annotatedJson)) }.getOrNull()
-                if (parsed != null && parsed.size == defaultMatches.size) {
-                    return@withContext parsed
-                }
-            }
-        }
 
         val annotated = ArrayList<SportMatch>(defaultMatches.size)
         for (match in defaultMatches) {
@@ -360,12 +317,6 @@ object BeinArabicEpgRepository {
         clicked: SportMatch,
         candidate: BeinChannelMatchEntry
     ): Int {
-        if (RustEngineBridge.isFullRustBackendActive) {
-            RustEngineBridge.safeComputeMatchSimilarity(
-                sportMatchToJson(clicked).toString(),
-                beinEntryToJson(candidate).toString()
-            )?.let { return it }
-        }
         val homeA = clicked.homeName
         val awayA = clicked.awayName
         val homeB = candidate.homeName
@@ -434,10 +385,6 @@ object BeinArabicEpgRepository {
         if (hintA != null && hintB != null && hintA.equals(hintB, ignoreCase = true)) {
             return true
         }
-        if (RustEngineBridge.isFullRustBackendActive) {
-            RustEngineBridge.safeIsSameTeam(nameA, nameB)?.let { return it }
-        }
-
         // 2. Normalized team names
         val normA = FootballTeamLogoResolver.normalizeTeamName(nameA)
         val normB = FootballTeamLogoResolver.normalizeTeamName(nameB)
@@ -662,11 +609,12 @@ object BeinArabicEpgRepository {
             }
             val currentDay = localDayKeyFmt.get()?.format(Date(nowMs)).orEmpty()
             val currentHour = localHourKeyFmt.get()?.format(Date(nowMs)).orEmpty()
-            val expMs = computeDayExpirationMs(nowMs)
+            val expMs = nowMs + CACHE_TTL_MS
 
             prefs.edit()
                 .putString(KEY_DAY_KEY, currentDay)
                 .putString(KEY_LAST_FETCHED_HOUR_KEY, currentHour)
+                .putLong(KEY_FETCHED_AT_MS, nowMs)
                 .putLong(KEY_EXPIRATION_MS, expMs)
                 .putString(KEY_MATCHES_JSON, arr.toString())
                 .apply()
@@ -703,34 +651,17 @@ object BeinArabicEpgRepository {
 
     private fun fetchYallakoraMatches(nowMs: Long): List<BeinChannelMatchEntry> {
         val targetUrl = yallakoraUrlOverride?.takeIf { it.isNotBlank() } ?: YALLAKORA_URL
-        val html = if (RustEngineBridge.isFullRustBackendActive && yallakoraUrlOverride.isNullOrBlank()) {
-            val headersJson = JSONObject(
-                mapOf(
-                    "User-Agent" to MatchRepository.DEFAULT_USER_AGENT,
-                    "Accept" to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Accept-Language" to "ar,en-US;q=0.8,en;q=0.6"
-                )
-            ).toString()
-            val raw = RustEngineBridge.safeHttpGetJson(targetUrl, headersJson, 12_000)
-            if (!raw.isNullOrBlank()) {
-                val res = JSONObject(raw)
-                if (res.optBoolean("ok", false)) res.optString("body", "") else ""
-            } else {
-                ""
-            }
-        } else {
-            val req = Request.Builder()
-                .url(targetUrl)
-                .cacheControl(CacheControl.FORCE_NETWORK)
-                .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
-                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-                .header("Accept-Language", "ar,en-US;q=0.8,en;q=0.6")
-                .build()
+        val req = Request.Builder()
+            .url(targetUrl)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Accept-Language", "ar,en-US;q=0.8,en;q=0.6")
+            .build()
 
-            epgClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                resp.body?.string().orEmpty()
-            }
+        val html = epgClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            resp.body?.string().orEmpty()
         }
         if (html.isBlank()) return emptyList()
         return parseYallakoraHtml(html, nowMs).map { m ->
@@ -747,13 +678,6 @@ object BeinArabicEpgRepository {
 
     internal fun parseYallakoraHtml(html: String, nowMs: Long): List<SportMatch> {
         if (html.isBlank()) return emptyList()
-        if (RustEngineBridge.isFullRustBackendActive) {
-            val json = RustEngineBridge.safeParseYallakoraMatches(html, nowMs)
-            if (!json.isNullOrBlank()) {
-                val parsed = runCatching { MatchRepository.sportMatchesFromJsonArray(JSONArray(json)) }.getOrNull()
-                if (parsed != null) return parsed
-            }
-        }
         val matches = ArrayList<SportMatch>()
         val seen = HashSet<String>()
         var currentLeague = ""
@@ -893,14 +817,6 @@ object BeinArabicEpgRepository {
         dayEndMs: Long,
         nowMs: Long
     ): List<BeinChannelMatchEntry> = coroutineScope {
-        if (RustEngineBridge.isFullRustBackendActive) {
-            val urlsJson = JSONArray(PRIMARY_EPG_URLS).toString()
-            val json = RustEngineBridge.safeFetchAndParseBeinXmltv(urlsJson, dayStartMs, dayEndMs)
-            if (!json.isNullOrBlank()) {
-                val parsed = runCatching { beinEntriesFromJsonArray(JSONArray(json)) }.getOrNull()
-                if (parsed != null && parsed.isNotEmpty()) return@coroutineScope parsed
-            }
-        }
         val winner = CompletableDeferred<List<BeinChannelMatchEntry>>()
         var lastError: Throwable? = null
         val jobs = PRIMARY_EPG_URLS.map { url ->

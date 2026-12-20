@@ -23,7 +23,6 @@ class ExampleRobolectricTest {
 
     @Before
     fun resetSessionState() {
-        ZenTvApplication.hasActiveNavigationSession = false
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         context.getSharedPreferences("zentv_nav_state", android.content.Context.MODE_PRIVATE)
             .edit()
@@ -1276,8 +1275,8 @@ class ExampleRobolectricTest {
         navPrefs.edit()
             .putInt("nav_tab", 0)
             .putString("nav_stalker_state", stalkerJson)
+            .putBoolean("nav_awaiting_player", true)
             .apply()
-        ZenTvApplication.hasActiveNavigationSession = true
 
         val recreated = org.robolectric.Robolectric.buildActivity(MainActivity::class.java)
             .setup()
@@ -1286,13 +1285,10 @@ class ExampleRobolectricTest {
 
         val flipper = activity.findViewById<android.widget.ViewFlipper>(R.id.content_flipper)
         val homeTab = activity.findViewById<android.view.View>(R.id.nav_tab_home)
-        assertEquals("Background resume must restore Home tab (index 0)", 0, flipper.displayedChild)
+        assertEquals("Player return resume must restore Home tab (index 0)", 0, flipper.displayedChild)
         assertTrue("Home nav rail tab must stay selected", homeTab.isSelected)
 
-        // Clean background pause keeps active session true; finishing back exit clears it
-        recreated.pause()
-        assertTrue(ZenTvApplication.hasActiveNavigationSession)
-        recreated.stop().destroy()
+        recreated.pause().stop().destroy()
     }
 
     @Test
@@ -2955,7 +2951,6 @@ class ExampleRobolectricTest {
         val navPrefs = context.getSharedPreferences("zentv_nav_state", android.content.Context.MODE_PRIVATE)
         settingsPrefs.edit().clear().commit()
         navPrefs.edit().clear().commit()
-        ZenTvApplication.hasActiveNavigationSession = false
 
         val settings = com.example.data.settings.SettingsManager(context)
         assertEquals(com.example.data.settings.StarterTab.FAVORITES, settings.getStarterTab())
@@ -3016,7 +3011,6 @@ class ExampleRobolectricTest {
         )
 
         // Fresh MainActivity launch must open directly on configured Starter Tab (Home = index 0)
-        ZenTvApplication.hasActiveNavigationSession = false
         navPrefs.edit().clear().commit()
         val activity = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup().get()
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
@@ -8839,7 +8833,6 @@ class ExampleRobolectricTest {
                 com.example.data.settings.StarterTab.HOME,
                 com.example.data.settings.StarterTab.FAVORITES
             )) {
-                ZenTvApplication.hasActiveNavigationSession = false
                 ZenTvApplication.hasShownSplashScreen = false
                 navPrefs.edit().clear().commit()
                 settings.setStarterTab(starter)
@@ -8891,7 +8884,6 @@ class ExampleRobolectricTest {
                 } finally {
                     activity.finish()
                     controller.pause().stop().destroy()
-                    ZenTvApplication.hasActiveNavigationSession = false
                     ZenTvApplication.hasShownSplashScreen = false
                     navPrefs.edit().clear().commit()
                     org.robolectric.shadows.ShadowLooper.idleMainLooper()

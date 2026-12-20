@@ -4,7 +4,6 @@ import android.net.Uri
 import android.util.Base64
 import android.util.JsonReader
 import android.util.JsonToken
-import com.stalkerhek.tv.engine.RustEngineBridge
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -127,15 +126,7 @@ class StalkerPortalClient(
             return LinkedHashMap(jar)
         }
 
-        fun defaultClient(): OkHttpClient {
-            return OkHttpClient.Builder()
-                .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
-                .connectTimeout(12, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .build()
-        }
+        fun defaultClient(): OkHttpClient = com.example.data.network.NetworkClients.portalClient
 
         fun normalizeMac(raw: String): String? {
             val hex = raw.trim().replace(":", "").replace("-", "").replace(".", "").replace(" ", "")
@@ -3197,32 +3188,6 @@ class StalkerPortalClient(
             val cleanVal = sanitizeHeaderValue(v)
             if (k.isNotBlank() && cleanVal.isNotEmpty()) {
                 cleanHeaders[k] = cleanVal
-            }
-        }
-
-        if (RustEngineBridge.isFullRustBackendActive) {
-            val headersJson = JSONObject(cleanHeaders as Map<*, *>).toString()
-            val rawJson = RustEngineBridge.safeHttpGetJson(fullUrl, headersJson, 20_000)
-            if (!rawJson.isNullOrBlank()) {
-                val res = JSONObject(rawJson)
-                val cookiesObj = res.optJSONObject("cookies")
-                storeCookiesFromJson(baseUrl, cookiesObj)
-                val finalUrl = res.optString("finalUrl", "")
-                if (finalUrl.isNotBlank()) {
-                    storeCookiesFromJson(finalUrl, cookiesObj)
-                }
-                val body = res.optString("body", "")
-                if (res.optBoolean("ok", false)) {
-                    return body
-                }
-                val status = res.optInt("status", 0)
-                if (status > 0 && body.isBlank()) {
-                    throw IllegalStateException("HTTP $status")
-                }
-                val errMsg = res.optString("error", "")
-                if (status == 0 && errMsg.isNotBlank()) {
-                    throw java.io.IOException(errMsg)
-                }
             }
         }
 

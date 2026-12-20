@@ -141,6 +141,16 @@ internal object PlayerStreamHelpers {
             .setMaxVideoBitrate(profile.maxVideoBitrate)
     }
 
+    fun isHevcMime(mimeType: String?): Boolean =
+        mimeType.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
+
+    fun isPreferredAmlogicVideoCodec(name: String?): Boolean {
+        if (name.isNullOrBlank()) return false
+        val lower = name.lowercase(Locale.US)
+        if (lower.endsWith(".secure")) return false
+        return lower.startsWith("omx.amlogic.") || lower.startsWith("c2.amlogic.")
+    }
+
     @OptIn(UnstableApi::class)
     fun applyLowOverheadMediaFormat(
         mf: MediaFormat,
@@ -148,7 +158,9 @@ internal object PlayerStreamHelpers {
         profile: PlaybackCapProfile,
         preferUniversal8Bit: Boolean
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isAmlogicSoC()) {
+        val isAmlogic = isAmlogicSoC()
+        val isHevc = isHevcMime(format.sampleMimeType)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !isAmlogic) {
             // Priority 0 = realtime VPU decode clock for smooth 50/60fps & HEVC decoding on non-Amlogic devices
             runCatching { mf.setInteger(MediaFormat.KEY_PRIORITY, 0) }
         }
@@ -160,14 +172,18 @@ internal object PlayerStreamHelpers {
                 mf.setInteger(MediaFormat.KEY_MAX_WIDTH, safeMaxW)
                 mf.setInteger(MediaFormat.KEY_MAX_HEIGHT, safeMaxH)
             }
-            val isHevc = format.sampleMimeType.equals(MediaFormat.MIMETYPE_VIDEO_HEVC, ignoreCase = true)
+            if (isHevc && isAmlogic && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && format.frameRate >= 45f) {
+                // Safe explicit frame-rate hint (never Short.MAX_VALUE on API 28 Amlogic OMX) for steady 50/60fps HEVC
+                val safeRate = format.frameRate.coerceIn(50f, 60f)
+                runCatching { mf.setFloat(MediaFormat.KEY_OPERATING_RATE, safeRate) }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && profile.isConstrainedHardware && !isHevc) {
                 // Keep HEVC free to schedule frame reordering cleanly while capping non-HEVC constrained clocks
                 runCatching { mf.setInteger(MediaFormat.KEY_LOW_LATENCY, 0) }
             }
         }
         // Only strip HDR metadata when recovering (preferUniversal8Bit); forcing BT709 on Tier 0 causes
-        // surface format mismatch glitches during the first 1-3s on HLG/HDR10 live streams.
+        // surface format mismatch glitches & extra VPU conversion load on HLG/HDR10 HEVC streams.
         if (preferUniversal8Bit && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             runCatching {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

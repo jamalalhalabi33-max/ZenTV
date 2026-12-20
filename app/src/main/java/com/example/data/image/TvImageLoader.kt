@@ -26,13 +26,11 @@ import coil.request.Options
 import coil.size.Precision
 import coil.size.Scale
 import com.example.R
-import com.example.player.FastDns
+import com.example.data.network.NetworkClients
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okio.Buffer
 import java.io.ByteArrayOutputStream
@@ -62,9 +60,9 @@ class TvImageLoader private constructor(context: Context) {
     private val matchLogoDecodePx: Int
 
     // Bounded caches so dead/404 or repeated IPTV image hosts never re-stall fast scrolling
-    private val failedUrlTimestamps = LruCache<String, Long>(1024)
-    private val recentPreloadUrls = LruCache<String, Boolean>(1024)
-    private val permanentFileCache = LruCache<String, File>(1024)
+    private val failedUrlTimestamps: LruCache<String, Long>
+    private val recentPreloadUrls: LruCache<String, Boolean>
+    private val permanentFileCache: LruCache<String, File>
     private val activePreloads = AtomicInteger(0)
 
     @Volatile
@@ -77,26 +75,24 @@ class TvImageLoader private constructor(context: Context) {
         isLowRamDevice = am?.isLowRamDevice == true ||
             (am?.memoryClass ?: 128) <= 128 ||
             (memInfo.totalMem in 1L..(1536L * 1024L * 1024L))
+        val metaCacheSize = if (isLowRamDevice) 256 else 512
+        failedUrlTimestamps = LruCache(metaCacheSize)
+        recentPreloadUrls = LruCache(metaCacheSize)
+        permanentFileCache = LruCache(metaCacheSize)
         posterDecodeW = if (isLowRamDevice) LOW_RAM_POSTER_DECODE_W else POSTER_DECODE_W
         posterDecodeH = if (isLowRamDevice) LOW_RAM_POSTER_DECODE_H else POSTER_DECODE_H
         matchLogoDecodePx = if (isLowRamDevice) LOW_RAM_MATCH_LOGO_PX else MATCH_LOGO_DECODE_PX
-        val memoryPercent = if (isLowRamDevice) 0.08 else 0.16
+        val memoryPercent = if (isLowRamDevice) 0.055 else 0.14
 
         val dispatcher = Dispatcher().apply {
-            maxRequests = if (isLowRamDevice) 24 else 44
-            maxRequestsPerHost = if (isLowRamDevice) 12 else 24
+            maxRequests = if (isLowRamDevice) 16 else 36
+            maxRequestsPerHost = if (isLowRamDevice) 8 else 18
         }
 
-        okHttpClient = OkHttpClient.Builder()
-            .dns(FastDns)
+        okHttpClient = NetworkClients.baseClient.newBuilder()
             .dispatcher(dispatcher)
-            .connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS))
             .connectTimeout(3500, TimeUnit.MILLISECONDS)
             .readTimeout(8000, TimeUnit.MILLISECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
             .addInterceptor { chain ->
                 val orig = chain.request()
                 val reqBuilder = orig.newBuilder()
@@ -153,7 +149,7 @@ class TvImageLoader private constructor(context: Context) {
             .respectCacheHeaders(false)
             .components {
                 add(DataUriFetcher.Factory())
-                add(SvgDecoder.Factory(useViewBoundsAsIntrinsicSize = false))
+                add(SvgDecoder.Factory(useViewBoundsAsIntrinsicSize = true))
             }
             .memoryCache {
                 MemoryCache.Builder(appContext)
@@ -190,8 +186,45 @@ class TvImageLoader private constructor(context: Context) {
         private const val MAX_PERM_LOGO_BYTES = 4 * 1024 * 1024
         private const val PRELOAD_TAG = "poster_preload"
         private const val PERM_LOGO_DIR_NAME = "zentv_fav_logos_perm"
+        private const val MATCH_LOGO_CACHE_DIR_NAME = "zentv_match_logos_cache"
+        private const val MATCH_LOGO_PURGE_PREFS = "zentv_match_logo_purge_v1"
+        private const val KEY_NEXT_MATCH_LOGO_PURGE_MS = "next_purge_ms"
+        private const val KEY_CACHED_MATCH_LOGO_URLS = "cached_urls"
         private val NO_PERM_FILE = File("/__zentv_no_perm_file__")
         private val WHITE_BOX_TRANSFORMATION = WhiteBoxTransparencyTransformation()
+
+        internal fun computeNextLocal02AmMs(nowMs: Long): Long {
+            val cal = java.util.Calendar.getInstance().apply {
+                timeInMillis = nowMs
+                set(java.util.Calendar.HOUR_OF_DAY, 2)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            if (cal.timeInMillis <= nowMs) {
+                cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+            }
+            return cal.timeInMillis
+        }
+
+        internal fun isSvgSource(url: String?, permFile: File? = null): Boolean {
+            if (permFile != null && permFile.name.endsWith(".svg", ignoreCase = true)) {
+                return true
+            }
+            val clean = url?.trim()?.lowercase() ?: return false
+            if (clean.startsWith("data:image/svg", ignoreCase = true)) return true
+            val path = clean.substringBefore('?').substringBefore('#')
+            return path.endsWith(".svg") || path.endsWith(".svgz")
+        }
+
+        internal fun isSafeForRgb565(url: String, permFile: File? = null): Boolean {
+            if (permFile != null && (permFile.name.endsWith(".png", ignoreCase = true) ||
+                    permFile.name.endsWith(".svg", ignoreCase = true))
+            ) {
+                return false
+            }
+            return isLikelyOpaqueJpeg(url)
+        }
 
         internal fun buildDiskCachePolicy(persistInStorage: Boolean): CachePolicy =
             if (persistInStorage) CachePolicy.ENABLED else CachePolicy.DISABLED
@@ -473,7 +506,12 @@ class TvImageLoader private constructor(context: Context) {
         }
 
         internal fun isLikelyOpaqueJpeg(url: String): Boolean {
-            val path = url.substringBefore('?').substringBefore('#').lowercase()
+            val lower = url.lowercase()
+            if (lower.startsWith("data:image/jpeg;") || lower.startsWith("data:image/jpg;")) {
+                return true
+            }
+            if (lower.startsWith("data:")) return false
+            val path = lower.substringBefore('?').substringBefore('#')
             return path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".jfif")
         }
 
@@ -661,6 +699,7 @@ class TvImageLoader private constructor(context: Context) {
         }
 
         imageView.setTag(R.id.iv_channel_logo, validUrl)
+        imageView.setTag(R.id.fl_logo_container, isSvgSource(validUrl, permFile))
         val coilData: Any = permFile ?: validUrl
 
         try {
@@ -676,8 +715,8 @@ class TvImageLoader private constructor(context: Context) {
                 scale(Scale.FIT)
                 precision(Precision.INEXACT)
                 allowHardware(false)
-                // Preserve full alpha transparency for PNG/WebP/SVG/extensionless CDN logos; allow 565 only for opaque JPEGs
-                allowRgb565(isLikelyOpaqueJpeg(validUrl))
+                // Preserve full alpha transparency for PNG/WebP/SVG/extensionless CDN logos; allow RGB_565 only for opaque JPEGs
+                allowRgb565(isSafeForRgb565(validUrl, permFile))
                 crossfade(false)
                 listener(
                     onError = { _, _ ->
@@ -725,6 +764,7 @@ class TvImageLoader private constructor(context: Context) {
         }
 
         imageView.setTag(R.id.iv_channel_logo, validUrl)
+        trackMatchLogoUrlForPurge(validUrl)
         try {
             imageView.load(validUrl, imageLoader) {
                 memoryCacheKey(validUrl)
@@ -740,8 +780,13 @@ class TvImageLoader private constructor(context: Context) {
                     transformations(WHITE_BOX_TRANSFORMATION)
                 }
                 crossfade(false)
-                if (validUrl.contains("tvsiir.co", ignoreCase = true)) {
-                    addHeader("Referer", "https://tvsiir.co/")
+                when {
+                    validUrl.contains("siretv.net", ignoreCase = true) -> {
+                        addHeader("Referer", "https://siretv.net/")
+                    }
+                    validUrl.contains("tvsiir.co", ignoreCase = true) -> {
+                        addHeader("Referer", "https://tvsiir.co/")
+                    }
                 }
                 listener(
                     onError = { _, _ ->
@@ -768,6 +813,7 @@ class TvImageLoader private constructor(context: Context) {
         if (recentPreloadUrls.get(validUrl) != null) return
         if (activePreloads.get() >= MAX_CONCURRENT_PRELOADS) return
         recentPreloadUrls.put(validUrl, true)
+        trackMatchLogoUrlForPurge(validUrl)
 
         try {
             activePreloads.incrementAndGet()
@@ -785,8 +831,13 @@ class TvImageLoader private constructor(context: Context) {
                     if (!isTransparentLogosCcUrl(validUrl)) {
                         transformations(WHITE_BOX_TRANSFORMATION)
                     }
-                    if (validUrl.contains("tvsiir.co", ignoreCase = true)) {
-                        addHeader("Referer", "https://tvsiir.co/")
+                    when {
+                        validUrl.contains("siretv.net", ignoreCase = true) -> {
+                            addHeader("Referer", "https://siretv.net/")
+                        }
+                        validUrl.contains("tvsiir.co", ignoreCase = true) -> {
+                            addHeader("Referer", "https://tvsiir.co/")
+                        }
                     }
                 }
                 .listener(
@@ -812,8 +863,65 @@ class TvImageLoader private constructor(context: Context) {
 
     fun clearMatchLogo(imageView: ImageView) {
         imageView.setTag(R.id.iv_channel_logo, null)
+        imageView.setTag(R.id.fl_logo_container, null)
         imageView.dispose()
         imageView.setImageResource(R.drawable.ic_nav_matches)
+    }
+
+    private fun matchLogoPurgePrefs() =
+        runCatching { appContext.getSharedPreferences(MATCH_LOGO_PURGE_PREFS, Context.MODE_PRIVATE) }.getOrNull()
+
+    private val pendingTrackedMatchLogos = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun trackMatchLogoUrlForPurge(url: String) {
+        if (!pendingTrackedMatchLogos.add(url)) return
+        val prefs = matchLogoPurgePrefs() ?: return
+        val nextPurge = prefs.getLong(KEY_NEXT_MATCH_LOGO_PURGE_MS, 0L)
+        val editor = prefs.edit()
+        if (nextPurge <= 0L) {
+            editor.putLong(KEY_NEXT_MATCH_LOGO_PURGE_MS, computeNextLocal02AmMs(System.currentTimeMillis()))
+        }
+        val existing = prefs.getStringSet(KEY_CACHED_MATCH_LOGO_URLS, null)?.toMutableSet() ?: HashSet()
+        if (existing.size < 400 && existing.add(url)) {
+            editor.putStringSet(KEY_CACHED_MATCH_LOGO_URLS, existing)
+        }
+        editor.apply()
+    }
+
+    /**
+     * Deletes cached match team logos on the next app open after 02:00 AM user local time
+     * (never touches Favorites channel logos or permanent storage).
+     */
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun purgeMatchTeamLogosIfDue(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val prefs = matchLogoPurgePrefs() ?: return false
+        val nextPurgeMs = prefs.getLong(KEY_NEXT_MATCH_LOGO_PURGE_MS, 0L)
+        if (nextPurgeMs <= 0L) {
+            prefs.edit().putLong(KEY_NEXT_MATCH_LOGO_PURGE_MS, computeNextLocal02AmMs(nowMs)).apply()
+            return false
+        }
+        if (nowMs < nextPurgeMs) return false
+
+        val trackedUrls = HashSet<String>()
+        prefs.getStringSet(KEY_CACHED_MATCH_LOGO_URLS, null)?.let { trackedUrls.addAll(it) }
+        trackedUrls.addAll(pendingTrackedMatchLogos)
+        pendingTrackedMatchLogos.clear()
+
+        for (url in trackedUrls) {
+            recentPreloadUrls.remove(url)
+            failedUrlTimestamps.remove(url)
+            imageLoader.memoryCache?.remove(MemoryCache.Key(url))
+            runCatching { imageLoader.diskCache?.remove(url) }
+        }
+        runCatching {
+            val matchCacheDir = File(appContext.cacheDir, MATCH_LOGO_CACHE_DIR_NAME)
+            if (matchCacheDir.exists()) matchCacheDir.deleteRecursively()
+        }
+        prefs.edit()
+            .remove(KEY_CACHED_MATCH_LOGO_URLS)
+            .putLong(KEY_NEXT_MATCH_LOGO_PURGE_MS, computeNextLocal02AmMs(nowMs))
+            .apply()
+        return true
     }
 
     fun loadPoster(
@@ -845,6 +953,7 @@ class TvImageLoader private constructor(context: Context) {
         }
 
         imageView.setTag(R.id.iv_channel_logo, validUrl)
+        imageView.setTag(R.id.fl_logo_container, isSvgSource(validUrl, permFile))
         val coilData: Any = permFile ?: validUrl
 
         try {
@@ -862,7 +971,7 @@ class TvImageLoader private constructor(context: Context) {
                 scale(Scale.FIT)
                 precision(Precision.INEXACT)
                 allowHardware(false)
-                allowRgb565(isLikelyOpaqueJpeg(validUrl))
+                allowRgb565(isSafeForRgb565(validUrl, permFile))
                 crossfade(false)
                 if (builtHeaders != null) {
                     headers(builtHeaders)
@@ -921,7 +1030,7 @@ class TvImageLoader private constructor(context: Context) {
                 .scale(Scale.FIT)
                 .precision(Precision.INEXACT)
                 .allowHardware(false)
-                .allowRgb565(isLikelyOpaqueJpeg(validUrl))
+                .allowRgb565(isSafeForRgb565(validUrl, permFile))
                 .listener(
                     onCancel = {
                         activePreloads.decrementAndGet().coerceAtLeast(0)
@@ -945,6 +1054,7 @@ class TvImageLoader private constructor(context: Context) {
 
     fun clear(imageView: ImageView) {
         imageView.setTag(R.id.iv_channel_logo, null)
+        imageView.setTag(R.id.fl_logo_container, null)
         imageView.dispose()
         imageView.setImageResource(R.drawable.ic_tv_placeholder)
     }
@@ -971,7 +1081,7 @@ class TvImageLoader private constructor(context: Context) {
                 .scale(Scale.FIT)
                 .precision(Precision.INEXACT)
                 .allowHardware(false)
-                .allowRgb565(isLikelyOpaqueJpeg(validUrl))
+                .allowRgb565(isSafeForRgb565(validUrl, permFile))
                 .listener(
                     onError = { _, _ ->
                         if (permFile == null) {
@@ -1178,6 +1288,7 @@ class TvImageLoader private constructor(context: Context) {
      */
     fun releaseForPlayback() {
         recentPreloadUrls.evictAll()
+        failedUrlTimestamps.trimToSize(64)
         imageLoader.memoryCache?.clear()
         evictNetworkIdleAsync(cancelPending = true)
     }
@@ -1188,11 +1299,14 @@ class TvImageLoader private constructor(context: Context) {
             (isLowRamDevice && level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN)
         ) {
             recentPreloadUrls.evictAll()
+            failedUrlTimestamps.trimToSize(64)
+            permanentFileCache.trimToSize(if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) 64 else 128)
             imageLoader.memoryCache?.clear()
             evictNetworkIdleAsync(cancelPending = false)
         } else if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
         ) {
+            recentPreloadUrls.trimToSize(64)
             imageLoader.memoryCache?.trimMemory(level)
             evictNetworkIdleAsync(cancelPending = false)
         }

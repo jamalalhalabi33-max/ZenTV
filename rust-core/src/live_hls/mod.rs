@@ -56,6 +56,7 @@ pub struct LiveStreamConfig {
     pub x_user_agent: String,
     pub headers: HashMap<String, String>,
     pub prefer_eu_dns: bool,
+    pub prefer_hls: bool,
     pub watchdog_timeout_sec: i64,
 }
 
@@ -308,14 +309,20 @@ impl LiveHlsState {
         if !clean_new_url.is_empty() {
             let mut cfg = sess.config.write().await;
             cfg.resolved_url = clean_new_url.to_string();
-            if let Some(tok) = new_token {
-                if !tok.is_empty() {
-                    cfg.token = tok;
-                }
-            }
             if let Some(hdrs) = new_headers {
                 if !hdrs.is_empty() {
                     cfg.headers = hdrs;
+                }
+            }
+            if let Some(tok) = new_token {
+                if !tok.is_empty() {
+                    if !cfg.headers.is_empty() {
+                        cfg.headers
+                            .retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
+                        cfg.headers
+                            .insert("Authorization".to_string(), format!("Bearer {tok}"));
+                    }
+                    cfg.token = tok;
                 }
             }
             *sess.current_url.write().await = clean_new_url.to_string();
@@ -1131,7 +1138,7 @@ async fn serve_upstream_hls_playlist(
         Some(u) => u.to_string(),
         None => sess.current_url.read().await.clone(),
     };
-    let cfg = sess.config.read().await.clone();
+    let mut cfg = sess.config.read().await.clone();
 
     for attempt in 0..3 {
         if sess.is_stopped() {
@@ -1160,6 +1167,7 @@ async fn serve_upstream_hls_playlist(
                         _ => {
                             if attempt < 2 {
                                 let _ = refresh_stalker_link(sess, attempt >= 1).await;
+                                cfg = sess.config.read().await.clone();
                                 if explicit_url.is_none() {
                                     attempt_url = sess.current_url.read().await.clone();
                                 }
@@ -1198,8 +1206,11 @@ async fn serve_upstream_hls_playlist(
                 if code == 401 || code == 403 || code == 404 || code == 410 || code == 458 || code >= 500 {
                     let force_reauth = code == 401 || code == 403 || code == 458 || attempt >= 1;
                     let refreshed = refresh_stalker_link(sess, force_reauth).await;
-                    if explicit_url.is_none() && refreshed {
-                        attempt_url = sess.current_url.read().await.clone();
+                    if refreshed {
+                        cfg = sess.config.read().await.clone();
+                        if explicit_url.is_none() {
+                            attempt_url = sess.current_url.read().await.clone();
+                        }
                     }
                     tokio::time::sleep(Duration::from_millis(120)).await;
                     continue;
@@ -1207,8 +1218,11 @@ async fn serve_upstream_hls_playlist(
             }
             Err(_) => {
                 let refreshed = refresh_stalker_link(sess, attempt >= 1).await;
-                if explicit_url.is_none() && refreshed {
-                    attempt_url = sess.current_url.read().await.clone();
+                if refreshed {
+                    cfg = sess.config.read().await.clone();
+                    if explicit_url.is_none() {
+                        attempt_url = sess.current_url.read().await.clone();
+                    }
                 }
                 tokio::time::sleep(Duration::from_millis(120)).await;
             }
@@ -1490,6 +1504,8 @@ async fn open_upstream_with_redirects(
         if is_portal_or_origin {
             let mut has_referer = false;
             let mut has_origin = false;
+            let mut has_user_agent = false;
+            let mut has_x_user_agent = false;
             if !cfg.headers.is_empty() {
                 for (k, v) in &cfg.headers {
                     let kl = k.to_ascii_lowercase();
@@ -1504,10 +1520,16 @@ async fn open_upstream_with_redirects(
                         has_referer = true;
                     } else if kl == "origin" {
                         has_origin = true;
+                    } else if kl == "user-agent" {
+                        has_user_agent = true;
+                    } else if kl == "x-user-agent" {
+                        has_x_user_agent = true;
                     }
                     req = req.header(k.as_str(), v.as_str());
                 }
             } else {
+                has_user_agent = true;
+                has_x_user_agent = true;
                 req = crate::mag::apply_mag_headers(
                     req,
                     &cfg.token,
@@ -1517,10 +1539,10 @@ async fn open_upstream_with_redirects(
                     &cfg.stb_model,
                 );
             }
-            if !cfg.user_agent.trim().is_empty() {
+            if !has_user_agent && !cfg.user_agent.trim().is_empty() {
                 req = req.header("User-Agent", cfg.user_agent.trim());
             }
-            if !cfg.x_user_agent.trim().is_empty() {
+            if !has_x_user_agent && !cfg.x_user_agent.trim().is_empty() {
                 req = req.header("X-User-Agent", cfg.x_user_agent.trim());
             }
             if let (Some(ref cp), Some(ref ch)) = (&parsed_cur, &cur_host) {
@@ -1582,6 +1604,27 @@ fn same_host_or_root(a: &str, b: &str) -> bool {
     }
 }
 
+fn is_probably_hls_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    let no_frag = lower.split('#').next().unwrap_or(&lower);
+    let path = no_frag.split('?').next().unwrap_or(no_frag);
+    if path.ends_with(".m3u8") || path.ends_with(".m3u") {
+        return true;
+    }
+    if let Some(query) = no_frag.split_once('?').map(|(_, q)| q) {
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if matches!(k, "extension" | "output" | "format" | "type" | "container" | "ext" | "fmt")
+                    && matches!(v, "m3u8" | "m3u" | "hls" | "mpegurl")
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 async fn refresh_stalker_link(sess: &Arc<LiveSession>, force_reauth: bool) -> bool {
     let _guard = sess.refresh_lock.lock().await;
     let cfg = sess.config.read().await.clone();
@@ -1592,7 +1635,7 @@ async fn refresh_stalker_link(sess: &Arc<LiveSession>, force_reauth: bool) -> bo
     } else {
         return false;
     };
-    if cfg.cmd.trim().is_empty() && cfg.resolved_url.trim().is_empty() {
+    if cfg.cmd.trim().is_empty() && cfg.resolved_url.trim().is_empty() && cfg.stream_id.trim().is_empty() {
         return false;
     }
 
@@ -1626,16 +1669,63 @@ async fn refresh_stalker_link(sess: &Arc<LiveSession>, force_reauth: bool) -> bo
         let _ = client.authenticate().await;
     }
 
-    let cmd_to_resolve = if !cfg.cmd.trim().is_empty() {
-        cfg.cmd.trim().to_string()
-    } else {
-        format!("ffrt {}", cfg.resolved_url.trim())
-    };
+    let current_url = sess.current_url.read().await.clone();
+    let current_mode = *sess.mode.read().await;
+    let prefer_m3u8 = cfg.prefer_hls
+        || current_mode == SessionMode::UpstreamHls
+        || is_probably_hls_url(&current_url);
 
-    let mut fresh_link = client.create_link(&cmd_to_resolve).await.ok();
-    if fresh_link.is_none() && !force_reauth {
-        let _ = client.authenticate().await;
-        fresh_link = client.create_link(&cmd_to_resolve).await.ok();
+    let mut candidates: Vec<String> = Vec::with_capacity(3);
+    if !cfg.stream_id.trim().is_empty() {
+        let cmd_l = cfg.cmd.to_ascii_lowercase();
+        if cmd_l.contains("/play/live.php") && !cmd_l.contains("play_token=") {
+            candidates.push(format!("ffrt http://localhost/ch/{}", cfg.stream_id.trim()));
+        }
+    }
+    if !cfg.cmd.trim().is_empty() {
+        candidates.push(cfg.cmd.trim().to_string());
+    }
+    if !cfg.stream_id.trim().is_empty() {
+        let ch_cmd = format!("ffrt http://localhost/ch/{}", cfg.stream_id.trim());
+        if !candidates.contains(&ch_cmd) {
+            candidates.push(ch_cmd);
+        }
+    }
+    if candidates.is_empty() && !cfg.resolved_url.trim().is_empty() {
+        candidates.push(format!("ffrt {}", cfg.resolved_url.trim()));
+    }
+
+    let mut fresh_link: Option<String> = None;
+    for cand in &candidates {
+        if let Ok(link) = client
+            .create_link_with_options(cand, &cfg.stream_id, "undefined")
+            .await
+        {
+            fresh_link = Some(link);
+            break;
+        }
+    }
+    if fresh_link.is_none() {
+        if !force_reauth {
+            let _ = client.authenticate().await;
+            for cand in &candidates {
+                if let Ok(link) = client
+                    .create_link_with_options(cand, &cfg.stream_id, "undefined")
+                    .await
+                {
+                    fresh_link = Some(link);
+                    break;
+                }
+            }
+        }
+        if fresh_link.is_none() {
+            if let Some(primary) = candidates.first() {
+                fresh_link = client
+                    .create_link_with_options(primary, "", "0")
+                    .await
+                    .ok();
+            }
+        }
     }
 
     if let Some(raw_link) = fresh_link {
@@ -1643,13 +1733,19 @@ async fn refresh_stalker_link(sess: &Arc<LiveSession>, force_reauth: bool) -> bo
             &raw_link,
             &cfg.mac,
             &cfg.stream_id,
-            true,
+            prefer_m3u8,
         );
         if repaired.starts_with("http://") || repaired.starts_with("https://") {
             {
                 let mut wcfg = sess.config.write().await;
                 wcfg.resolved_url = repaired.clone();
                 if !client.token.is_empty() {
+                    if !wcfg.headers.is_empty() {
+                        wcfg.headers
+                            .retain(|k, _| !k.eq_ignore_ascii_case("authorization"));
+                        wcfg.headers
+                            .insert("Authorization".to_string(), format!("Bearer {}", client.token));
+                    }
                     wcfg.token = client.token;
                 }
             }

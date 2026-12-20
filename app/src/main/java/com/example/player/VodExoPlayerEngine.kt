@@ -50,16 +50,11 @@ import androidx.media3.extractor.text.CuesWithTiming
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory
 import androidx.media3.extractor.text.SubtitleParser
 import com.example.ai.LiveCueCaptureBuffer
-import okhttp3.ConnectionPool
-import okhttp3.Cookie
-import okhttp3.CookieJar
-import okhttp3.Dispatcher
-import okhttp3.HttpUrl
+import com.example.data.network.NetworkClients
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 
 data class VodStreamMetadata(
     val resolvedUrl: String,
@@ -168,16 +163,26 @@ class VodExoPlayerEngine(
             .setSubtitleParserFactory(capturingSubFactory)
 
         val loadControl = buildOptimizedVodLoadControl(constrained)
+        val capProfile = PlayerStreamHelpers.resolvePlaybackCapProfile(context)
         val trackSelector = DefaultTrackSelector(context).apply {
+            val builder = PlayerStreamHelpers.applyDeviceVideoCaps(
+                buildUponParameters(),
+                capProfile
+            )
             if (forceStereoPcm) {
-                parameters = buildUponParameters()
-                    .setMaxAudioChannelCount(2)
-                    .build()
+                builder.setMaxAudioChannelCount(2)
             }
+            parameters = builder.build()
         }
 
         val downmixStereo = PlayerStreamHelpers.shouldDownmixSurroundToStereo(context, forceStereoPcm)
-        val renderersFactory = Universal8BitRenderersFactory(context, downmixStereo, silentAudioProcessor).apply {
+        val renderersFactory = Universal8BitRenderersFactory(
+            context = context,
+            downmixStereo = downmixStereo,
+            capProfile = capProfile,
+            preferUniversal8Bit = forceSoftwareVideo || recoveryTier >= 1,
+            silentAudioProcessor = silentAudioProcessor
+        ).apply {
             setExtensionRendererMode(
                 if (forceSoftwareAudio) {
                     DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER
@@ -404,7 +409,7 @@ class VodExoPlayerEngine(
                 mimeType = mimeType,
                 useSoftwareVideoFirst = forceSoftwareVideo,
                 useSoftwareAudioFirst = forceSoftwareAudio,
-                amlogicFix = false,
+                amlogicFix = PlayerStreamHelpers.isAmlogicSoC(),
                 blacklistedCodecs = sessionBlacklistedCodecs
             )
         }
@@ -715,6 +720,8 @@ class VodExoPlayerEngine(
     private class Universal8BitRenderersFactory(
         context: Context,
         private val downmixStereo: Boolean,
+        private val capProfile: PlayerStreamHelpers.PlaybackCapProfile,
+        private val preferUniversal8Bit: Boolean,
         private val silentAudioProcessor: SilentAudioDetectorProcessor
     ) : DefaultRenderersFactory(context) {
         override fun buildAudioSink(
@@ -766,20 +773,12 @@ class VodExoPlayerEngine(
                         deviceNeedsNoPostProcessWorkaround,
                         tunnelingAudioSessionId
                     )
-                    runCatching {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                            mf.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT709)
-                            mf.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_SDR_VIDEO)
-                        }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                            if (mf.containsKey(MediaFormat.KEY_HDR_STATIC_INFO)) {
-                                mf.removeKey(MediaFormat.KEY_HDR_STATIC_INFO)
-                            }
-                            if (mf.containsKey("hdr10-plus-info")) {
-                                mf.removeKey("hdr10-plus-info")
-                            }
-                        }
-                    }
+                    PlayerStreamHelpers.applyLowOverheadMediaFormat(
+                        mf = mf,
+                        format = format,
+                        profile = capProfile,
+                        preferUniversal8Bit = preferUniversal8Bit
+                    )
                     return mf
                 }
             }
@@ -896,56 +895,12 @@ class VodExoPlayerEngine(
         private const val MAX_RECOVERY_TIERS = 2
         private const val MAX_TRANSIENT_IO_RETRIES = 2
 
-        private val sharedCookieJar = object : CookieJar {
-            private val store = ConcurrentHashMap<String, List<Cookie>>()
-            override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
-                if (cookies.isNotEmpty()) {
-                    store[url.host] = cookies
-                }
-            }
-            override fun loadForRequest(url: HttpUrl): List<Cookie> = store[url.host] ?: emptyList()
-        }
-
-        private val sharedConnectionPool = ConnectionPool(8, 60, TimeUnit.SECONDS)
-
         // HTTP/1.1 avoids HTTP/2 single-stream WINDOW_UPDATE throttling on IPTV/Stalker VOD CDNs
-        val sharedVodOkHttpClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .dns(FastDns)
-                .cookieJar(sharedCookieJar)
-                .dispatcher(Dispatcher().apply {
-                    maxRequests = 24
-                    maxRequestsPerHost = 12
-                })
-                .connectionPool(sharedConnectionPool)
-                .connectTimeout(6, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
-                .writeTimeout(6, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .protocols(listOf(Protocol.HTTP_1_1))
-                .build()
-        }
+        val sharedVodOkHttpClient: OkHttpClient
+            get() = NetworkClients.vodClient
 
-        private val sharedSubtitleOkHttpClient: OkHttpClient by lazy {
-            OkHttpClient.Builder()
-                .dns(FastDns)
-                .cookieJar(sharedCookieJar)
-                .dispatcher(Dispatcher().apply {
-                    maxRequests = 16
-                    maxRequestsPerHost = 6
-                })
-                .connectionPool(sharedConnectionPool)
-                .connectTimeout(8, TimeUnit.SECONDS)
-                .readTimeout(20, TimeUnit.SECONDS)
-                .writeTimeout(8, TimeUnit.SECONDS)
-                .retryOnConnectionFailure(true)
-                .followRedirects(true)
-                .followSslRedirects(true)
-                .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-                .build()
-        }
+        private val sharedSubtitleOkHttpClient: OkHttpClient
+            get() = NetworkClients.subtitleClient
 
         val sessionBlacklistedCodecs: MutableSet<String> = ConcurrentHashMap.newKeySet()
 

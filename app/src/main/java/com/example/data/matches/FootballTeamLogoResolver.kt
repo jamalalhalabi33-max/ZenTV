@@ -2004,11 +2004,13 @@ object FootballTeamLogoResolver {
         }.getOrNull()
     }
 
-    private val GENERIC_MATCH_TOKENS = setOf(
-        "city", "united", "real", "club", "fc", "cf", "sc", "al", "el", "sporting",
-        "de", "athletic", "town", "san", "saint", "ac", "as", "fk", "bk", "sk", "afc", "cd",
-        "inter", "ahli", "ahly"
-    )
+    private val GENERIC_MATCH_TOKENS: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        setOf(
+            "city", "united", "real", "club", "fc", "cf", "sc", "al", "el", "sporting",
+            "de", "athletic", "town", "san", "saint", "ac", "as", "fk", "bk", "sk", "afc", "cd",
+            "inter", "ahli", "ahly"
+        )
+    }
 
     private fun namesRoughlyMatch(queryNorm: String, candidateNorm: String): Boolean {
         if (queryNorm.isEmpty() || candidateNorm.isEmpty()) return false
@@ -2074,31 +2076,34 @@ object FootballTeamLogoResolver {
         return sb.toString().replace(MULTISPACE_REGEX, " ").trim()
     }
 
-    private val KNOWN_COUNTRY_NAMES: Set<String> = hashSetOf(
-        "مصر", "المغرب", "الجزائر", "تونس", "ليبيا", "السودان", "موريتانيا", "جزر القمر",
-        "السعودية", "السعوديه", "قطر", "الإمارات", "الامارات", "العراق", "الأردن", "الاردن",
-        "البحرين", "عمان", "الكويت", "سوريا", "لبنان", "فلسطين", "اليمن",
-        "فرنسا", "إسبانيا", "اسبانيا", "إنجلترا", "انجلترا", "ألمانيا", "المانيا",
-        "إيطاليا", "ايطاليا", "البرتغال", "هولندا", "بلجيكا", "كرواتيا", "سويسرا",
-        "الدنمارك", "النرويج", "السويد", "بولندا", "أوكرانيا", "اوكرانيا", "النمسا",
-        "التشيك", "صربيا", "تركيا", "اليونان", "اسكتلندا", "ويلز", "روسيا",
-        "البرازيل", "الأرجنتين", "الارجنتين", "أوروغواي", "اوروغواي", "كولومبيا",
-        "تشيلي", "بيرو", "الإكوادور", "الاكوادور", "باراغواي", "المكسيك",
-        "الولايات المتحدة", "أمريكا", "امريكا", "كندا",
-        "اليابان", "كوريا الجنوبية", "أستراليا", "استراليا", "إيران", "ايران", "أوزبكستان", "اوزبكستان",
-        "السنغال", "نيجيريا", "الكاميرون", "كوت ديفوار", "ساحل العاج", "غانا", "جنوب أفريقيا", "جنوب افريقيا", "مالي",
-        "egypt", "morocco", "algeria", "tunisia", "saudi arabia", "qatar", "uae", "iraq", "jordan",
-        "france", "spain", "england", "germany", "italy", "portugal", "netherlands", "belgium",
-        "croatia", "brazil", "argentina", "uruguay", "colombia", "mexico", "usa", "united states",
-        "japan", "south korea", "senegal", "nigeria", "cameroon", "ivory coast", "cote divoire", "ghana", "turkey"
-    )
+    private val KNOWN_COUNTRY_NAMES: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        hashSetOf(
+            "مصر", "المغرب", "الجزائر", "تونس", "ليبيا", "السودان", "موريتانيا", "جزر القمر",
+            "السعودية", "السعوديه", "قطر", "الإمارات", "الامارات", "العراق", "الأردن", "الاردن",
+            "البحرين", "عمان", "الكويت", "سوريا", "لبنان", "فلسطين", "اليمن",
+            "فرنسا", "إسبانيا", "اسبانيا", "إنجلترا", "انجلترا", "ألمانيا", "المانيا",
+            "إيطاليا", "ايطاليا", "البرتغال", "هولندا", "بلجيكا", "كرواتيا", "سويسرا",
+            "الدنمارك", "النرويج", "السويد", "بولندا", "أوكرانيا", "اوكرانيا", "النمسا",
+            "التشيك", "صربيا", "تركيا", "اليونان", "اسكتلندا", "ويلز", "روسيا",
+            "البرازيل", "الأرجنتين", "الارجنتين", "أوروغواي", "اوروغواي", "كولومبيا",
+            "تشيلي", "بيرو", "الإكوادور", "الاكوادور", "باراغواي", "المكسيك",
+            "الولايات المتحدة", "أمريكا", "امريكا", "كندا",
+            "اليابان", "كوريا الجنوبية", "أستراليا", "استراليا", "إيران", "ايران", "أوزبكستان", "اوزبكستان",
+            "السنغال", "نيجيريا", "الكاميرون", "كوت ديفوار", "ساحل العاج", "غانا", "جنوب أفريقيا", "جنوب افريقيا", "مالي",
+            "egypt", "morocco", "algeria", "tunisia", "saudi arabia", "qatar", "uae", "iraq", "jordan",
+            "france", "spain", "england", "germany", "italy", "portugal", "netherlands", "belgium",
+            "croatia", "brazil", "argentina", "uruguay", "colombia", "mexico", "usa", "united states",
+            "japan", "south korea", "senegal", "nigeria", "cameroon", "ivory coast", "cote divoire", "ghana", "turkey"
+        )
+    }
 
     /**
      * Curated multilingual alias -> canonical English Wikipedia article title map.
      * Allows single-request batched `titles=...` resolution of 240+ worldwide clubs & national teams
      * with zero ambiguity (including Arabic variations & disambiguators).
      */
-    private val WIKIPEDIA_TITLE_HINTS: Map<String, String> = buildMap {
+    private val WIKIPEDIA_TITLE_HINTS: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        buildMap {
         fun addWiki(enTitle: String, vararg names: String) {
             for (n in names) {
                 val norm = normalizeTeamName(n)
@@ -2400,12 +2405,14 @@ object FootballTeamLogoResolver {
         addWiki("Iran national football team", "إيران", "ايران", "iran")
         addWiki("Uzbekistan national football team", "أوزبكستان", "اوزبكستان", "uzbekistan")
         addWiki("Australia national soccer team", "أستراليا", "استراليا", "australia")
+        }
     }
 
     /**
      * Legacy offline ESPN ID table kept intact for compatibility & last-resort fallback.
      */
-    private val BUILT_IN_ESPN_IDS: Map<String, String> = buildMap {
+    private val BUILT_IN_ESPN_IDS: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        buildMap {
         fun addTeam(espnId: String, vararg names: String) {
             for (n in names) {
                 val norm = normalizeTeamName(n)
@@ -2462,9 +2469,11 @@ object FootballTeamLogoResolver {
         addTeam("624", "الجزائر", "منتخب الجزائر", "algeria")
         addTeam("659", "تونس", "منتخب تونس", "tunisia")
         addTeam("655", "السعودية", "السعوديه", "منتخب السعودية", "saudi arabia")
+        }
     }
 
-    private val ARABIC_TO_ENGLISH_QUERY: Map<String, String> = mapOf(
+    private val ARABIC_TO_ENGLISH_QUERY: Map<String, String> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        mapOf(
         normalizeTeamName("الأهلي") to "Al Ahly SC",
         normalizeTeamName("الأهلي المصري") to "Al Ahly SC",
         normalizeTeamName("الأهلي السعودي") to "Al-Ahli Saudi FC",
@@ -2540,9 +2549,11 @@ object FootballTeamLogoResolver {
         normalizeTeamName("الشارقة") to "Sharjah FC",
         normalizeTeamName("شباب الأهلي") to "Shabab Al Ahli Club",
         normalizeTeamName("قاسم باشا") to "Kasimpasa SK"
-    )
+        )
+    }
 
-    private val ARABIC_WORD_HINTS: List<Pair<String, String>> = listOf(
+    private val ARABIC_WORD_HINTS: List<Pair<String, String>> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        listOf(
         "ريال" to "Real",
         "سان" to "Saint",
         "سيتي" to "City",
@@ -2558,6 +2569,7 @@ object FootballTeamLogoResolver {
         "بايرن" to "Bayern",
         "إنتر" to "Inter",
         "انتر" to "Inter",
-        "كلوب" to "Club"
-    )
+            "كلوب" to "Club"
+        )
+    }
 }

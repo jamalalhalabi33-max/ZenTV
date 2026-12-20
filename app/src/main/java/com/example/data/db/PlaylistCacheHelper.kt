@@ -918,9 +918,6 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
     }
 
     fun deletePlaylistCache(playlistId: String) {
-        if (com.stalkerhek.tv.engine.RustEngineBridge.isFullRustBackendActive) {
-            com.stalkerhek.tv.engine.RustEngineBridge.safeDataStoreClear(playlistId)
-        }
         val db = writableDatabase
         db.beginTransactionNonExclusive()
         try {
@@ -979,12 +976,6 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
     }
 
     fun getCategories(playlistId: String): List<CategorySummary> {
-        if (com.stalkerhek.tv.engine.RustEngineBridge.isFullRustBackendActive) {
-            val nativeCats = com.stalkerhek.tv.engine.RustEngineBridge.safeDataStoreGetCategories(playlistId)
-            if (!nativeCats.isNullOrEmpty()) {
-                return nativeCats
-            }
-        }
         val list = mutableListOf<CategorySummary>()
         val db = readableDatabase
         val cursor = db.query(
@@ -1293,18 +1284,6 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
         limit: Int,
         offset: Int
     ): List<Channel> {
-        if (com.stalkerhek.tv.engine.RustEngineBridge.isFullRustBackendActive) {
-            val nativeRes = com.stalkerhek.tv.engine.RustEngineBridge.safeDataStoreQueryChannels(
-                playlistId = playlistId,
-                category = category ?: "",
-                query = searchQuery ?: "",
-                offset = offset,
-                limit = limit
-            )
-            if (nativeRes != null && nativeRes.channels.isNotEmpty()) {
-                return nativeRes.channels
-            }
-        }
         val db = readableDatabase
         val prepared = SearchMatcher.prepare(searchQuery)
         if (prepared != null) {

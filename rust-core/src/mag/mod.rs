@@ -41,9 +41,15 @@ pub fn apply_mag_headers(
     } else {
         timezone.trim()
     };
-    let cookie = format!(
-        "PHPSESSID=null; sn={}; mac={}; stb_lang=en; timezone={};",
-        serial_number, mac, tz
-    );
+    let cookie = if serial_number.trim().is_empty() {
+        format!("mac={}; stb_lang=en; timezone={}", mac.trim(), tz)
+    } else {
+        format!(
+            "mac={}; stb_lang=en; timezone={}; sn={}",
+            mac.trim(),
+            tz,
+            serial_number.trim()
+        )
+    };
     b.header("Cookie", cookie)
 }

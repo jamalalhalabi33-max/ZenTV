@@ -142,6 +142,20 @@ impl PortalClient {
         if let Ok(v) = HeaderValue::from_str(&format!("Model: {}; Link: Ethernet", self.model)) {
             h.insert("X-User-Agent", v);
         }
+        let referer_base = self
+            .base_url
+            .split("/server/load.php")
+            .next()
+            .unwrap_or(&self.base_url)
+            .split("/portal.php")
+            .next()
+            .unwrap_or(&self.base_url)
+            .trim_end_matches('/');
+        if !referer_base.is_empty() {
+            if let Ok(v) = HeaderValue::from_str(&format!("{referer_base}/c/")) {
+                h.insert(REFERER, v);
+            }
+        }
         if !self.token.is_empty() {
             if let Ok(v) = HeaderValue::from_str(&format!("Bearer {}", self.token)) {
                 h.insert(AUTHORIZATION, v);
@@ -149,10 +163,9 @@ impl PortalClient {
         }
         let tz = if self.timezone.trim().is_empty() { "UTC" } else { self.timezone.trim() };
         let cookie = format!(
-            "PHPSESSID=null; sn={}; mac={}; stb_lang=en; timezone={};",
-            urlencoding(&self.serial_number),
-            urlencoding(&self.mac),
-            urlencoding(tz),
+            "mac={}; stb_lang=en; timezone={}",
+            self.mac.trim(),
+            tz,
         );
         if let Ok(v) = HeaderValue::from_str(&cookie) {
             h.insert(COOKIE, v);
@@ -208,7 +221,7 @@ impl PortalClient {
 
     async fn authenticate_device_id(&mut self) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
         self.handshake().await?;
-        let url = format!(
+        let mut url = format!(
             "{}?type=stb&action=get_profile&JsHttpRequest=1-xml&hd=1&sn={}&stb_type={}&device_id={}&device_id2={}&auth_second_step=1",
             self.base_url,
             urlencoding(&self.serial_number),
@@ -216,6 +229,9 @@ impl PortalClient {
             urlencoding(&self.device_id),
             urlencoding(&self.device_id2)
         );
+        if !self.signature.trim().is_empty() {
+            url.push_str(&format!("&signature={}", urlencoding(self.signature.trim())));
+        }
         let resp = self.client.get(&url).headers(self.headers()).send().await?;
         let text = resp.text().await?;
         #[derive(Deserialize)]
@@ -339,29 +355,78 @@ impl PortalClient {
     }
 
     pub async fn create_link(&self, cmd: &str) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-        let encoded_cmd: String = cmd
-            .split_whitespace()
-            .map(urlencoding)
-            .collect::<Vec<_>>()
-            .join("%20");
-        let url = format!(
-            "{}?action=create_link&type=itv&cmd={}&JsHttpRequest=1-xml",
-            self.base_url, encoded_cmd
+        self.create_link_with_options(cmd, "", "undefined").await
+    }
+
+    pub async fn create_link_with_options(
+        &self,
+        cmd: &str,
+        ch_id: &str,
+        forced_storage: &str,
+    ) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+        let encoded_cmd = urlencoding(cmd.trim());
+        let storage = if forced_storage.trim().is_empty() {
+            "undefined"
+        } else {
+            forced_storage.trim()
+        };
+        let mut url = format!(
+            "{}?type=itv&action=create_link&cmd={}&forced_storage={}&disable_ad=0&download=0",
+            self.base_url, encoded_cmd, urlencoding(storage)
         );
+        if !ch_id.trim().is_empty() {
+            url.push_str(&format!("&ch_id={}", urlencoding(ch_id.trim())));
+        }
+        url.push_str("&JsHttpRequest=1-xml");
+
         let resp = self.client.get(&url).headers(self.headers()).send().await?;
         let text = resp.text().await?;
         let parsed: serde_json::Value = serde_json::from_str(&text)?;
-        let raw_cmd = parsed["js"]["cmd"]
-            .as_str()
-            .or_else(|| parsed["js"]["url"].as_str())
-            .unwrap_or("")
-            .trim();
+        let js_val = &parsed["js"];
+        let raw_cmd = if let Some(s) = js_val.as_str() {
+            s
+        } else {
+            js_val["cmd"]
+                .as_str()
+                .or_else(|| js_val["url"].as_str())
+                .or_else(|| js_val["stream_url"].as_str())
+                .or_else(|| js_val["link"].as_str())
+                .or_else(|| parsed["cmd"].as_str())
+                .or_else(|| parsed["url"].as_str())
+                .unwrap_or("")
+        }
+        .trim();
         if raw_cmd.is_empty() {
             return Err("Empty create_link cmd".into());
         }
-        let link = raw_cmd.split_whitespace().last().unwrap_or("").trim().to_string();
-        if link.is_empty() {
+        let cleaned = clean_create_link_cmd(raw_cmd);
+        if cleaned.is_empty() {
             return Err("Invalid create_link URL".into());
+        }
+        let mut link = if cleaned.starts_with('/') {
+            if let Ok(base) = url::Url::parse(&self.base_url) {
+                let port_suffix = base.port().map(|p| format!(":{p}")).unwrap_or_default();
+                let host = base.host_str().unwrap_or("");
+                if !host.is_empty() {
+                    format!("{}://{host}{port_suffix}{cleaned}", base.scheme())
+                } else {
+                    cleaned
+                }
+            } else {
+                cleaned
+            }
+        } else {
+            cleaned
+        };
+        let play_token = js_val["play_token"]
+            .as_str()
+            .or_else(|| parsed["play_token"].as_str())
+            .unwrap_or("")
+            .trim();
+        if !play_token.is_empty() && !link.to_ascii_lowercase().contains("play_token=") {
+            let sep = if link.contains('?') { '&' } else { '?' };
+            link.push(sep);
+            link.push_str(&format!("play_token={play_token}"));
         }
         Ok(link)
     }
@@ -416,53 +481,123 @@ impl PortalClient {
     }
 }
 
+fn clean_create_link_cmd(raw: &str) -> String {
+    let mut s = raw
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'')
+        .replace("\\/", "/")
+        .replace("&amp;", "&");
+    for prefix in ["ffmpeg ", "ffrt ", "ffrt2 ", "ffrt3 ", "ffrt4 ", "auto "] {
+        if matches!(s.get(..prefix.len()), Some(p) if p.eq_ignore_ascii_case(prefix)) {
+            s = s[prefix.len()..].trim_start().to_string();
+        }
+    }
+    if let Some(pos) = s.find("http://").or_else(|| s.find("https://")) {
+        let tail = s[pos..].trim();
+        return tail.split_whitespace().next().unwrap_or(tail).to_string();
+    }
+    s.trim().to_string()
+}
+
 pub fn repair_play_endpoint_url(
     raw_url: &str,
     mac: &str,
     fallback_stream_id: &str,
     prefer_m3u8: bool,
 ) -> String {
-    let Ok(mut parsed) = url::Url::parse(raw_url.trim()) else {
-        return raw_url.trim().to_string();
-    };
-    let path_lower = parsed.path().to_ascii_lowercase();
-    let is_play_php = path_lower.contains("/play/live.php") || path_lower.contains("/play/movie.php");
+    let trimmed = raw_url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let is_play_php = lower.contains("/play/live.php")
+        || lower.contains("/play/movie.php")
+        || lower.contains("/play/series.php")
+        || (lower.contains("/play/") && lower.contains(".php"));
     if !is_play_php {
-        return parsed.to_string();
+        return trimmed.to_string();
     }
 
-    let existing: Vec<(String, String)> = parsed
-        .query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    if existing.is_empty() {
-        return parsed.to_string();
+    let (without_frag, frag) = match trimmed.find('#') {
+        Some(idx) => (&trimmed[..idx], &trimmed[idx..]),
+        None => (trimmed, ""),
+    };
+    let (base, raw_query) = match without_frag.find('?') {
+        Some(idx) => (&without_frag[..idx], &without_frag[idx + 1..]),
+        None => (without_frag, ""),
+    };
+    if raw_query.is_empty() {
+        return trimmed.to_string();
     }
 
-    let mut rebuilt: Vec<(String, String)> = Vec::with_capacity(existing.len());
-    for (k, v) in existing {
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for pair in raw_query.split('&') {
+        if pair.trim().is_empty() {
+            continue;
+        }
+        if let Some(eq) = pair.find('=') {
+            let k = pair[..eq].trim().to_string();
+            let v = pair[eq + 1..].trim().to_string();
+            if !k.is_empty() {
+                pairs.push((k, v));
+            }
+        } else {
+            pairs.push((pair.trim().to_string(), String::new()));
+        }
+    }
+
+    let base_lower = base.to_ascii_lowercase();
+    let is_live_play = base_lower.contains("/play/live.php");
+    let clean_mac = mac.trim();
+    let clean_stream_id = fallback_stream_id.trim();
+
+    let mut rebuilt: Vec<(String, String)> = Vec::with_capacity(pairs.len());
+    for (k, v) in pairs {
         let lower_k = k.to_ascii_lowercase();
         let next_v = match lower_k.as_str() {
-            "mac" if v.trim().is_empty() && !mac.trim().is_empty() => mac.trim().to_string(),
-            "stream" if v.trim().is_empty() && !fallback_stream_id.trim().is_empty() => {
-                fallback_stream_id.trim().to_string()
+            "mac" if !clean_mac.is_empty()
+                && (v.trim().is_empty() || v.to_ascii_lowercase().contains("%3a")) =>
+            {
+                clean_mac.to_string()
             }
-            "extension" if prefer_m3u8 && (v.trim().is_empty() || v.eq_ignore_ascii_case("ts")) => {
-                "m3u8".to_string()
+            "stream" if v.trim().is_empty() && !clean_stream_id.is_empty() => {
+                clean_stream_id.to_string()
+            }
+            "extension" if is_live_play => {
+                let ext_l = v.trim().to_ascii_lowercase();
+                if ext_l.is_empty()
+                    || ext_l == "null"
+                    || ext_l == "undefined"
+                    || ext_l == "hls"
+                    || (ext_l == "m3u8" && !prefer_m3u8)
+                {
+                    if prefer_m3u8 { "m3u8".to_string() } else { "ts".to_string() }
+                } else if ext_l == "ts" && prefer_m3u8 {
+                    "m3u8".to_string()
+                } else {
+                    v
+                }
             }
             _ => v,
         };
         rebuilt.push((k, next_v));
     }
 
-    {
-        let mut qp = parsed.query_pairs_mut();
-        qp.clear();
-        for (k, v) in &rebuilt {
-            qp.append_pair(k, v);
-        }
+    let query_str = rebuilt
+        .into_iter()
+        .map(|(k, v)| {
+            if k.eq_ignore_ascii_case("mac") {
+                format!("{k}={v}")
+            } else {
+                format!("{k}={}", v.replace(' ', "%20"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("&");
+
+    if query_str.is_empty() {
+        format!("{base}{frag}")
+    } else {
+        format!("{base}?{query_str}{frag}")
     }
-    parsed.to_string()
 }
 
 pub fn urlencoding(s: &str) -> String {

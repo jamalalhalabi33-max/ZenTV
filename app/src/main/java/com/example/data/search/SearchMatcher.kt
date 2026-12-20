@@ -1,6 +1,5 @@
 package com.example.data.search
 
-import com.stalkerhek.tv.engine.RustEngineBridge
 import java.text.Normalizer
 import kotlin.math.abs
 
@@ -35,9 +34,6 @@ object SearchMatcher {
 
         fun score(target: String?): Int {
             if (target.isNullOrEmpty()) return 0
-            if (RustEngineBridge.isFullRustBackendActive) {
-                RustEngineBridge.safeSearchScore(rawQuery, target)?.let { return it }
-            }
 
             val normBuf = normScratch.get()!!
             normBuf.setLength(0)
@@ -228,19 +224,6 @@ object SearchMatcher {
     ): List<T> {
         val prepared = prepare(query) ?: return items
         if (items.isEmpty()) return emptyList()
-        if (RustEngineBridge.isFullRustBackendActive && !query.isNullOrBlank()) {
-            val packed = RustEngineBridge.buildPackedUtf8Names(items, nameSelector)
-            val indices = RustEngineBridge.safeSearchFilterIndices(query, packed)
-            if (indices != null) {
-                val out = ArrayList<T>(indices.size)
-                for (idx in indices) {
-                    if (idx in items.indices) {
-                        out.add(items[idx])
-                    }
-                }
-                return out
-            }
-        }
         val matched = ArrayList<T>(items.size.coerceAtMost(64))
         var scores = IntArray(items.size.coerceAtMost(64))
         var count = 0
@@ -258,18 +241,20 @@ object SearchMatcher {
         if (count <= 1) {
             return matched
         }
-        val order = Array<Int>(count) { it }
-        java.util.Arrays.sort(order) { a, b -> scores[b].compareTo(scores[a]) }
+        // Pack descending inverted score in upper 32 bits and stable original index in lower 32 bits
+        val packed = LongArray(count) { idx ->
+            ((Int.MAX_VALUE.toLong() - scores[idx].toLong()) shl 32) or (idx.toLong() and 0xFFFFFFFFL)
+        }
+        java.util.Arrays.sort(packed)
         val ranked = ArrayList<T>(count)
-        for (idx in order) {
-            ranked.add(matched[idx])
+        for (entry in packed) {
+            ranked.add(matched[(entry and 0xFFFFFFFFL).toInt()])
         }
         return ranked
     }
 
     fun normalize(raw: String?): String {
         if (raw.isNullOrEmpty()) return ""
-        RustEngineBridge.safeSearchNormalize(raw)?.let { return it }
         val sb = StringBuilder(raw.length)
         normalizeInto(raw, sb)
         return sb.toString()

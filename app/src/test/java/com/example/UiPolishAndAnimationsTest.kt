@@ -264,7 +264,7 @@ class UiPolishAndAnimationsTest {
     }
 
     @Test
-    fun `adaptive squircle rasterizes non bitmap drawables through shader fast path`() {
+    fun `adaptive squircle rasterizes non bitmap drawables through direct bitmap fit inside path`() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val container = AdaptiveSquircleLogoLayout(ctx)
         val iv = ImageView(ctx).apply { id = R.id.iv_channel_logo }
@@ -282,47 +282,49 @@ class UiPolishAndAnimationsTest {
         container.layout(0, 0, 108, 108)
         container.draw(Canvas())
 
-        assertTrue("Expected rasterized non-BitmapDrawable to use shader fast path", container.isUsingShaderFastPath())
+        assertTrue("Expected rasterized non-BitmapDrawable to use direct bitmap fit-inside path", container.isUsingDirectBitmapDraw())
         val bounds = container.getComputedSquircleBounds()
         assertTrue("Expected wider adaptive squircle for 2:1 drawable, got $bounds", bounds.width() > bounds.height())
 
-        // Also ensure intrinsicWidth == -1 drawables rasterize cleanly through the shader fast path
+        // Also ensure intrinsicWidth == -1 drawables rasterize cleanly through the direct bitmap path
         val unknownSizeDrawable: Drawable = ColorDrawable(0xFF336699.toInt())
         iv.setImageDrawable(unknownSizeDrawable)
         container.draw(Canvas())
-        assertTrue(container.isUsingShaderFastPath())
+        assertTrue(container.isUsingDirectBitmapDraw())
     }
 
     @Test
-    fun `rust edition removed while stalkerhek rust files stay intact`() {
+    fun `stalkerhek rust core bridge and CI release workflow are properly configured`() {
         val root = generateSequence(File(System.getProperty("user.dir") ?: ".")) { it.parentFile }
             .firstOrNull { File(it, "settings.gradle.kts").exists() }
             ?: File("..")
 
-        val removed = listOf(
-            ".github/workflows/rust.yml",
-            "rust-core/src/m3u_parser.rs",
-            "rust-core/src/search.rs",
-            "rust-core/src/data_store.rs",
-            "rust-core/src/matches.rs",
-            "rust-core/src/bein_epg.rs",
-            "rust-core/src/playback.rs"
+        val requiredFiles = listOf(
+            "rust-core/Cargo.toml",
+            "rust-core/src/jni_bridge.rs",
+            "rust-core/src/live_hls/mod.rs",
+            "app/src/main/java/com/stalkerhek/tv/engine/RustEngineBridge.kt",
+            ".github/workflows/sign.yml"
         )
-        removed.forEach { rel ->
-            assertFalse("Expected removed file to be absent: $rel", File(root, rel).exists())
+        requiredFiles.forEach { rel ->
+            assertTrue("Expected Stalkerhek file to exist: $rel", File(root, rel).exists())
         }
 
-        val preserved = listOf(
-            ".github/workflows/sign.yml",
-            "rust-core/src/stalker/mod.rs",
-            "rust-core/src/live_hls/mod.rs",
-            "rust-core/src/http_bridge.rs",
-            "rust-core/src/dns.rs",
-            "rust-core/src/memory.rs"
-        )
-        preserved.forEach { rel ->
-            assertTrue("Expected Stalkerhek file to stay intact: $rel", File(root, rel).exists())
-        }
+        val workflow = File(root, ".github/workflows/sign.yml").readText()
+        assertTrue("Expected workflow to build rust-core via cargo ndk", workflow.contains("cargo ndk"))
+        assertTrue("Expected workflow to decode debug.keystore fallback", workflow.contains("debug.keystore.base64"))
+        assertTrue("Expected workflow to build signed release APK", workflow.contains("assembleRelease"))
+        assertTrue("Expected workflow to use parallel Rust cache transfer", workflow.contains("actions/cache/save@v4"))
+        assertTrue("Expected workflow to restore cached native libs", workflow.contains("actions/cache/restore@v4"))
+        assertFalse("Expected workflow not to use Actions artifact uploads", workflow.contains("upload-artifact"))
+        assertFalse("Expected workflow not to use Actions artifact downloads", workflow.contains("download-artifact"))
+        assertFalse("Expected workflow not to run unit tests", workflow.contains("testDebugUnitTest"))
+        assertTrue("Expected workflow to verify APK signature", workflow.contains("apksigner"))
+        assertTrue("Expected workflow to pass version override", workflow.contains("versionNameOverride"))
+        assertTrue("Expected workflow to delete previous releases", workflow.contains("gh release delete"))
+
+        val proguard = File(root, "app/proguard-rules.pro").readText()
+        assertTrue("Expected ProGuard keep rule for RustEngineBridge", proguard.contains("com.stalkerhek.tv.engine.**"))
     }
 
     @Test

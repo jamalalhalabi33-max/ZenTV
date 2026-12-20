@@ -26,9 +26,9 @@ class StalkerFastCatalog(
     private val normNames = ArrayList<String>(256)
     private var masks = LongArray(256)
     private val seenKeys = HashSet<String>(256)
-    private val queryIndexCache = object : LinkedHashMap<String, IntArray>(16, 0.75f, true) {
+    private val queryIndexCache = object : LinkedHashMap<String, IntArray>(8, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, IntArray>?): Boolean {
-            return size > 12
+            return size > 6
         }
     }
 
@@ -140,15 +140,13 @@ class StalkerFastCatalog(
         val safeOffset = offset.coerceAtLeast(0)
         val safeLimit = limit.coerceAtLeast(1)
 
-        var matchedIndices: IntArray?
         val itemCountSnapshot: Int
         val normSnapshot: Array<String>
         val maskSnapshot: LongArray
 
         synchronized(lock) {
-            matchedIndices = queryIndexCache[prepared.normQuery]
-            if (matchedIndices != null) {
-                val cached = matchedIndices!!
+            val cached = queryIndexCache[prepared.normQuery]
+            if (cached != null) {
                 val total = cached.size
                 if (safeOffset >= total) return total to emptyList()
                 val end = minOf(safeOffset + safeLimit, total)
@@ -165,7 +163,8 @@ class StalkerFastCatalog(
         }
 
         // Lock-free tight primitive scan over pre-normalized strings + 64-bit masks.
-        var packedBuf = LongArray(64)
+        val initialBufSize = (itemCountSnapshot / 8).coerceIn(16, 128)
+        var packedBuf = LongArray(initialBufSize)
         var count = 0
         for (i in 0 until itemCountSnapshot) {
             val score = prepared.scorePreNormalized(normSnapshot[i], maskSnapshot[i])
@@ -209,6 +208,22 @@ class StalkerFastCatalog(
         forceFavorite: Boolean
     ): List<StalkerMediaItem> {
         if (window.isEmpty()) return window
+        // Fast path: avoid allocating a duplicate list when every item already matches
+        var needsCopy = false
+        for (item in window) {
+            val isFav = if (forceFavorite) {
+                true
+            } else if (favoriteIds.isEmpty()) {
+                false
+            } else {
+                favoriteIds.contains("${portalId}::${item.mediaType.name}::${item.kind.name}::${item.id}")
+            }
+            if (item.isFavorite != isFav) {
+                needsCopy = true
+                break
+            }
+        }
+        if (!needsCopy) return window
         val out = ArrayList<StalkerMediaItem>(window.size)
         for (item in window) {
             val isFav = if (forceFavorite) {
@@ -221,6 +236,15 @@ class StalkerFastCatalog(
             out.add(if (item.isFavorite == isFav) item else item.copy(isFavorite = isFav))
         }
         return out
+    }
+
+    fun trimCaches() {
+        synchronized(lock) {
+            queryIndexCache.clear()
+            if (items.size < masks.size / 2 && items.isNotEmpty()) {
+                masks = masks.copyOf(items.size)
+            }
+        }
     }
 
     fun clear() {

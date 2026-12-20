@@ -166,6 +166,16 @@ object RustEngineBridge {
         }
     }
 
+    fun safeGetLiveProxyStatus(): String? {
+        if (!isNativeLoaded) return null
+        return try {
+            nativeGetLiveProxyStatus()
+        } catch (t: Throwable) {
+            safeLog("nativeGetLiveProxyStatus failed: ${t.message}")
+            null
+        }
+    }
+
     fun safeShutdown() {
         if (!isNativeLoaded) return
         try {
@@ -507,7 +517,7 @@ object RustEngineBridge {
     )
 
     fun safeTrimMemory(level: Int): NativeMemoryStats? {
-        if (!isFullRustBackendActive) return null
+        if (!isNativeLoaded) return null
         return try {
             val raw = nativeTrimMemory(level)
             if (raw.isBlank() || raw == "{}") return null
@@ -526,7 +536,7 @@ object RustEngineBridge {
     }
 
     fun safeGetMemoryStats(): NativeMemoryStats? {
-        if (!isFullRustBackendActive) return null
+        if (!isNativeLoaded) return null
         return try {
             val raw = nativeGetMemoryStats()
             if (raw.isBlank() || raw == "{}") return null

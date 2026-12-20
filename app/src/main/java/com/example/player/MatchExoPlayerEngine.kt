@@ -460,7 +460,7 @@ class MatchExoPlayerEngine(
                 mimeType = mimeType,
                 useSoftwareVideoFirst = forceSoftwareVideo,
                 useSoftwareAudioFirst = forceSoftwareAudio,
-                amlogicFix = false,
+                amlogicFix = PlayerStreamHelpers.isAmlogicSoC(),
                 blacklistedCodecs = sessionBlacklistedCodecs
             )
         }

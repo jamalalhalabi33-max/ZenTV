@@ -1,7 +1,7 @@
 package com.example.ai
 
 import android.util.LruCache
-import com.example.player.FastDns
+import com.example.data.network.NetworkClients
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -10,14 +10,11 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-import okhttp3.ConnectionPool
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import org.json.JSONArray
 import java.net.URLEncoder
-import java.util.concurrent.TimeUnit
 
 /**
  * Extremely lightweight (<1 MB RAM, 0 KB model bloat), free, zero-delay real-time subtitle translation engine
@@ -36,17 +33,8 @@ object FastSubtitleTranslator {
 
     private val MARKER_REGEX = Regex("""\[\[\s*ZT\s*(\d+)\s*\]\]""", RegexOption.IGNORE_CASE)
 
-    private val httpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .dns(FastDns)
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .writeTimeout(4, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
-    }
+    private val httpClient: OkHttpClient
+        get() = NetworkClients.translatorClient
 
     private val translationCache = LruCache<String, String>(800)
     private val requestSemaphore = Semaphore(MAX_CONCURRENT_REQUESTS)

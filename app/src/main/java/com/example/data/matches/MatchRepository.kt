@@ -2,18 +2,14 @@ package com.example.data.matches
 
 import android.net.Uri
 import android.util.Base64
-import com.example.player.FastDns
-import com.stalkerhek.tv.engine.RustEngineBridge
+import com.example.data.network.NetworkClients
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import okhttp3.CacheControl
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
-import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
@@ -31,52 +27,22 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Lightweight parser & stream resolver for Today's Matches (`tvsiir.co` backend).
+ * Lightweight parser & stream resolver for Today's Matches (`siretv.net` backend).
  * Designed for zero background activity and minimal memory footprint on 1GB armv7a devices:
- * - Only fetches when user enters/re-enters the Matches sidebar tab.
+ * - Only fetches when user enters/re-enters or when an upcoming match time arrives.
  * - Cancels in-flight OkHttp Calls immediately when coroutine is cancelled.
  * - ThreadLocal date formatters prevent repeated allocation during HTML parsing.
  */
 object MatchRepository {
-    const val BASE_URL = "https://tvsiir.co/"
+    const val BASE_URL = "https://siretv.net/"
+    const val BOARD_API_URL = "https://siretv.net/api/board"
     const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
-    private val sharedClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .dns(FastDns)
-            .dispatcher(Dispatcher().apply {
-                maxRequests = 8
-                maxRequestsPerHost = 4
-            })
-            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-            .build()
-    }
-
-    fun getHttpClient(): OkHttpClient = sharedClient
+    fun getHttpClient(): OkHttpClient = NetworkClients.matchClient
 
     suspend fun fetchTodayMatches(): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
         runCatching {
-            if (RustEngineBridge.isFullRustBackendActive) {
-                val rawJson = RustEngineBridge.safeFetchTodayMatches(BASE_URL)
-                if (!rawJson.isNullOrBlank()) {
-                    val root = JSONObject(rawJson)
-                    if (root.optBoolean("ok", false)) {
-                        val matches = sportMatchesFromJsonArray(root.optJSONArray("matches"))
-                        TeamLogoMatcher.recordLogos(matches)
-                        return@runCatching matches
-                    }
-                    val err = root.optString("error", "")
-                    if (err.isNotBlank()) throw IOException(err)
-                }
-            }
             val html = fetchHtml(BASE_URL, BASE_URL)
             val matches = MatchHtmlParser.parseTodayMatches(html)
             TeamLogoMatcher.recordLogos(matches)
@@ -88,18 +54,40 @@ object MatchRepository {
         watchUrl: String,
         externalMatchId: String = ""
     ): MatchStreamResult = withContext(Dispatchers.IO) {
-        if (RustEngineBridge.isFullRustBackendActive) {
-            val rawJson = RustEngineBridge.safeResolveMatchStreams(watchUrl, externalMatchId)
-            if (!rawJson.isNullOrBlank()) {
-                val parsed = runCatching { matchStreamResultFromJson(JSONObject(rawJson)) }.getOrNull()
-                if (parsed != null) return@withContext parsed
-            }
-        }
         MatchStreamResolver.resolve(
             watchUrl = watchUrl,
             externalMatchId = externalMatchId,
             fetcher = { url, referer -> fetchHtml(url, referer) }
         )
+    }
+
+    /**
+     * Computes milliseconds until the next match refresh moment:
+     * - 1 minute before kickoff (e.g. 15:00 -> 14:59) when still more than 1 minute away.
+     * - Exactly at kickoff when already inside the final minute before kickoff.
+     * Returns null when no upcoming match remains (stops periodic polling entirely).
+     */
+    internal fun computeNextMatchRefreshDelayMs(
+        matches: List<SportMatch>,
+        nowMs: Long
+    ): Long? {
+        var nextWakeMs = Long.MAX_VALUE
+        for (match in matches) {
+            val kickoffMs = match.startEpochMs
+            if (kickoffMs <= 0L) continue
+            val preKickoffMs = kickoffMs - 60_000L
+            val candidateMs = when {
+                preKickoffMs > nowMs -> preKickoffMs
+                kickoffMs > nowMs -> kickoffMs
+                else -> continue
+            }
+            if (candidateMs < nextWakeMs) {
+                nextWakeMs = candidateMs
+            }
+        }
+        if (nextWakeMs == Long.MAX_VALUE) return null
+        // Small buffer past the boundary prevents re-triggering the same target due to clock jitter.
+        return ((nextWakeMs - nowMs) + 250L).coerceAtLeast(1_000L)
     }
 
     internal fun optNullableString(obj: JSONObject, key: String): String? {
@@ -186,7 +174,7 @@ object MatchRepository {
             .header("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
             .build()
 
-        return awaitCallText(sharedClient.newCall(request))
+        return awaitCallText(NetworkClients.matchClient.newCall(request))
     }
 
     private suspend fun awaitCallText(call: Call): String =
@@ -302,8 +290,42 @@ object MatchHtmlParser {
         }
     }
 
+    private val SIRE_SECTION_REGEX =
+        Regex("""<section\s+class="comp"[^>]*>(.*?)</section>""", RegexOption.DOT_MATCHES_ALL)
+    private val SIRE_LEAGUE_NAME_REGEX =
+        Regex("""<h2\s+class="comp-head"[^>]*>.*?<a[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
+    private val SIRE_CARD_REGEX =
+        Regex("""<a\s+class="card([^"]*)"([^>]*)>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
+    private val SIRE_HREF_REGEX = Regex("""href=["']([^"']+)["']""")
+    private val SIRE_MID_REGEX = Regex("""data-mid=["']([^"']+)["']""")
+    private val SIRE_HOME_SIDE_REGEX =
+        Regex("""<div\s+class="side\s+home"[^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
+    private val SIRE_AWAY_SIDE_REGEX =
+        Regex("""<div\s+class="side\s+away"[^>]*>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
+    private val SIRE_TNAME_REGEX =
+        Regex("""<span\s+class="tname"[^>]*>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
+    private val SIRE_KICK_REGEX =
+        Regex("""<b\s+class="kick"[^>]*data-kickoff=["']([^"']+)["'][^>]*>(.*?)</b>""", RegexOption.DOT_MATCHES_ALL)
+    private val SIRE_SCORE_REGEX =
+        Regex("""<(?:b|span)\s+class="score"[^>]*>(.*?)</(?:b|span)>""", RegexOption.DOT_MATCHES_ALL)
+    private val SIRE_PILL_REGEX =
+        Regex("""<span\s+class="pill([^"]*)"[^>]*>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
+    private val SIRE_CHANNEL_REGEX =
+        Regex("""<span\s+class="mi\s+ch"[^>]*>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
+    private val SIRE_SCORE_SPLIT_REGEX = Regex("""(\d+)\s*[-–:]\s*(\d+)""")
+
     fun parseTodayMatches(html: String): List<SportMatch> {
         if (html.isBlank()) return emptyList()
+
+        // 1. Primary: siretv.net card markup (<section class="comp"> / <a class="card ...">)
+        if (html.contains("class=\"card ") || html.contains("data-kickoff=") || html.contains("data-mid=")) {
+            val sireMatches = parseSireTvMatches(html)
+            if (sireMatches.isNotEmpty()) {
+                return sireMatches
+            }
+        }
+
+        // 2. Legacy fallback: AY_Match markup (tvsiir.co mirrors / historical fixtures)
         val parts = html.split("<div class=\"AY_Match")
         if (parts.size <= 1) return emptyList()
 
@@ -315,6 +337,131 @@ object MatchHtmlParser {
             val match = parseMatchBlock(block, i) ?: continue
             if (seenIds.add(match.id)) {
                 matches.add(match)
+            }
+        }
+        return matches
+    }
+
+    internal fun parseSireTvMatches(html: String): List<SportMatch> {
+        val matches = ArrayList<SportMatch>()
+        val seenIds = HashSet<String>()
+
+        fun parseCardMatch(
+            cardClassRaw: String,
+            cardAttrs: String,
+            cardBody: String,
+            leagueName: String,
+            idx: Int
+        ): SportMatch? {
+            val classes = cardClassRaw.trim().lowercase(Locale.US)
+                .split(WHITESPACE_REGEX)
+                .filterTo(HashSet()) { it.isNotEmpty() }
+
+            var watchUrl = SIRE_HREF_REGEX.find(cardAttrs)?.groupValues?.get(1).orEmpty().trim()
+            if (watchUrl.isNotEmpty() && !watchUrl.startsWith("http", ignoreCase = true)) {
+                watchUrl = MatchRepository.BASE_URL.trimEnd('/') + "/" + watchUrl.trimStart('/')
+            }
+            val mid = SIRE_MID_REGEX.find(cardAttrs)?.groupValues?.get(1).orEmpty().trim()
+
+            val homeBlock = SIRE_HOME_SIDE_REGEX.find(cardBody)?.groupValues?.get(1).orEmpty()
+            val homeLogo = extractLogoUrl(homeBlock)
+            val homeName = cleanHtmlText(SIRE_TNAME_REGEX.find(homeBlock)?.groupValues?.get(1).orEmpty())
+
+            val awayBlock = SIRE_AWAY_SIDE_REGEX.find(cardBody)?.groupValues?.get(1).orEmpty()
+            val awayLogo = extractLogoUrl(awayBlock)
+            val awayName = cleanHtmlText(SIRE_TNAME_REGEX.find(awayBlock)?.groupValues?.get(1).orEmpty())
+
+            if (homeName.isBlank() && awayName.isBlank()) return null
+
+            val kickMatch = SIRE_KICK_REGEX.find(cardBody)
+            val kickoffIso = kickMatch?.groupValues?.get(1).orEmpty().trim()
+            val rawKickText = cleanHtmlText(kickMatch?.groupValues?.get(2).orEmpty())
+
+            val scoreRaw = cleanHtmlText(SIRE_SCORE_REGEX.find(cardBody)?.groupValues?.get(1).orEmpty())
+            val scorePair = SIRE_SCORE_SPLIT_REGEX.find(scoreRaw)
+            val homeScore = scorePair?.groupValues?.get(1)
+            val awayScore = scorePair?.groupValues?.get(2)
+
+            val pillMatch = SIRE_PILL_REGEX.find(cardBody)
+            val pillClass = pillMatch?.groupValues?.get(1).orEmpty().lowercase(Locale.US)
+            val pillText = cleanHtmlText(pillMatch?.groupValues?.get(2).orEmpty())
+
+            val status = when {
+                "live" in classes || pillClass.contains("live") ||
+                    pillText.contains("مباشر") || pillText.contains("جاري") ||
+                    pillText.contains("الشوط") || pillText.contains("'") -> MatchStatus.LIVE
+                "ended" in classes || pillClass.contains("ended") ||
+                    pillText.contains("انتهت") || pillText.equals("FT", ignoreCase = true) ||
+                    pillText.contains("ملغاة") -> MatchStatus.FINISHED
+                "soon" in classes || pillClass.contains("soon") ||
+                    pillText.contains("لم تبدأ") -> MatchStatus.NOT_STARTED
+                "off" in classes || pillClass.contains("off") -> MatchStatus.COMING_SOON
+                else -> MatchStatus.NOT_STARTED
+            }
+
+            val channelLabel = cleanHtmlText(SIRE_CHANNEL_REGEX.find(cardBody)?.groupValues?.get(1).orEmpty())
+            val startEpochMs = parseIsoEpochMs(kickoffIso)
+            val localTime = if (startEpochMs > 0L) {
+                formatLocalTime(startEpochMs)
+            } else {
+                formatRawTime24Hour(rawKickText).ifBlank { "TBD" }
+            }
+            val externalId = mid.ifBlank { extractExternalMatchId(watchUrl).orEmpty() }
+            val stableId = externalId.ifBlank { "sire_${idx}_${watchUrl.hashCode()}" }
+
+            return SportMatch(
+                id = stableId,
+                externalMatchId = externalId,
+                homeName = homeName,
+                awayName = awayName,
+                homeLogo = homeLogo,
+                awayLogo = awayLogo,
+                homeScore = homeScore,
+                awayScore = awayScore,
+                rawTimeText = rawKickText.ifBlank { pillText },
+                startEpochMs = startEpochMs,
+                localTimeText = localTime,
+                status = status,
+                watchUrl = watchUrl.ifBlank { MatchRepository.BASE_URL },
+                channelLabel = channelLabel,
+                leagueName = leagueName
+            )
+        }
+
+        val sections = SIRE_SECTION_REGEX.findAll(html).toList()
+        var idx = 0
+        if (sections.isNotEmpty()) {
+            for (sec in sections) {
+                val secHtml = sec.groupValues[1]
+                val leagueName = cleanHtmlText(SIRE_LEAGUE_NAME_REGEX.find(secHtml)?.groupValues?.get(1).orEmpty())
+                for (card in SIRE_CARD_REGEX.findAll(secHtml)) {
+                    idx++
+                    val m = parseCardMatch(
+                        cardClassRaw = card.groupValues[1],
+                        cardAttrs = card.groupValues[2],
+                        cardBody = card.groupValues[3],
+                        leagueName = leagueName,
+                        idx = idx
+                    ) ?: continue
+                    if (seenIds.add(m.id)) {
+                        matches.add(m)
+                    }
+                }
+            }
+        }
+        if (matches.isEmpty()) {
+            for (card in SIRE_CARD_REGEX.findAll(html)) {
+                idx++
+                val m = parseCardMatch(
+                    cardClassRaw = card.groupValues[1],
+                    cardAttrs = card.groupValues[2],
+                    cardBody = card.groupValues[3],
+                    leagueName = "",
+                    idx = idx
+                ) ?: continue
+                if (seenIds.add(m.id)) {
+                    matches.add(m)
+                }
             }
         }
         return matches
@@ -524,14 +671,35 @@ object MatchStreamResolver {
         }
 
         return try {
-            val matchId = MatchHtmlParser.extractExternalMatchId(normalizedWatchUrl)
-                ?: externalMatchId.ifBlank { null }
+            val matchId = externalMatchId.ifBlank { null }
+                ?: MatchHtmlParser.extractExternalMatchId(normalizedWatchUrl)
 
-            val hop1Html = fetcher(normalizedWatchUrl, MatchRepository.BASE_URL)
-            val wrapperUrl = buildWrapperRedirectUrl(normalizedWatchUrl, hop1Html, matchId)
-                ?: normalizedWatchUrl
-            val wrapperHtml = if (wrapperUrl != normalizedWatchUrl) {
-                fetcher(wrapperUrl, normalizedWatchUrl)
+            // On siretv.net, /api/board swaps a match's href from /matches/<slug> to the live stream URL
+            // once the stream opens (~30 min before kickoff). Check it before loading the HTML page.
+            var effectiveWatchUrl = normalizedWatchUrl
+            if (matchId != null &&
+                matchId.all { it.isDigit() } &&
+                normalizedWatchUrl.contains("siretv.net/matches/", ignoreCase = true)
+            ) {
+                val liveHref = runCatching {
+                    val boardUrl = "${MatchRepository.BOARD_API_URL}?d=${System.currentTimeMillis()}"
+                    val boardJson = fetcher(boardUrl, MatchRepository.BASE_URL)
+                    extractBoardLiveHref(boardJson, matchId)
+                }.getOrNull()
+                if (!liveHref.isNullOrBlank()) {
+                    effectiveWatchUrl = if (liveHref.startsWith("http", ignoreCase = true)) {
+                        liveHref
+                    } else {
+                        MatchRepository.BASE_URL.trimEnd('/') + "/" + liveHref.trimStart('/')
+                    }
+                }
+            }
+
+            val hop1Html = fetcher(effectiveWatchUrl, MatchRepository.BASE_URL)
+            val wrapperUrl = buildWrapperRedirectUrl(effectiveWatchUrl, hop1Html, matchId)
+                ?: effectiveWatchUrl
+            val wrapperHtml = if (wrapperUrl != effectiveWatchUrl) {
+                fetcher(wrapperUrl, effectiveWatchUrl)
             } else {
                 hop1Html
             }
@@ -545,17 +713,41 @@ object MatchStreamResolver {
                 val playerReferer = if (host.isNotEmpty()) "$playerOrigin/" else wrapperUrl
                 val directServers = extractServersFromPlayerHtml(wrapperHtml, playerReferer, playerOrigin)
                 if (directServers.isNotEmpty()) {
-                    return MatchStreamResult(servers = directServers, watchUrl = normalizedWatchUrl)
+                    return MatchStreamResult(servers = directServers, watchUrl = effectiveWatchUrl)
                 }
             }
 
+            // If match page directly embeds a playable m3u8 URL (no iframe wrapper)
             val playerSrc = extractPlayerSrc(wrapperHtml, matchId)
             if (playerSrc.isNullOrBlank()) {
+                val directM3u8 = DIRECT_M3U8_REGEX.find(wrapperHtml)?.groupValues?.get(1)
+                if (!directM3u8.isNullOrBlank()) {
+                    val parsedUri = Uri.parse(wrapperUrl)
+                    val scheme = parsedUri.scheme ?: "https"
+                    val host = parsedUri.host.orEmpty()
+                    val origin = if (host.isNotEmpty()) "$scheme://$host" else wrapperUrl
+                    val referer = if (host.isNotEmpty()) "$origin/" else wrapperUrl
+                    return MatchStreamResult(
+                        servers = listOf(
+                            MatchServer(
+                                name = "Server 1",
+                                streamUrl = directM3u8,
+                                fallbackUrls = emptyList(),
+                                referer = referer,
+                                origin = origin,
+                                isHls = true
+                            )
+                        ),
+                        watchUrl = effectiveWatchUrl
+                    )
+                }
                 val isUpcomingPage = wrapperHtml.contains("لم تبدأ بعد") ||
-                    wrapperHtml.contains("not-started")
+                    wrapperHtml.contains("not-started") ||
+                    wrapperHtml.contains("يُفتح رابط المشاهدة قبل انطلاق المباراة") ||
+                    wrapperHtml.contains("class=\"cta-off\"")
                 return MatchStreamResult(
                     servers = emptyList(),
-                    watchUrl = normalizedWatchUrl,
+                    watchUrl = effectiveWatchUrl,
                     errorMessage = if (isUpcomingPage) {
                         "This match has not started yet. Stream servers appear near kickoff."
                     } else {
@@ -635,6 +827,23 @@ object MatchStreamResolver {
         return "https://$playerHost$pathPrefix$pid$pathMid${URLEncoder.encode(m, "UTF-8")}"
     }
 
+    internal fun extractBoardLiveHref(boardJson: String, matchId: String): String? {
+        if (boardJson.isBlank() || matchId.isBlank()) return null
+        return runCatching {
+            val rows = JSONObject(boardJson).optJSONObject("rows") ?: return null
+            val row = rows.optJSONObject(matchId) ?: return null
+            val streamVal = row.opt("stream")
+            val isStreamable = when (streamVal) {
+                is Boolean -> streamVal
+                is Number -> streamVal.toInt() != 0
+                is String -> streamVal == "1" || streamVal.equals("true", ignoreCase = true)
+                else -> false
+            }
+            if (!isStreamable) return null
+            row.optString("href").trim().takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
     internal fun extractPlayerSrc(html: String, externalMatchId: String?): String? {
         val concatMatch = PLAYER_SRC_EXPR_REGEX.find(html)
         if (concatMatch != null && !externalMatchId.isNullOrBlank()) {
@@ -644,7 +853,7 @@ object MatchStreamResolver {
         }
         PLAYER_SRC_DIRECT_REGEX.find(html)?.let { return it.groupValues[1] }
 
-        // Select best non-ad iframe when multiple iframes exist on a WordPress page
+        // Select best non-ad iframe when multiple iframes exist on a page
         var firstValidIframe: String? = null
         for (m in IFRAME_SRC_REGEX.findAll(html)) {
             val src = m.groupValues[1].trim()
@@ -659,6 +868,8 @@ object MatchStreamResolver {
             if (firstValidIframe == null) firstValidIframe = src
             if (lower.contains("player") ||
                 lower.contains("siiir") ||
+                lower.contains("siretv") ||
+                lower.contains("sirl") ||
                 lower.contains("embed") ||
                 lower.contains("?match=") ||
                 lower.contains("?m=")
@@ -898,34 +1109,34 @@ object TeamLogoMatcher {
     init {
         // Pre-populate canonical football crests from default source
         val seed = mapOf(
-            "arsenal" to "https://tvsiir.co/uploads/arsenal.png",
-            "ارسنال" to "https://tvsiir.co/uploads/arsenal.png",
-            "أرسنال" to "https://tvsiir.co/uploads/arsenal.png",
-            "real madrid" to "https://tvsiir.co/uploads/real-madrid.png",
-            "ريال مدريد" to "https://tvsiir.co/uploads/real-madrid.png",
-            "barcelona" to "https://tvsiir.co/uploads/barcelona.png",
-            "برشلونة" to "https://tvsiir.co/uploads/barcelona.png",
-            "liverpool" to "https://tvsiir.co/uploads/liverpool.png",
-            "ليفربول" to "https://tvsiir.co/uploads/liverpool.png",
-            "manchester city" to "https://tvsiir.co/uploads/manchester-city.png",
-            "مانشستر سيتي" to "https://tvsiir.co/uploads/manchester-city.png",
-            "manchester united" to "https://tvsiir.co/uploads/manchester-united.png",
-            "مانشستر يونايتد" to "https://tvsiir.co/uploads/manchester-united.png",
-            "chelsea" to "https://tvsiir.co/uploads/chelsea.png",
-            "تشيلسي" to "https://tvsiir.co/uploads/chelsea.png",
-            "al hilal" to "https://tvsiir.co/uploads/al-hilal.png",
-            "الهلال" to "https://tvsiir.co/uploads/al-hilal.png",
-            "al nassr" to "https://tvsiir.co/uploads/al-nassr.png",
-            "النصر" to "https://tvsiir.co/uploads/al-nassr.png",
-            "al ahly" to "https://tvsiir.co/uploads/al-ahly.png",
-            "الاهلي" to "https://tvsiir.co/uploads/al-ahly.png",
-            "الأهلي" to "https://tvsiir.co/uploads/al-ahly.png",
-            "zamalek" to "https://tvsiir.co/uploads/zamalek.png",
-            "الزمالك" to "https://tvsiir.co/uploads/zamalek.png",
-            "roma" to "https://tvsiir.co/uploads/roma.png",
-            "روما" to "https://tvsiir.co/uploads/roma.png",
-            "lazio" to "https://tvsiir.co/uploads/lazio.png",
-            "لاتسيو" to "https://tvsiir.co/uploads/lazio.png"
+            "arsenal" to "https://siretv.net/uploads/arsenal.png",
+            "ارسنال" to "https://siretv.net/uploads/arsenal.png",
+            "أرسنال" to "https://siretv.net/uploads/arsenal.png",
+            "real madrid" to "https://siretv.net/uploads/real-madrid.png",
+            "ريال مدريد" to "https://siretv.net/uploads/real-madrid.png",
+            "barcelona" to "https://siretv.net/uploads/barcelona.png",
+            "برشلونة" to "https://siretv.net/uploads/barcelona.png",
+            "liverpool" to "https://siretv.net/uploads/liverpool.png",
+            "ليفربول" to "https://siretv.net/uploads/liverpool.png",
+            "manchester city" to "https://siretv.net/uploads/manchester-city.png",
+            "مانشستر سيتي" to "https://siretv.net/uploads/manchester-city.png",
+            "manchester united" to "https://siretv.net/uploads/manchester-united.png",
+            "مانشستر يونايتد" to "https://siretv.net/uploads/manchester-united.png",
+            "chelsea" to "https://siretv.net/uploads/chelsea.png",
+            "تشيلسي" to "https://siretv.net/uploads/chelsea.png",
+            "al hilal" to "https://siretv.net/uploads/al-hilal.png",
+            "الهلال" to "https://siretv.net/uploads/al-hilal.png",
+            "al nassr" to "https://siretv.net/uploads/al-nassr.png",
+            "النصر" to "https://siretv.net/uploads/al-nassr.png",
+            "al ahly" to "https://siretv.net/uploads/al-ahly.png",
+            "الاهلي" to "https://siretv.net/uploads/al-ahly.png",
+            "الأهلي" to "https://siretv.net/uploads/al-ahly.png",
+            "zamalek" to "https://siretv.net/uploads/zamalek.png",
+            "الزمالك" to "https://siretv.net/uploads/zamalek.png",
+            "roma" to "https://siretv.net/uploads/roma.png",
+            "روما" to "https://siretv.net/uploads/roma.png",
+            "lazio" to "https://siretv.net/uploads/lazio.png",
+            "لاتسيو" to "https://siretv.net/uploads/lazio.png"
         )
         for ((k, v) in seed) {
             logoCache[normalizeTeam(k)] = v

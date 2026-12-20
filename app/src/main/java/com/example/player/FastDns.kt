@@ -1,6 +1,5 @@
 package com.example.player
 
-import com.stalkerhek.tv.engine.RustEngineBridge
 import okhttp3.Dns
 import java.net.Inet4Address
 import java.net.InetAddress
@@ -25,21 +24,6 @@ object FastDns : Dns {
         cache[hostname]?.let { entry ->
             if (now - entry.timestampMs < TTL_MS && entry.addresses.isNotEmpty()) {
                 return entry.addresses
-            }
-        }
-
-        if (RustEngineBridge.isFullRustBackendActive) {
-            val csv = RustEngineBridge.safeResolveHostIps(hostname)
-            if (!csv.isNullOrBlank()) {
-                val parsed = csv.split(',').mapNotNull { ip ->
-                    ip.trim().takeIf { it.isNotEmpty() }?.let {
-                        runCatching { InetAddress.getByName(it) }.getOrNull()
-                    }
-                }
-                if (parsed.isNotEmpty()) {
-                    cache[hostname] = CacheEntry(parsed, now)
-                    return parsed
-                }
             }
         }
 

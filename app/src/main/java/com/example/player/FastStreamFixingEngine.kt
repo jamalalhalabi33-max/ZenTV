@@ -9,7 +9,6 @@ import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
-import com.stalkerhek.tv.engine.RustEngineBridge
 
 /**
  * Ultra-lightweight, zero-allocation real-time stream fixing engine for live playback.
@@ -155,31 +154,16 @@ class FastStreamFixingEngine(
                 }
                 val elapsedMs = nowElapsedMs - playbackStartElapsedMs
                 if (elapsedMs >= FPS_SAMPLE_WINDOW_MS && renderedFrameCount >= MIN_FPS_SAMPLE_FRAMES) {
-                    val nativeCadence = if (RustEngineBridge.isFullRustBackendActive) {
-                        RustEngineBridge.safeComputeStreamCadence(
-                            renderedFrames = renderedFrameCount,
-                            elapsedMs = elapsedMs,
-                            maxGapMs = maxObservedNormalGapMs
-                        )
-                    } else null
-
-                    if (nativeCadence != null) {
-                        calculatedFrameMs = nativeCadence.unitMs
-                        ultraFastStuckThresholdMs = nativeCadence.stuckThresholdMs
-                            .coerceIn(MIN_ULTRA_FAST_THRESHOLD_MS, MAX_ULTRA_FAST_THRESHOLD_MS)
-                        fpsCalculated = true
-                    } else {
-                        val rawFps = (renderedFrameCount - 1) * 1000.0 / elapsedMs.toDouble()
-                        val clampedFps = rawFps.coerceIn(15.0, 120.0)
-                        val unitMs = 100.0 / clampedFps
-                        calculatedFrameMs = unitMs
-                        val framePeriodMs = 1000.0 / clampedFps
-                        val multiFrameSafeMs = (framePeriodMs * 2.8 + VSYNC_GUARD_MS).toLong()
-                        val jitterSafeMs = maxObservedNormalGapMs + NORMAL_JITTER_MARGIN_MS
-                        ultraFastStuckThresholdMs = maxOf(multiFrameSafeMs, jitterSafeMs)
-                            .coerceIn(MIN_ULTRA_FAST_THRESHOLD_MS, MAX_ULTRA_FAST_THRESHOLD_MS)
-                        fpsCalculated = true
-                    }
+                    val rawFps = (renderedFrameCount - 1) * 1000.0 / elapsedMs.toDouble()
+                    val clampedFps = rawFps.coerceIn(15.0, 120.0)
+                    val unitMs = 100.0 / clampedFps
+                    calculatedFrameMs = unitMs
+                    val framePeriodMs = 1000.0 / clampedFps
+                    val multiFrameSafeMs = (framePeriodMs * 2.8 + VSYNC_GUARD_MS).toLong()
+                    val jitterSafeMs = maxObservedNormalGapMs + NORMAL_JITTER_MARGIN_MS
+                    ultraFastStuckThresholdMs = maxOf(multiFrameSafeMs, jitterSafeMs)
+                        .coerceIn(MIN_ULTRA_FAST_THRESHOLD_MS, MAX_ULTRA_FAST_THRESHOLD_MS)
+                    fpsCalculated = true
                 }
             }
         }
@@ -283,49 +267,6 @@ class FastStreamFixingEngine(
         }
 
         val elapsedSinceAction = if (lastActionElapsedMs > 0L) nowElapsedMs - lastActionElapsedMs else Long.MAX_VALUE
-
-        val nativeEval = if (RustEngineBridge.isFullRustBackendActive) {
-            RustEngineBridge.safeEvaluateStreamHealth(
-                nowMs = nowElapsedMs,
-                channelOpenMs = channelOpenElapsedMs,
-                playWhenReady = playWhenReady,
-                playbackState = state,
-                hasVideoSignal = hasVideoFrameSignal,
-                lastVideoFrameMs = lastVideoFrameElapsedMs,
-                lastAdvanceMs = lastAdvanceElapsedMs,
-                lastActionMs = lastActionElapsedMs,
-                activeStuckThresholdMs = activeReadyThresholdMs,
-                bufferedAheadMs = bufferedAheadMs,
-                consecutiveFixCount = consecutiveFixCount,
-                ultraFastEnabled = ultraFastEnabled
-            )
-        } else null
-
-        if (nativeEval != null) {
-            if (!nativeEval.shouldAct) return false
-            return when (nativeEval.actionType) {
-                1 -> {
-                    val nudgeTargetMs = currentPos + MICRO_NUDGE_OFFSET_MS
-                    runCatching {
-                        player.seekTo(nudgeTargetMs)
-                        player.play()
-                    }
-                    markRecoveryState(nowElapsedMs)
-                    consecutiveFixCount++
-                    onRecoveryActionTaken?.invoke(nowElapsedMs)
-                    true
-                }
-                2 -> {
-                    Log.w(tag, "Native stream evaluator triggered seamless refresh (${nativeEval.stuckDurationMs}ms - ${nativeEval.reason})")
-                    markRecoveryState(nowElapsedMs)
-                    consecutiveFixCount = 0
-                    onRecoveryActionTaken?.invoke(nowElapsedMs)
-                    onSeamlessRefreshNeeded.invoke()
-                    true
-                }
-                else -> false
-            }
-        }
 
         val requiredThresholdMs = when {
             videoFramesStalledInReady -> activeReadyThresholdMs

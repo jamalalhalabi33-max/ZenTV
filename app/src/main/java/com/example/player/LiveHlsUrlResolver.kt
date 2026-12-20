@@ -2,6 +2,7 @@ package com.example.player
 
 import android.net.Uri
 import android.util.Log
+import com.example.data.network.NetworkClients
 import com.example.data.stalker.StalkerPortalClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -14,7 +15,9 @@ import okhttp3.Request
 import okhttp3.Response
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -91,16 +94,13 @@ object LiveHlsUrlResolver {
         strategyCache.clear()
     }
 
-    private val probeHttpClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .dns(FastDns)
-            .connectTimeout(PROBE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .readTimeout(PROBE_READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .writeTimeout(PROBE_CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .retryOnConnectionFailure(false)
-            .build()
+    private val probeHttpClient: OkHttpClient
+        get() = NetworkClients.liveProbeClient
+
+    private val blockingProbePool by lazy {
+        Executors.newFixedThreadPool(PROBE_BATCH_SIZE) { r ->
+            Thread(r, "ZenHlsProbeWorker").apply { isDaemon = true }
+        }
     }
 
     // Core parameter keys explicitly requested + additional IPTV server variants
@@ -375,6 +375,111 @@ object LiveHlsUrlResolver {
 
         // Automatic fallback to original (.ts) URL when no HLS manifest endpoint responded
         Log.d(TAG, "No HLS variant verified for ${Uri.parse(clean).host}; falling back to original stream.")
+        return ResolvedLiveTarget(
+            url = clean,
+            isHls = isProbablyHlsUrl(clean),
+            usedFallbackTs = !isProbablyHlsUrl(clean),
+            originalUrl = clean
+        )
+    }
+
+    /**
+     * Blocking variant for proxy worker threads to avoid creating coroutine `runBlocking` event loops.
+     */
+    fun resolveWithTsFallbackBlocking(
+        originalUrl: String,
+        headers: Map<String, String> = emptyMap(),
+        fullHlsEnabled: Boolean
+    ): ResolvedLiveTarget {
+        val clean = originalUrl.trim()
+        if (!fullHlsEnabled || clean.isEmpty() || !isHttpOrHttps(clean) || isLocalProxyUrl(clean)) {
+            return ResolvedLiveTarget(
+                url = clean,
+                isHls = isProbablyHlsUrl(clean),
+                usedFallbackTs = false,
+                originalUrl = clean
+            )
+        }
+
+        val candidates = buildCandidateEntries(clean)
+        if (candidates.isEmpty()) {
+            return ResolvedLiveTarget(
+                url = clean,
+                isHls = isProbablyHlsUrl(clean),
+                usedFallbackTs = false,
+                originalUrl = clean
+            )
+        }
+
+        val strategyKey = buildStrategyKey(clean)
+        val cached = strategyKey?.let { key ->
+            strategyCache[key]?.takeIf { System.currentTimeMillis() - it.savedAtMs < CACHE_TTL_MS }
+        }
+
+        if (cached != null) {
+            val quickEntry = applyStrategy(clean, cached.strategy)
+            if (quickEntry != null) {
+                val ok = probeSingleCandidate(quickEntry, headers)
+                if (ok) {
+                    return ResolvedLiveTarget(
+                        url = quickEntry.url,
+                        isHls = true,
+                        usedFallbackTs = false,
+                        originalUrl = clean
+                    )
+                } else {
+                    strategyCache.remove(strategyKey, cached)
+                }
+            }
+        }
+
+        val toProbe = candidates
+            .filter { cached == null || it.strategy != cached.strategy }
+            .take(MAX_PROBE_CANDIDATES)
+
+        val deadlineMs = System.currentTimeMillis() + TOTAL_PROBE_BUDGET_MS
+        val cancelled = AtomicBoolean(false)
+        var winner: CandidateEntry? = null
+        for (chunk in toProbe.chunked(PROBE_BATCH_SIZE)) {
+            val remainingMs = deadlineMs - System.currentTimeMillis()
+            if (remainingMs <= 0L || cancelled.get()) break
+            val futures = chunk.map { entry ->
+                blockingProbePool.submit(Callable {
+                    if (cancelled.get()) false else probeSingleCandidate(entry, headers)
+                })
+            }
+            for (i in chunk.indices) {
+                val left = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
+                val matched = runCatching {
+                    futures[i].get(left, TimeUnit.MILLISECONDS)
+                }.getOrDefault(false)
+                if (matched) {
+                    cancelled.set(true)
+                    winner = chunk[i]
+                    for (j in i + 1 until futures.size) {
+                        futures[j].cancel(true)
+                    }
+                    break
+                }
+            }
+            if (winner != null) break
+        }
+
+        if (winner != null) {
+            if (strategyKey != null) {
+                if (strategyCache.size >= MAX_CACHE_ENTRIES) {
+                    strategyCache.clear()
+                }
+                strategyCache[strategyKey] = CachedStrategy(winner.strategy, System.currentTimeMillis())
+            }
+            return ResolvedLiveTarget(
+                url = winner.url,
+                isHls = true,
+                usedFallbackTs = false,
+                originalUrl = clean
+            )
+        }
+
         return ResolvedLiveTarget(
             url = clean,
             isHls = isProbablyHlsUrl(clean),

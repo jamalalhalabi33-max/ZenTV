@@ -1,7 +1,6 @@
 package com.example.data.parser
 
 import com.example.data.model.Channel
-import com.stalkerhek.tv.engine.RustEngineBridge
 import java.io.BufferedReader
 import java.io.InputStream
 import java.io.InputStreamReader
@@ -59,8 +58,7 @@ object M3uParser {
     }
 
     /**
-     * Zero-object-allocation single-pass streaming M3U / M3U8 parser.
-     * Uses native Rust zero-GC streaming parser in Rust Edition builds, falling back to Kotlin otherwise.
+     * Zero-object-allocation single-pass streaming M3U / M3U8 parser in pure Kotlin.
      */
     inline fun parseStreamingRaw(
         inputStream: InputStream,
@@ -74,32 +72,6 @@ object M3uParser {
         ) -> Unit
     ): Int {
         val groupPool = HashMap<String, String>(128)
-        val rustHandle = RustEngineBridge.safeM3uBegin(playlistId)
-        if (rustHandle != null) {
-            var totalCount = 0
-            try {
-                inputStream.use { stream ->
-                    val chunk = ByteArray(256 * 1024)
-                    while (true) {
-                        val read = stream.read(chunk)
-                        if (read <= 0) break
-                        val frame = RustEngineBridge.safeM3uFeed(rustHandle, chunk, read)
-                        if (frame != null) {
-                            RustEngineBridge.safeDataStoreInsertPacked(playlistId, frame)
-                            totalCount += RustEngineBridge.decodeM3uPackedFrame(frame, groupPool, onChannel)
-                        }
-                    }
-                }
-            } finally {
-                val tail = RustEngineBridge.safeM3uFinish(rustHandle)
-                if (tail != null) {
-                    RustEngineBridge.safeDataStoreInsertPacked(playlistId, tail)
-                    totalCount += RustEngineBridge.decodeM3uPackedFrame(tail, groupPool, onChannel)
-                }
-            }
-            return totalCount
-        }
-
         val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 128 * 1024)
         val scratch = ExtInfScratch()
         val idBuilder = StringBuilder(playlistId.length + 24)

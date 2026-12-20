@@ -139,6 +139,8 @@ object ZenMotion {
     val EASE_OUT_INTERPOLATOR: Interpolator = PathInterpolator(0f, 0f, 0.58f, 1f)
     val CUBIC_BEZIER_GLIDE_INTERPOLATOR: Interpolator = PathInterpolator(0.22f, 1f, 0.36f, 1f)
     val EASE_IN_OUT_INTERPOLATOR: Interpolator = PathInterpolator(0.42f, 0f, 0.58f, 1f)
+    val SPLASH_FADE_INTERPOLATOR: Interpolator = PathInterpolator(0.3f, 0f, 0.2f, 1f)
+    const val SPLASH_FADE_DURATION_MS = 900L
     // Precomputed 65-entry ease-in-out -> CubicBezier(0.22, 1, 0.36, 1) LUT (0 allocs per frame, calm launch + velvety glide settle)
     val MOBILE_NAV_GLIDE_INTERPOLATOR: Interpolator = MobileNavGlideInterpolator()
     // Precomputed 65-entry 1s Matches loading ball curve: fastest [0..30%], fast a little slower [30..60%], normal & slower [60..100%]
@@ -367,9 +369,14 @@ object ZenMotion {
         }
     }
 
+    @Volatile
+    internal var isWarmedUp: Boolean = false
+        private set
+
     /**
-     * Eagerly initializes all precomputed spring & liquid LUTs during startup so the very first
-     * tap/open/close animation has zero class-init or trig-table latency on low-end CPUs.
+     * Eagerly initializes all precomputed spring & liquid LUTs, interpolators, and core animator
+     * classes during startup so the very first tap/open/close animation feels immediately warm
+     * with zero class-init or trig-table latency on low-end CPUs.
      */
     fun warmUp() {
         SPRING_SMOOTH_INTERPOLATOR.getInterpolation(0.5f)
@@ -384,6 +391,41 @@ object ZenMotion {
         // Touch liquid LUTs so class init finishes before first touch/D-pad event
         val _ignored = liquidStretchLut[1] + liquidCompressLut[1] + liquidReboundLut[1] + liquidLagBiasLut[1]
         if (_ignored.isNaN()) return
+        // Prime ValueAnimator / FloatEvaluator / Choreographer metadata once with zero visible work
+        runCatching {
+            val probe = ValueAnimator.ofFloat(0f, 1f)
+            probe.interpolator = SPRING_APPLE_GLIDE_INTERPOLATOR
+            probe.duration = 16L
+            probe.setCurrentFraction(0.5f)
+            probe.cancel()
+        }
+        isWarmedUp = true
+    }
+
+    /**
+     * Lightweight one-shot warm-up scheduled after the first rendered frame so Choreographer
+     * vsync dispatch and view property animator paths are ready before the first user interaction.
+     * Performs zero persistent work and consumes negligible CPU/RAM/power.
+     */
+    fun warmUpAfterFirstFrame(anchorView: View) {
+        if (!isWarmedUp) {
+            warmUp()
+        }
+        runCatching {
+            android.view.Choreographer.getInstance().postFrameCallback {
+                if (!anchorView.isAttachedToWindow) return@postFrameCallback
+                runCatching {
+                    val alphaNow = anchorView.alpha
+                    val probe = ValueAnimator.ofFloat(alphaNow, alphaNow)
+                    probe.interpolator = SPRING_SNAPPY_INTERPOLATOR
+                    probe.duration = 1L
+                    probe.setCurrentFraction(1f)
+                    probe.cancel()
+                    // Touch ViewPropertyAnimator lazily initialized holder without starting a transition
+                    anchorView.animate().setInterpolator(SPRING_APPLE_GLIDE_INTERPOLATOR)
+                }
+            }
+        }
     }
 
     /**
@@ -1583,7 +1625,7 @@ object ZenMotion {
 
         val vto = view.viewTreeObserver
         val hasItemsNow = view !is RecyclerView || view.childCount > 0
-        if (view.isLaidOut && hasItemsNow) {
+        if (view.isLaidOut && !view.isLayoutRequested && hasItemsNow) {
             startMotion()
             return
         }

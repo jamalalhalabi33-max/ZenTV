@@ -168,7 +168,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.enableWriteAheadLogging()
         try {
             db.rawQuery("PRAGMA synchronous = NORMAL", null).close()
-            db.rawQuery("PRAGMA cache_size = -1000", null).close()
+            db.rawQuery("PRAGMA cache_size = -512", null).close()
             db.rawQuery("PRAGMA mmap_size = 0", null).close()
             db.rawQuery("PRAGMA temp_store = MEMORY", null).close()
         } catch (_: Exception) {}
@@ -1502,24 +1502,24 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 ) VALUES (?, ?, 'M3U', ?, ?, 'ITV', 'CHANNEL', ?, '', '', ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent()
             val stmt = db.compileStatement(sql)
+            val idBuf = StringBuilder(favCategoryId.length + 48)
             try {
                 for ((idx, ch) in channels.withIndex()) {
                     val cleanLogo = ch.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
                     val order = if (ch.sortOrder > 0L) ch.sortOrder else (idx + 1L)
-                    val (finalLogo, hasProv, status) = if (cleanLogo != null) {
-                        Triple(cleanLogo, 1L, LOGO_STATUS_RESOLVED.toLong())
-                    } else {
-                        Triple(null, 0L, LOGO_STATUS_UNCHECKED.toLong())
-                    }
+                    val hasProv = if (cleanLogo != null) 1L else 0L
+                    val status = if (cleanLogo != null) LOGO_STATUS_RESOLVED.toLong() else LOGO_STATUS_UNCHECKED.toLong()
+                    idBuf.setLength(0)
+                    idBuf.append(favCategoryId).append("::m3u::").append(ch.id)
                     stmt.clearBindings()
-                    stmt.bindString(1, "${favCategoryId}::m3u::${ch.id}")
+                    stmt.bindString(1, idBuf.toString())
                     stmt.bindString(2, favCategoryId)
                     stmt.bindString(3, ch.playlistId)
                     stmt.bindString(4, ch.playlistName)
                     stmt.bindString(5, ch.id)
                     stmt.bindLong(6, order)
                     stmt.bindString(7, ch.name)
-                    if (finalLogo != null) stmt.bindString(8, finalLogo) else stmt.bindNull(8)
+                    if (cleanLogo != null) stmt.bindString(8, cleanLogo) else stmt.bindNull(8)
                     stmt.bindLong(9, hasProv)
                     stmt.bindLong(10, status)
                     stmt.bindString(11, ch.groupTitle)
@@ -1542,7 +1542,6 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         searchQuery: String? = null
     ): List<Channel> {
         val db = readableDatabase
-        val list = ArrayList<Channel>()
         val cursor = db.query(
             TABLE_CACHED_FAV_CAT_ITEMS,
             arrayOf(
@@ -1555,14 +1554,14 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
             null,
             "sort_order ASC"
         )
-        cursor.use { c ->
+        val list = cursor.use { c ->
+            val out = ArrayList<Channel>(c.count.coerceAtLeast(0))
             while (c.moveToNext()) {
-                val rowId = c.getString(0)
                 val sourceType = c.getString(1)
-                val itemId = c.getString(2)
-                val channelId = if (sourceType == "STALKER") "$ENC_STK_ROW_PREFIX$rowId" else itemId
-                val streamUrl = if (sourceType == "STALKER") c.getString(10).ifBlank { c.getString(9) } else c.getString(9)
-                list.add(
+                val isStalker = sourceType == "STALKER"
+                val channelId = if (isStalker) "$ENC_STK_ROW_PREFIX${c.getString(0)}" else c.getString(2)
+                val streamUrl = if (isStalker) c.getString(10).ifBlank { c.getString(9) } else c.getString(9)
+                out.add(
                     Channel(
                         id = channelId,
                         playlistId = c.getString(3),
@@ -1576,8 +1575,9 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     )
                 )
             }
+            out
         }
-        return SearchMatcher.filterAndRank(list, searchQuery) { it.name }
+        return if (searchQuery.isNullOrBlank()) list else SearchMatcher.filterAndRank(list, searchQuery) { it.name }
     }
 
     fun getCachedFavoriteCategoryStalkerItemByRowId(rowId: String): Pair<String, com.example.data.stalker.StalkerMediaItem>? {
@@ -1667,18 +1667,35 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 ) VALUES (?, ?, 'STALKER', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent()
             val stmt = db.compileStatement(sql)
+            val idBuf = StringBuilder(favCategoryId.length + 64)
+            val seriesBuf = StringBuilder(32)
             try {
                 for ((idx, item) in items.withIndex()) {
                     val cleanLogo = item.logoUrl?.trim()?.takeIf { it.isNotEmpty() }
-                    val (finalLogo, hasProv, status) = if (cleanLogo != null) {
-                        Triple(cleanLogo, 1L, LOGO_STATUS_RESOLVED.toLong())
+                    val hasProv = if (cleanLogo != null) 1L else 0L
+                    val status = if (cleanLogo != null) LOGO_STATUS_RESOLVED.toLong() else LOGO_STATUS_UNCHECKED.toLong()
+                    val seriesJson = if (item.seriesNumbers.isEmpty()) {
+                        "[]"
                     } else {
-                        Triple(null, 0L, LOGO_STATUS_UNCHECKED.toLong())
+                        seriesBuf.setLength(0)
+                        seriesBuf.append('[')
+                        for (sIdx in item.seriesNumbers.indices) {
+                            if (sIdx > 0) seriesBuf.append(',')
+                            seriesBuf.append(item.seriesNumbers[sIdx])
+                        }
+                        seriesBuf.append(']')
+                        seriesBuf.toString()
                     }
-                    val seriesArr = org.json.JSONArray()
-                    item.seriesNumbers.forEach { seriesArr.put(it) }
+                    idBuf.setLength(0)
+                    idBuf.append(favCategoryId)
+                        .append("::stk::")
+                        .append(item.kind.name)
+                        .append("::")
+                        .append(item.id)
+                        .append("::")
+                        .append(item.seriesNumber)
                     stmt.clearBindings()
-                    stmt.bindString(1, "${favCategoryId}::stk::${item.kind.name}::${item.id}::${item.seriesNumber}")
+                    stmt.bindString(1, idBuf.toString())
                     stmt.bindString(2, favCategoryId)
                     stmt.bindString(3, portal.id)
                     stmt.bindString(4, portal.name)
@@ -1689,7 +1706,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     stmt.bindString(9, item.movieId)
                     stmt.bindLong(10, idx + 1L)
                     stmt.bindString(11, item.name)
-                    if (finalLogo != null) stmt.bindString(12, finalLogo) else stmt.bindNull(12)
+                    if (cleanLogo != null) stmt.bindString(12, cleanLogo) else stmt.bindNull(12)
                     stmt.bindLong(13, hasProv)
                     stmt.bindLong(14, status)
                     stmt.bindString(15, item.categoryId)
@@ -1705,7 +1722,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     stmt.bindString(25, item.streamId)
                     stmt.bindString(26, item.containerExtension)
                     if (!item.subtitleUrl.isNullOrBlank()) stmt.bindString(27, item.subtitleUrl) else stmt.bindNull(27)
-                    stmt.bindString(28, seriesArr.toString())
+                    stmt.bindString(28, seriesJson)
                     stmt.bindLong(29, now)
                     stmt.executeInsert()
                 }
@@ -1719,12 +1736,45 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         markCategoryMaterialized(favCategoryId)
     }
 
+    private fun parseSeriesNumbersFast(raw: String?): List<Int> {
+        if (raw == null || raw.length <= 2) return emptyList()
+        val out = ArrayList<Int>(4)
+        var inNum = false
+        var neg = false
+        var value = 0
+        for (i in raw.indices) {
+            val ch = raw[i]
+            when {
+                ch == '-' && !inNum -> {
+                    inNum = true
+                    neg = true
+                    value = 0
+                }
+                ch in '0'..'9' -> {
+                    if (!inNum) {
+                        inNum = true
+                        neg = false
+                        value = 0
+                    }
+                    value = value * 10 + (ch - '0')
+                }
+                else -> if (inNum) {
+                    out.add(if (neg) -value else value)
+                    inNum = false
+                }
+            }
+        }
+        if (inNum) {
+            out.add(if (neg) -value else value)
+        }
+        return if (out.isEmpty()) emptyList() else out
+    }
+
     fun getCachedFavoriteCategoryStalkerItems(
         favCategoryId: String,
         searchQuery: String? = null
     ): List<com.example.data.stalker.StalkerMediaItem> {
         val db = readableDatabase
-        val list = ArrayList<com.example.data.stalker.StalkerMediaItem>()
         val cursor = db.query(
             TABLE_CACHED_FAV_CAT_ITEMS,
             arrayOf(
@@ -1739,12 +1789,13 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
             null,
             "sort_order ASC"
         )
-        cursor.use { c ->
+        val list = cursor.use { c ->
+            val out = ArrayList<com.example.data.stalker.StalkerMediaItem>(c.count.coerceAtLeast(0))
             while (c.moveToNext()) {
                 val sourceType = c.getString(0)
                 val rawSourceId = c.getString(1)
                 if (sourceType == "M3U") {
-                    list.add(
+                    out.add(
                         com.example.data.stalker.StalkerMediaItem(
                             id = c.getString(4),
                             portalId = "$ENC_M3U_PORTAL_PREFIX$rawSourceId",
@@ -1759,18 +1810,22 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                         )
                     )
                 } else {
-                    val mt = runCatching { StalkerMediaType.valueOf(c.getString(2)) }.getOrDefault(StalkerMediaType.ITV)
-                    val kind = runCatching { StalkerItemKind.valueOf(c.getString(3)) }.getOrDefault(StalkerItemKind.CHANNEL)
-                    val itemId = c.getString(4)
-                    val seriesNums = ArrayList<Int>()
-                    val numsJson = c.getString(20) ?: "[]"
-                    runCatching {
-                        val arr = org.json.JSONArray(numsJson)
-                        for (i in 0 until arr.length()) seriesNums.add(arr.optInt(i))
+                    val mt = when (c.getString(2)) {
+                        "VOD" -> StalkerMediaType.VOD
+                        "SERIES" -> StalkerMediaType.SERIES
+                        else -> StalkerMediaType.ITV
                     }
-                    list.add(
+                    val kind = when (c.getString(3)) {
+                        "MOVIE" -> StalkerItemKind.MOVIE
+                        "SHOW" -> StalkerItemKind.SHOW
+                        "FOLDER" -> StalkerItemKind.FOLDER
+                        "EPISODE" -> StalkerItemKind.EPISODE
+                        "CATEGORY" -> StalkerItemKind.CATEGORY
+                        else -> StalkerItemKind.CHANNEL
+                    }
+                    out.add(
                         com.example.data.stalker.StalkerMediaItem(
-                            id = itemId,
+                            id = c.getString(4),
                             portalId = rawSourceId,
                             mediaType = mt,
                             kind = kind,
@@ -1784,7 +1839,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                             description = c.getString(12),
                             movieId = c.getString(13),
                             seasonId = c.getString(14),
-                            seriesNumbers = seriesNums,
+                            seriesNumbers = parseSeriesNumbersFast(c.getString(20)),
                             seriesNumber = c.getInt(15),
                             hasFiles = c.getInt(16) == 1,
                             streamId = c.getString(17),
@@ -1795,8 +1850,9 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                     )
                 }
             }
+            out
         }
-        return SearchMatcher.filterAndRank(list, searchQuery) { it.name }
+        return if (searchQuery.isNullOrBlank()) list else SearchMatcher.filterAndRank(list, searchQuery) { it.name }
     }
 
     fun getFavoriteCategoryDestinations(
