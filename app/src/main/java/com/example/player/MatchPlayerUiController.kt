@@ -94,6 +94,30 @@ class MatchPlayerUiController(
     }
 
     fun setServers(newServers: List<MatchServer>, selectedIndex: Int = 0) {
+        buildServerPills(newServers, selectedIndex)
+        if (newServers.isNotEmpty()) {
+            showController(focusActiveServer = !MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))
+        }
+    }
+
+    /**
+     * Updates the top-bar server pills (e.g. adding "Server 1 HD" after adaptive "Server 1")
+     * without interrupting playback, stealing focus from an already hidden HUD, or resetting hide timer.
+     */
+    fun updateServersPreservingState(newServers: List<MatchServer>, activeStreamUrl: String) {
+        if (newServers.isEmpty()) return
+        val matchedIndex = newServers.indexOfFirst { it.streamUrl == activeStreamUrl }
+            .takeIf { it >= 0 } ?: activeServerIndex.coerceIn(0, newServers.lastIndex)
+        val hadFocusInBar = serverButtons.any { it.hasFocus() }
+        val wasVisible = isHudVisible
+
+        buildServerPills(newServers, matchedIndex)
+        if (wasVisible && hadFocusInBar) {
+            serverButtons.getOrNull(activeServerIndex)?.requestFocus()
+        }
+    }
+
+    private fun buildServerPills(newServers: List<MatchServer>, selectedIndex: Int) {
         servers = newServers
         activeServerIndex = selectedIndex.coerceIn(0, (newServers.size - 1).coerceAtLeast(0))
         serversContainer.removeAllViews()
@@ -115,6 +139,8 @@ class MatchPlayerUiController(
             val pill = TextView(activity).apply {
                 id = View.generateViewId()
                 text = server.name
+                maxLines = 1
+                isSingleLine = true
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER
@@ -151,7 +177,7 @@ class MatchPlayerUiController(
             serversContainer.addView(pill)
         }
 
-        // Clean single-row horizontal D-pad wiring: [Back] <-> [Server 1] <-> [Server 2] ...
+        // Clean single-row horizontal D-pad wiring: [Back] <-> [Server 1] <-> [Server 1 HD] <-> [Server 2] ...
         btnBack.nextFocusRightId = serverButtons.first().id
         btnBack.nextFocusLeftId = R.id.btn_match_back
         btnBack.nextFocusUpId = R.id.btn_match_back
@@ -164,8 +190,6 @@ class MatchPlayerUiController(
             pill.nextFocusUpId = pill.id
             pill.nextFocusDownId = pill.id
         }
-
-        showController(focusActiveServer = !MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))
     }
 
     fun selectServerIndex(index: Int, triggerCallback: Boolean) {

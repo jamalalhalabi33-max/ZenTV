@@ -61,18 +61,33 @@ object MatchRepository {
         watchUrl: String,
         externalMatchId: String = ""
     ): MatchStreamResult = withContext(Dispatchers.IO) {
-        MatchStreamResolver.resolve(
+        MatchStreamResolver.resolveWithFinalUrl(
             watchUrl = watchUrl,
             externalMatchId = externalMatchId,
-            fetcher = { url, referer -> fetchHtml(url, referer) }
+            pageFetcher = { url, referer -> fetchPage(url, referer) }
         )
     }
 
     /**
-     * Computes milliseconds until the next match refresh moment:
-     * - 1 minute before kickoff (e.g. 15:00 -> 14:59) when still more than 1 minute away.
-     * - Exactly at kickoff when already inside the final minute before kickoff.
-     * Returns null when no upcoming match remains (stops periodic polling entirely).
+     * Lightweight background probe that inspects each HLS server's master playlist (max 64 KB)
+     * and pairs adaptive entries ("Server 1") with their highest-quality fixed variant ("Server 1 HD").
+     */
+    suspend fun expandServersWithHdVariants(servers: List<MatchServer>): List<MatchServer> =
+        withContext(Dispatchers.IO) {
+            HlsMasterPlaylistParser.expandServersWithHdVariants(servers) { url, referer, origin ->
+                fetchPlaylistHead(url, referer, origin)
+            }
+        }
+
+    // 1 minute before kickoff and 1 hour 45 minutes after kickoff
+    internal const val PRE_KICKOFF_REFRESH_OFFSET_MS = 60_000L
+    internal const val POST_KICKOFF_REFRESH_OFFSET_MS = 105L * 60_000L
+
+    /**
+     * Computes milliseconds until the next match refresh moment across ALL matches:
+     * - 1 minute before kickoff (`kickoff - 60_000L`)
+     * - 1 hour 45 minutes after kickoff (`kickoff + 105 * 60_000L`)
+     * Never clears daily cached logos. Returns null when no upcoming refresh boundary remains.
      */
     internal fun computeNextMatchRefreshDelayMs(
         matches: List<SportMatch>,
@@ -82,10 +97,11 @@ object MatchRepository {
         for (match in matches) {
             val kickoffMs = match.startEpochMs
             if (kickoffMs <= 0L) continue
-            val preKickoffMs = kickoffMs - 60_000L
+            val preKickoffMs = kickoffMs - PRE_KICKOFF_REFRESH_OFFSET_MS
+            val postKickoffMs = kickoffMs + POST_KICKOFF_REFRESH_OFFSET_MS
             val candidateMs = when {
                 preKickoffMs > nowMs -> preKickoffMs
-                kickoffMs > nowMs -> kickoffMs
+                postKickoffMs > nowMs -> postKickoffMs
                 else -> continue
             }
             if (candidateMs < nextWakeMs) {
@@ -95,6 +111,40 @@ object MatchRepository {
         if (nextWakeMs == Long.MAX_VALUE) return null
         // Small buffer past the boundary prevents re-triggering the same target due to clock jitter.
         return ((nextWakeMs - nowMs) + 250L).coerceAtLeast(1_000L)
+    }
+
+    /**
+     * Preserves previously known kickoff timestamps when `siretv.net` moves a match into
+     * `<section class="comp live-strip">` and omits `data-kickoff`, so its +1h45m refresh still fires.
+     */
+    internal fun preserveKnownKickoffTimes(
+        freshMatches: List<SportMatch>,
+        previousMatches: List<SportMatch>
+    ): List<SportMatch> {
+        if (freshMatches.isEmpty() || previousMatches.isEmpty()) return freshMatches
+        val knownById = HashMap<String, SportMatch>(previousMatches.size)
+        for (prev in previousMatches) {
+            if (prev.id.isNotBlank() && prev.startEpochMs > 0L) {
+                knownById[prev.id] = prev
+            }
+        }
+        if (knownById.isEmpty()) return freshMatches
+        return freshMatches.map { fresh ->
+            if (fresh.startEpochMs > 0L) {
+                fresh
+            } else {
+                val prev = knownById[fresh.id]
+                if (prev != null && prev.startEpochMs > 0L) {
+                    fresh.copy(
+                        startEpochMs = prev.startEpochMs,
+                        localTimeText = fresh.localTimeText.ifBlank { prev.localTimeText }
+                            .let { if (it == "TBD" && prev.localTimeText.isNotBlank()) prev.localTimeText else it }
+                    )
+                } else {
+                    fresh
+                }
+            }
+        }
     }
 
     internal fun optNullableString(obj: JSONObject, key: String): String? {
@@ -169,7 +219,12 @@ object MatchRepository {
         )
     }
 
-    private suspend fun fetchHtml(url: String, referer: String): String {
+    internal data class FetchedPage(val finalUrl: String, val body: String)
+
+    private suspend fun fetchHtml(url: String, referer: String): String =
+        fetchPage(url, referer).body
+
+    private suspend fun fetchPage(url: String, referer: String): FetchedPage {
         val request = Request.Builder()
             .url(url)
             .cacheControl(CacheControl.FORCE_NETWORK)
@@ -181,10 +236,65 @@ object MatchRepository {
             .header("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
             .build()
 
-        return awaitCallText(NetworkClients.matchClient.newCall(request))
+        return awaitCallPage(NetworkClients.matchClient.newCall(request))
     }
 
-    private suspend fun awaitCallText(call: Call): String =
+    private suspend fun fetchPlaylistHead(url: String, referer: String, origin: String): String? {
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("User-Agent", DEFAULT_USER_AGENT)
+            .header("Accept", "application/vnd.apple.mpegurl,application/x-mpegURL,text/plain,*/*")
+        if (referer.isNotBlank()) requestBuilder.header("Referer", referer)
+        if (origin.isNotBlank()) requestBuilder.header("Origin", origin)
+
+        return awaitCallBoundedText(
+            NetworkClients.matchClient.newCall(requestBuilder.build()),
+            HlsMasterPlaylistParser.MAX_PLAYLIST_BYTES
+        )
+    }
+
+    private suspend fun awaitCallBoundedText(call: Call, maxBytes: Int): String? =
+        suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                runCatching { call.cancel() }
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { resp ->
+                            if (!resp.isSuccessful) {
+                                if (cont.isActive) cont.resume(null)
+                                return
+                            }
+                            val stream = resp.body?.byteStream()
+                            if (stream == null) {
+                                if (cont.isActive) cont.resume(null)
+                                return
+                            }
+                            val buf = ByteArray(4096)
+                            val out = java.io.ByteArrayOutputStream(minOf(maxBytes, 8192))
+                            var total = 0
+                            while (total < maxBytes) {
+                                val read = stream.read(buf, 0, minOf(buf.size, maxBytes - total))
+                                if (read <= 0) break
+                                out.write(buf, 0, read)
+                                total += read
+                            }
+                            if (cont.isActive) cont.resume(out.toString(Charsets.UTF_8.name()))
+                        }
+                    } catch (_: Throwable) {
+                        if (cont.isActive) cont.resume(null)
+                    }
+                }
+            })
+        }
+
+    private suspend fun awaitCallPage(call: Call): FetchedPage =
         suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation {
                 runCatching { call.cancel() }
@@ -205,9 +315,10 @@ object MatchRepository {
                                 }
                                 return
                             }
+                            val finalUrl = resp.request.url.toString()
                             val text = resp.body?.string().orEmpty()
                             if (cont.isActive) {
-                                cont.resume(text)
+                                cont.resume(FetchedPage(finalUrl = finalUrl, body = text))
                             }
                         }
                     } catch (t: Throwable) {
@@ -298,7 +409,7 @@ object MatchHtmlParser {
     }
 
     private val SIRE_SECTION_REGEX =
-        Regex("""<section\s+class="comp"[^>]*>(.*?)</section>""", RegexOption.DOT_MATCHES_ALL)
+        Regex("""<section\s+class="comp(?:\s+[^"]*)?"[^>]*>(.*?)</section>""", RegexOption.DOT_MATCHES_ALL)
     private val SIRE_LEAGUE_NAME_REGEX =
         Regex("""<h2\s+class="comp-head"[^>]*>.*?<a[^>]*>(.*?)</a>""", RegexOption.DOT_MATCHES_ALL)
     private val SIRE_CARD_REGEX =
@@ -413,8 +524,10 @@ object MatchHtmlParser {
             } else {
                 formatRawTime24Hour(rawKickText).ifBlank { "TBD" }
             }
-            val externalId = mid.ifBlank { extractExternalMatchId(watchUrl).orEmpty() }
-            val stableId = externalId.ifBlank { "sire_${idx}_${watchUrl.hashCode()}" }
+            val urlMatchId = extractExternalMatchId(watchUrl).orEmpty()
+            // Live stream links carry the real player match id in `?m=<id>` while `data-mid` is the board card id.
+            val externalId = urlMatchId.ifBlank { mid }
+            val stableId = mid.ifBlank { externalId.ifBlank { "sire_${idx}_${watchUrl.hashCode()}" } }
 
             return SportMatch(
                 id = stableId,
@@ -650,11 +763,15 @@ object MatchStreamResolver {
     private val PLAYER_SRC_EXPR_REGEX =
         Regex("""__playerSrc\s*=\s*['"]([^'"]+)['"]\s*\+\s*encodeURIComponent\([^)]+\)\s*\+\s*['"]([^'"]+)['"]""")
     private val PLAYER_SRC_DIRECT_REGEX = Regex("""__playerSrc\s*=\s*['"](https?://[^'"]+)['"]""")
-    private val IFRAME_SRC_REGEX = Regex("""<iframe[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+    private val IFRAME_SRC_REGEX = Regex("""<iframe[^>]+src=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val DIRECT_M3U8_REGEX = Regex("""(https?://[^\s"'<>\\]+\.m3u8(?:\?[^\s"'<>\\]*)?)""", RegexOption.IGNORE_CASE)
     private val OBF_0X_REGEX = Regex("""var\s+_0x\s*=\s*["']([^"']+)["']""")
     private val OBF_KEY_REGEX = Regex("""var\s+k\s*=\s*["']([^"']+)["']""")
     private val OBF_SECRET_REGEX = Regex("""var\s+_e\s*=\s*["']([^"']+)["']""")
+    private val RELATIVE_JS_REDIRECT_REGEX =
+        Regex("""(?:window\.)?location\.replace\(\s*['"]([^'"]+)['"](?:\s*\+\s*location\.search)?(?:\s*\+\s*location\.hash)?\s*\)""", RegexOption.IGNORE_CASE)
+    private val META_REFRESH_URL_REGEX =
+        Regex("""<meta[^>]+http-equiv=["']refresh["'][^>]+content=["']\s*\d+\s*;\s*url=([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val FLAG_TAG_REGEX = Regex("""\[flag:[^\]]+\]""")
     private val CFW_PREFIX_REGEX = Regex("""^(cfw\d+)/(.+)$""")
 
@@ -662,6 +779,16 @@ object MatchStreamResolver {
         watchUrl: String,
         externalMatchId: String,
         fetcher: suspend (url: String, referer: String) -> String
+    ): MatchStreamResult = resolveWithFinalUrl(
+        watchUrl = watchUrl,
+        externalMatchId = externalMatchId,
+        pageFetcher = { url, referer -> MatchRepository.FetchedPage(url, fetcher(url, referer)) }
+    )
+
+    internal suspend fun resolveWithFinalUrl(
+        watchUrl: String,
+        externalMatchId: String,
+        pageFetcher: suspend (url: String, referer: String) -> MatchRepository.FetchedPage
     ): MatchStreamResult {
         if (watchUrl.isBlank()) {
             return MatchStreamResult(
@@ -690,7 +817,7 @@ object MatchStreamResolver {
             ) {
                 val liveHref = runCatching {
                     val boardUrl = "${MatchRepository.BOARD_API_URL}?d=${System.currentTimeMillis()}"
-                    val boardJson = fetcher(boardUrl, MatchRepository.BASE_URL)
+                    val boardJson = pageFetcher(boardUrl, MatchRepository.BASE_URL).body
                     extractBoardLiveHref(boardJson, matchId)
                 }.getOrNull()
                 if (!liveHref.isNullOrBlank()) {
@@ -702,13 +829,38 @@ object MatchStreamResolver {
                 }
             }
 
-            val hop1Html = fetcher(effectiveWatchUrl, MatchRepository.BASE_URL)
-            val wrapperUrl = buildWrapperRedirectUrl(effectiveWatchUrl, hop1Html, matchId)
-                ?: effectiveWatchUrl
-            val wrapperHtml = if (wrapperUrl != effectiveWatchUrl) {
-                fetcher(wrapperUrl, effectiveWatchUrl)
+            val hop1 = pageFetcher(effectiveWatchUrl, MatchRepository.BASE_URL)
+            val hop1Url = hop1.finalUrl.ifBlank { effectiveWatchUrl }
+            val hop1Html = hop1.body
+            // Prefer query/path stream ID from the final redirected URL or live href (`?match=4750744` / `?m=4750744`) over card `data-mid` (`70542`).
+            val resolvedMatchId = MatchHtmlParser.extractExternalMatchId(hop1Url)
+                ?: MatchHtmlParser.extractExternalMatchId(effectiveWatchUrl)
+                ?: matchId
+            var wrapperUrl = buildWrapperRedirectUrl(hop1Url, hop1Html, resolvedMatchId)
+                ?: hop1Url
+            var wrapperHtml = if (wrapperUrl != hop1Url) {
+                val hop2 = pageFetcher(wrapperUrl, hop1Url)
+                wrapperUrl = hop2.finalUrl.ifBlank { wrapperUrl }
+                hop2.body
             } else {
                 hop1Html
+            }
+
+            // Follow bounded JS/meta relative redirects against the actual final URL after HTTP redirects
+            var redirectHops = 0
+            while (redirectHops < 2 &&
+                !wrapperHtml.contains("__playerSrc") &&
+                !OBF_0X_REGEX.containsMatchIn(wrapperHtml) &&
+                !IFRAME_SRC_REGEX.containsMatchIn(wrapperHtml)
+            ) {
+                val nextUrl = extractRelativeRedirectUrl(wrapperUrl, wrapperHtml) ?: break
+                if (nextUrl == wrapperUrl) break
+                val nextPage = pageFetcher(nextUrl, wrapperUrl)
+                val resolvedNextUrl = nextPage.finalUrl.ifBlank { nextUrl }
+                if (resolvedNextUrl == wrapperUrl) break
+                wrapperUrl = resolvedNextUrl
+                wrapperHtml = nextPage.body
+                redirectHops++
             }
 
             // If wrapper HTML directly embeds obfuscated server config, parse without extra hop
@@ -725,7 +877,7 @@ object MatchStreamResolver {
             }
 
             // If match page directly embeds a playable m3u8 URL (no iframe wrapper)
-            val playerSrc = extractPlayerSrc(wrapperHtml, matchId)
+            val playerSrc = extractPlayerSrc(wrapperHtml, resolvedMatchId, wrapperUrl)
             if (playerSrc.isNullOrBlank()) {
                 val directM3u8 = DIRECT_M3U8_REGEX.find(wrapperHtml)?.groupValues?.get(1)
                 if (!directM3u8.isNullOrBlank()) {
@@ -763,12 +915,14 @@ object MatchStreamResolver {
                 )
             }
 
-            val playerHtml = fetcher(playerSrc, wrapperUrl)
-            val parsedUri = Uri.parse(playerSrc)
+            val playerPage = pageFetcher(playerSrc, wrapperUrl)
+            val effectivePlayerUrl = playerPage.finalUrl.ifBlank { playerSrc }
+            val playerHtml = playerPage.body
+            val parsedUri = Uri.parse(effectivePlayerUrl)
             val scheme = parsedUri.scheme ?: "https"
             val host = parsedUri.host.orEmpty()
-            val playerOrigin = if (host.isNotEmpty()) "$scheme://$host" else playerSrc
-            val playerReferer = if (host.isNotEmpty()) "$playerOrigin/" else playerSrc
+            val playerOrigin = if (host.isNotEmpty()) "$scheme://$host" else effectivePlayerUrl
+            val playerReferer = if (host.isNotEmpty()) "$playerOrigin/" else effectivePlayerUrl
 
             var servers = extractServersFromPlayerHtml(
                 html = playerHtml,
@@ -796,11 +950,11 @@ object MatchStreamResolver {
             if (servers.isEmpty()) {
                 MatchStreamResult(
                     servers = emptyList(),
-                    watchUrl = normalizedWatchUrl,
+                    watchUrl = effectiveWatchUrl,
                     errorMessage = "No live servers available for this match yet."
                 )
             } else {
-                MatchStreamResult(servers = servers, watchUrl = normalizedWatchUrl)
+                MatchStreamResult(servers = servers, watchUrl = effectiveWatchUrl)
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
@@ -834,6 +988,37 @@ object MatchStreamResolver {
         return "https://$playerHost$pathPrefix$pid$pathMid${URLEncoder.encode(m, "UTF-8")}"
     }
 
+    internal fun extractRelativeRedirectUrl(currentUrl: String, html: String): String? {
+        if (currentUrl.isBlank() || html.isBlank()) return null
+        val jsMatch = RELATIVE_JS_REDIRECT_REGEX.find(html)
+        val rawTarget = jsMatch?.groupValues?.get(1)?.trim()
+            ?: META_REFRESH_URL_REGEX.find(html)?.groupValues?.get(1)?.trim()
+            ?: return null
+        if (rawTarget.isEmpty() || rawTarget.startsWith("javascript:", ignoreCase = true)) return null
+        return runCatching {
+            val base = java.net.URI(currentUrl)
+            val resolved = base.resolve(rawTarget)
+            val baseQuery = base.rawQuery
+            val includeSearch = jsMatch != null &&
+                jsMatch.value.contains("location.search", ignoreCase = true) &&
+                resolved.rawQuery.isNullOrBlank() &&
+                !baseQuery.isNullOrBlank()
+            val finalUri = if (includeSearch) {
+                java.net.URI(
+                    resolved.scheme,
+                    resolved.rawAuthority,
+                    resolved.rawPath,
+                    baseQuery,
+                    resolved.rawFragment
+                )
+            } else {
+                resolved
+            }
+            val out = finalUri.toString()
+            out.takeIf { it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true) }
+        }.getOrNull()
+    }
+
     internal fun extractBoardLiveHref(boardJson: String, matchId: String): String? {
         if (boardJson.isBlank() || matchId.isBlank()) return null
         return runCatching {
@@ -851,19 +1036,24 @@ object MatchStreamResolver {
         }.getOrNull()
     }
 
-    internal fun extractPlayerSrc(html: String, externalMatchId: String?): String? {
+    internal fun extractPlayerSrc(
+        html: String,
+        externalMatchId: String?,
+        baseUrl: String = ""
+    ): String? {
         val concatMatch = PLAYER_SRC_EXPR_REGEX.find(html)
         if (concatMatch != null && !externalMatchId.isNullOrBlank()) {
-            return concatMatch.groupValues[1] +
+            val rawConcat = concatMatch.groupValues[1] +
                 URLEncoder.encode(externalMatchId, "UTF-8") +
                 concatMatch.groupValues[2]
+            resolveAgainstBase(rawConcat, baseUrl)?.let { return it }
         }
         PLAYER_SRC_DIRECT_REGEX.find(html)?.let { return it.groupValues[1] }
 
-        // Select best non-ad iframe when multiple iframes exist on a page
+        // Select best non-ad iframe when multiple iframes exist on a page (supports relative & // URLs)
         var firstValidIframe: String? = null
         for (m in IFRAME_SRC_REGEX.findAll(html)) {
-            val src = m.groupValues[1].trim()
+            val src = resolveAgainstBase(m.groupValues[1].trim(), baseUrl) ?: continue
             val lower = src.lowercase(Locale.US)
             if (lower.contains("googlesyndication") ||
                 lower.contains("doubleclick") ||
@@ -885,6 +1075,35 @@ object MatchStreamResolver {
             }
         }
         return firstValidIframe
+    }
+
+    private fun resolveAgainstBase(rawUrl: String, baseUrl: String): String? {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty() ||
+            trimmed.startsWith("about:", ignoreCase = true) ||
+            trimmed.startsWith("javascript:", ignoreCase = true) ||
+            trimmed.startsWith("data:", ignoreCase = true)
+        ) {
+            return null
+        }
+        if (trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true)
+        ) {
+            return trimmed
+        }
+        if (baseUrl.isBlank()) return null
+        return runCatching {
+            val base = java.net.URI(baseUrl)
+            val resolved = if (trimmed.startsWith("//")) {
+                "${base.scheme ?: "https"}:$trimmed"
+            } else {
+                base.resolve(trimmed).toString()
+            }
+            resolved.takeIf {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true)
+            }
+        }.getOrNull()
     }
 
     internal fun extractServersFromPlayerHtml(

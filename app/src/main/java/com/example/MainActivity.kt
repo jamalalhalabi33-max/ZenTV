@@ -7043,7 +7043,7 @@ class MainActivity : FragmentActivity() {
                         matchesVersion++
                         lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
                         lastRenderedMatchesKey = null
-                        unfilteredMatches = list
+                        unfilteredMatches = MatchRepository.preserveKnownKickoffTimes(list, unfilteredMatches)
                         applyMatchesFilter(
                             focusGrid = focusGrid && wasEmpty,
                             restorePosition = if (wasEmpty) restorePosition else RecyclerView.NO_POSITION
@@ -7103,7 +7103,10 @@ class MainActivity : FragmentActivity() {
                                 matchesVersion++
                                 lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
                                 lastRenderedMatchesKey = null
-                                unfilteredMatches = filteredList
+                                unfilteredMatches = MatchRepository.preserveKnownKickoffTimes(
+                                    filteredList,
+                                    unfilteredMatches
+                                )
                                 applyMatchesFilter(focusGrid = false)
                             }
                         }

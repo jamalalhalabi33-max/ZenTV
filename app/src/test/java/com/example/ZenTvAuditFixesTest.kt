@@ -79,6 +79,180 @@ class ZenTvAuditFixesTest {
     }
 
     @Test
+    fun sireTvLiveStrip_parsesLiveCard_preservesKickoff_andResolvesRelativeRedirect() {
+        val html = """
+            <section class="comp live-strip">
+              <a class="card live streamable" href="https://siretv.kora-live.app/?m=4750744" rel="nofollow noopener" target="_blank" data-mid="70542">
+                <div class="card-main">
+                  <div class="side home"><span class="crest"><img src="/uploads/teams/232.webp" alt="رايو فاييكانو"/></span><span class="tname">رايو فاييكانو</span></div>
+                  <div class="mid"><b class="score">0 - 1</b><span class="pill live"><i class="dot"></i>15&#039;</span></div>
+                  <div class="side away"><span class="crest"><img src="/uploads/teams/4087.webp" alt="مالقا"/></span><span class="tname">مالقا</span></div>
+                </div>
+                <div class="card-meta"><span class="mi lg">الدوري الإسباني</span><span class="mi ch">beIN Sports 5 HD</span></div>
+              </a>
+            </section>
+            <section class="comp">
+              <h2 class="comp-head"><a href="/league/laliga">La Liga</a></h2>
+              <div class="comp-rows">
+                <a class="card soon" href="/matches/upcoming" data-mid="70599">
+                  <div class="side home"><span class="crest"><img src="/uploads/teams/10.webp"/></span><span class="tname">Home</span></div>
+                  <div class="mid"><b class="kick" data-kickoff="2026-12-20T20:00:00Z">20:00</b><span class="pill soon">لم تبدأ</span></div>
+                  <div class="side away"><span class="crest"><img src="/uploads/teams/20.webp"/></span><span class="tname">Away</span></div>
+                </a>
+              </div>
+            </section>
+        """.trimIndent()
+
+        val parsed = MatchHtmlParser.parseTodayMatches(html)
+        assertEquals(2, parsed.size)
+
+        val live = parsed[0]
+        assertEquals(MatchStatus.LIVE, live.status)
+        assertTrue(live.isLiveNow())
+        assertEquals("70542", live.id)
+        assertEquals("4750744", live.externalMatchId)
+        assertEquals("0", live.homeScore)
+        assertEquals("1", live.awayScore)
+        assertEquals("https://siretv.kora-live.app/?m=4750744", live.watchUrl)
+        assertEquals(0L, live.startEpochMs)
+
+        // Preserve known kickoff timestamp when a match transitions into live-strip without data-kickoff
+        val knownKickoffMs = 1_700_000_000_000L
+        val previous = listOf(
+            live.copy(status = MatchStatus.NOT_STARTED, startEpochMs = knownKickoffMs, localTimeText = "21:00")
+        )
+        val merged = MatchRepository.preserveKnownKickoffTimes(parsed, previous)
+        assertEquals(knownKickoffMs, merged[0].startEpochMs)
+        assertEquals(parsed[1].startEpochMs, merged[1].startEpochMs)
+
+        // Verify relative JS redirect resolution keeps query parameters
+        val redirectHtml = "<script>location.replace('2908c7d4425d87350.html'+location.search+location.hash);</script>"
+        val resolved = MatchStreamResolver.extractRelativeRedirectUrl(
+            "https://n2.sirtv.info/hard/2908c7d4425d87351.html?match=4750744",
+            redirectHtml
+        )
+        assertEquals("https://n2.sirtv.info/hard/2908c7d4425d87350.html?match=4750744", resolved)
+    }
+
+    @Test
+    fun matchStreamResolver_followsHttpRedirectFinalUrlBeforeRelativeJsRedirect() = kotlinx.coroutines.runBlocking {
+        val seenRequests = mutableListOf<Pair<String, String>>()
+        val result = MatchStreamResolver.resolveWithFinalUrl(
+            watchUrl = "https://siretv.kora-live.app/?m=4750744",
+            externalMatchId = "70542"
+        ) { url, referer ->
+            seenRequests.add(url to referer)
+            when (url) {
+                "https://siretv.kora-live.app/?m=4750744" -> MatchRepository.FetchedPage(
+                    finalUrl = "https://n2.sirtv.info/hard/2908c7d4425d87351.html?match=4750744",
+                    body = "<script>location.replace('2908c7d4425d87350.html'+location.search+location.hash);</script>"
+                )
+                "https://n2.sirtv.info/hard/2908c7d4425d87350.html?match=4750744" -> MatchRepository.FetchedPage(
+                    finalUrl = url,
+                    body = """<script>var s = "https://cdn.example.net/live/stream.m3u8";</script>"""
+                )
+                else -> MatchRepository.FetchedPage(finalUrl = url, body = "")
+            }
+        }
+
+        assertEquals(2, seenRequests.size)
+        assertEquals(
+            "https://n2.sirtv.info/hard/2908c7d4425d87350.html?match=4750744",
+            seenRequests[1].first
+        )
+        assertEquals(
+            "https://n2.sirtv.info/hard/2908c7d4425d87351.html?match=4750744",
+            seenRequests[1].second
+        )
+        assertEquals(1, result.servers.size)
+        assertEquals("https://cdn.example.net/live/stream.m3u8", result.servers[0].streamUrl)
+        assertEquals("https://n2.sirtv.info/", result.servers[0].referer)
+        assertEquals("https://n2.sirtv.info", result.servers[0].origin)
+    }
+
+    @Test
+    fun hlsMasterPlaylistParser_andRelativeIframe_workCleanly() = kotlinx.coroutines.runBlocking {
+        val master1 = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-STREAM-INF:BANDWIDTH=128000,CODECS="mp4a.40.2"
+            audio/mono.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=854x480
+            tracks-v2a1/mono.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080
+            tracks-v1a1/mono.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720
+            tracks-v3a1/mono.m3u8
+        """.trimIndent()
+        val mediaOnly = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:4
+            #EXTINF:4.0,
+            seg_1.ts
+        """.trimIndent()
+
+        val servers = listOf(
+            com.example.data.matches.MatchServer(
+                name = "Server 1",
+                streamUrl = "https://cdn1.example.com/live/s1/index.m3u8",
+                fallbackUrls = listOf("https://cdn2.example.com/live/s1/index.m3u8"),
+                referer = "https://embed.example.com/",
+                origin = "https://embed.example.com",
+                isHls = true
+            ),
+            com.example.data.matches.MatchServer(
+                name = "Server 2",
+                streamUrl = "https://cdn1.example.com/live/s2/index.m3u8",
+                fallbackUrls = emptyList(),
+                referer = "https://embed.example.com/",
+                origin = "https://embed.example.com",
+                isHls = true
+            ),
+            com.example.data.matches.MatchServer(
+                name = "Server 3",
+                streamUrl = "https://cdn1.example.com/live/s3/mono.m3u8",
+                fallbackUrls = emptyList(),
+                referer = "https://embed.example.com/",
+                origin = "https://embed.example.com",
+                isHls = true
+            )
+        )
+
+        val expanded = com.example.data.matches.HlsMasterPlaylistParser.expandServersWithHdVariants(servers) { url, _, _ ->
+            when {
+                url.contains("/s1/") -> master1
+                url.contains("/s2/") -> master1.replace("tracks-v1a1/mono.m3u8", "https://edge.example.com/s2/1080p.m3u8")
+                else -> mediaOnly
+            }
+        }
+
+        assertEquals(listOf("Server 1", "Server 1 HD", "Server 2", "Server 2 HD", "Server 3"), expanded.map { it.name })
+        assertEquals("https://cdn1.example.com/live/s1/tracks-v1a1/mono.m3u8", expanded[1].streamUrl)
+        assertEquals(listOf("https://cdn2.example.com/live/s1/tracks-v1a1/mono.m3u8"), expanded[1].fallbackUrls)
+        assertEquals("https://edge.example.com/s2/1080p.m3u8", expanded[3].streamUrl)
+        assertTrue(expanded[3].fallbackUrls.isEmpty())
+        assertEquals("Server 1 HD (Max)", com.example.data.matches.HlsMasterPlaylistParser.formatHdLabel("Server 1 HD"))
+
+        // Relative and protocol-relative iframe parsing
+        assertEquals(
+            "https://n2.sirtv.info/hard/embed.php?m=10",
+            MatchStreamResolver.extractPlayerSrc(
+                html = """<iframe src="embed.php?m=10"></iframe>""",
+                externalMatchId = "10",
+                baseUrl = "https://n2.sirtv.info/hard/watch.html"
+            )
+        )
+        assertEquals(
+            "https://player.example.net/embed?m=10",
+            MatchStreamResolver.extractPlayerSrc(
+                html = """<iframe src="//player.example.net/embed?m=10"></iframe>""",
+                externalMatchId = "10",
+                baseUrl = "https://n2.sirtv.info/hard/watch.html"
+            )
+        )
+    }
+
+    @Test
     fun smartMatchRefresh_beinCache_and02AmPurgeCalculation() {
         val base = 1_700_000_000_000L
         val matchAt1500 = SportMatch(
@@ -102,12 +276,23 @@ class ZenTvAuditFixesTest {
         val delayToPreKickoff = MatchRepository.computeNextMatchRefreshDelayMs(listOf(laterMatch, matchAt1500), base)
         assertEquals(29L * 60_000L + 250L, delayToPreKickoff)
 
-        // Inside final minute -> wake at kickoff
-        val delayToKickoff = MatchRepository.computeNextMatchRefreshDelayMs(listOf(matchAt1500), base + 29L * 60_000L + 250L)
-        assertEquals(60_000L, delayToKickoff)
+        // Inside final minute / after kickoff -> wake at kickoff + 1h45m across ALL matches (+250ms jitter buffer)
+        val afterPre1 = base + 29L * 60_000L + 250L
+        val delayToPostKickoff1 = MatchRepository.computeNextMatchRefreshDelayMs(listOf(matchAt1500), afterPre1)
+        val expectedPost1 = (matchAt1500.startEpochMs + 105L * 60_000L - afterPre1) + 250L
+        assertEquals(expectedPost1, delayToPostKickoff1)
 
-        // All matches started -> null (stops periodic polling)
-        assertNull(MatchRepository.computeNextMatchRefreshDelayMs(listOf(matchAt1500), base + 35L * 60_000L))
+        // With multiple matches, wakes at the earliest pending boundary (laterMatch's -1m comes before matchAt1500's +1h45m)
+        val delayToNextAcrossAll = MatchRepository.computeNextMatchRefreshDelayMs(
+            listOf(matchAt1500, laterMatch),
+            base + 35L * 60_000L
+        )
+        val expectedLaterPre = (laterMatch.startEpochMs - 60_000L - (base + 35L * 60_000L)) + 250L
+        assertEquals(expectedLaterPre, delayToNextAcrossAll)
+
+        // After matchAt1500's +1h45m -> returns null when no future refresh boundary remains
+        assertNull(MatchRepository.computeNextMatchRefreshDelayMs(listOf(matchAt1500), matchAt1500.startEpochMs + 105L * 60_000L))
+        assertNull(MatchRepository.computeNextMatchRefreshDelayMs(listOf(matchAt1500), matchAt1500.startEpochMs + 110L * 60_000L))
 
         // beIN cache TTL is 24 hours
         assertEquals(24L * 60L * 60L * 1000L, BeinArabicEpgRepository.CACHE_TTL_MS)

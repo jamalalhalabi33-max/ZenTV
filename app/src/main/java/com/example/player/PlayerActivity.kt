@@ -118,6 +118,7 @@ class PlayerActivity : AppCompatActivity() {
     private var resolvedMatchServers: List<MatchServer> = emptyList()
     private var activeMatchServerIdx: Int = 0
     private var matchResolveJob: Job? = null
+    private var matchHdExpandJob: Job? = null
     private var activeStalkerContext: StalkerPlaybackContext? = null
     private var activeProxySessionId: String? = null
     private var activeUpstreamUrl: String? = null
@@ -209,6 +210,8 @@ class PlayerActivity : AppCompatActivity() {
     private fun startPlaybackFromIntent(targetIntent: Intent?) {
         matchResolveJob?.cancel()
         matchResolveJob = null
+        matchHdExpandJob?.cancel()
+        matchHdExpandJob = null
 
         isMatchPlayback = targetIntent?.getBooleanExtra(EXTRA_IS_MATCH, false) ?: false
         isVodPlayback = !isMatchPlayback && (targetIntent?.getBooleanExtra(EXTRA_IS_VOD, false) ?: false)
@@ -418,6 +421,19 @@ class PlayerActivity : AppCompatActivity() {
                         activeMatchServerIdx = 0
                         controller.setServers(result.servers, 0)
                         engine.playServer(result.servers[0])
+                        // Probe HLS master playlists in the background (max 64KB each) to add "Server X HD" pills
+                        // without delaying initial playback on low-end Android TV devices.
+                        matchHdExpandJob?.cancel()
+                        matchHdExpandJob = lifecycleScope.launch {
+                            val expanded = MatchRepository.expandServersWithHdVariants(result.servers)
+                            if (isFinishing || isDestroyed || expanded.size <= result.servers.size) return@launch
+                            val activeUrl = resolvedMatchServers.getOrNull(activeMatchServerIdx)?.streamUrl.orEmpty()
+                            resolvedMatchServers = expanded
+                            val newActiveIdx = expanded.indexOfFirst { it.streamUrl == activeUrl }
+                                .takeIf { it >= 0 } ?: 0
+                            activeMatchServerIdx = newActiveIdx
+                            matchUiController?.updateServersPreservingState(expanded, activeUrl)
+                        }
                     }
                 } catch (ce: CancellationException) {
                     throw ce
@@ -915,6 +931,8 @@ class PlayerActivity : AppCompatActivity() {
     private fun releaseActiveEngines(container: FrameLayout) {
         matchResolveJob?.cancel()
         matchResolveJob = null
+        matchHdExpandJob?.cancel()
+        matchHdExpandJob = null
         matchUiController?.release()
         matchUiController = null
         matchEngine?.release()
@@ -1335,6 +1353,8 @@ class PlayerActivity : AppCompatActivity() {
     private fun releaseAllPlayers() {
         matchResolveJob?.cancel()
         matchResolveJob = null
+        matchHdExpandJob?.cancel()
+        matchHdExpandJob = null
         runCatching { afrHelper?.restore() }
         runCatching { fallbackErrorDialog?.dismiss() }
         fallbackErrorDialog = null

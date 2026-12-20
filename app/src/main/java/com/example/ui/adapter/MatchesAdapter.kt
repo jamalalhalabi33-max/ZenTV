@@ -193,52 +193,54 @@ class MatchesAdapter(
             val lpAway = ivAwayLogo.layoutParams
             val lpCenter = centerCol.layoutParams as? ViewGroup.MarginLayoutParams
 
+            ivHomeLogo.cropToPadding = false
+            ivAwayLogo.cropToPadding = false
             when (tier) {
                 LayoutTier.MOBILE_PORTRAIT -> {
-                    itemView.minimumHeight = dp(84f)
-                    itemView.setPadding(dp(8f), dp(10f), dp(8f), dp(10f))
+                    itemView.minimumHeight = dp(88f)
+                    itemView.setPadding(dp(6f), dp(10f), dp(6f), dp(10f))
                     lpCard?.setMargins(dp(4f), dp(4f), dp(4f), dp(4f))
-                    val logoSize = dp(44f)
-                    val logoPad = dp(2f)
+                    val logoSize = dp(52f)
+                    val logoPad = dp(3f)
                     lpHome.width = logoSize
                     lpHome.height = logoSize
                     lpAway.width = logoSize
                     lpAway.height = logoSize
                     ivHomeLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
                     ivAwayLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
-                    lpCenter?.width = dp(54f)
+                    lpCenter?.width = dp(50f)
+                    lpCenter?.marginStart = dp(2f)
+                    lpCenter?.marginEnd = dp(2f)
+                }
+                LayoutTier.MOBILE_SHORT_LANDSCAPE -> {
+                    itemView.minimumHeight = dp(108f)
+                    itemView.setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+                    lpCard?.setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
+                    val logoSize = dp(68f)
+                    val logoPad = dp(4f)
+                    lpHome.width = logoSize
+                    lpHome.height = logoSize
+                    lpAway.width = logoSize
+                    lpAway.height = logoSize
+                    ivHomeLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
+                    ivAwayLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
+                    lpCenter?.width = dp(68f)
                     lpCenter?.marginStart = dp(4f)
                     lpCenter?.marginEnd = dp(4f)
                 }
-                LayoutTier.MOBILE_SHORT_LANDSCAPE -> {
-                    itemView.minimumHeight = dp(96f)
-                    itemView.setPadding(dp(10f), dp(12f), dp(10f), dp(12f))
-                    lpCard?.setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
-                    val logoSize = dp(52f)
-                    val logoPad = dp(2f)
-                    lpHome.width = logoSize
-                    lpHome.height = logoSize
-                    lpAway.width = logoSize
-                    lpAway.height = logoSize
-                    ivHomeLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
-                    ivAwayLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
-                    lpCenter?.width = dp(64f)
-                    lpCenter?.marginStart = dp(6f)
-                    lpCenter?.marginEnd = dp(6f)
-                }
                 LayoutTier.STANDARD -> {
-                    itemView.minimumHeight = dp(124f)
-                    itemView.setPadding(dp(12f), dp(14f), dp(12f), dp(14f))
+                    itemView.minimumHeight = dp(134f)
+                    itemView.setPadding(dp(16f), dp(14f), dp(16f), dp(14f))
                     lpCard?.setMargins(dp(6f), dp(6f), dp(6f), dp(6f))
-                    val logoSize = dp(68f)
-                    val logoPad = dp(2f)
+                    val logoSize = dp(84f)
+                    val logoPad = dp(4f)
                     lpHome.width = logoSize
                     lpHome.height = logoSize
                     lpAway.width = logoSize
                     lpAway.height = logoSize
                     ivHomeLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
                     ivAwayLogo.setPadding(logoPad, logoPad, logoPad, logoPad)
-                    lpCenter?.width = dp(82f)
+                    lpCenter?.width = dp(84f)
                     lpCenter?.marginStart = dp(6f)
                     lpCenter?.marginEnd = dp(6f)
                 }
