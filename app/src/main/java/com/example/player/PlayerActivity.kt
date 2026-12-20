@@ -372,9 +372,15 @@ class PlayerActivity : AppCompatActivity() {
                         )
                     }
                 },
-                onPlaybackError = { _ ->
+                onPlaybackError = { msg ->
+                    Log.w(tag, "Match playback error: $msg")
                     if (!isFinishing && !isDestroyed) {
                         controller.setConnecting(false)
+                        android.widget.Toast.makeText(
+                            this,
+                            msg.ifBlank { "Unable to play this match server." },
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             )
@@ -415,7 +421,15 @@ class PlayerActivity : AppCompatActivity() {
                     )
                     if (isFinishing || isDestroyed) return@launch
                     if (result.servers.isEmpty()) {
+                        val reason = result.errorMessage?.takeIf { it.isNotBlank() }
+                            ?: "No playable stream servers found for this match."
+                        Log.w(tag, "Match resolve returned 0 servers for $watchUrl: $reason")
                         controller.setConnecting(false)
+                        android.widget.Toast.makeText(
+                            this@PlayerActivity,
+                            reason,
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
                     } else {
                         resolvedMatchServers = result.servers
                         activeMatchServerIdx = 0
@@ -437,9 +451,16 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 } catch (ce: CancellationException) {
                     throw ce
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    Log.w(tag, "Match resolve failed for $watchUrl", t)
                     if (!isFinishing && !isDestroyed) {
                         controller.setConnecting(false)
+                        android.widget.Toast.makeText(
+                            this@PlayerActivity,
+                            t.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "Failed to load match streams.",
+                            android.widget.Toast.LENGTH_LONG
+                        ).show()
                     }
                 }
             }

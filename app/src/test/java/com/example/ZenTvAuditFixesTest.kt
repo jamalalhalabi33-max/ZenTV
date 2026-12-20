@@ -31,9 +31,75 @@ import org.robolectric.annotation.Config
 class ZenTvAuditFixesTest {
 
     @Test
-    fun sireTvParserAndBoardApi_extractMatchesAndLiveHref() {
-        assertEquals("https://siretv.net/", MatchRepository.BASE_URL)
+    fun faborTvParser_parsesLiveWinnerScoresLocalTimeAndLogos() {
+        assertEquals("https://fabor-tv.to/fabor5/", MatchRepository.BASE_URL)
+        assertEquals("https://fabor-tv.to/", MatchRepository.BASE_ORIGIN)
 
+        val faborHtml = """
+            <div class="AY_Match live" id="m-10846" data-start="2026-12-20 14:00:00+01:00">
+              <div class="AY_Inner">
+                <div class='MT_Team TM1'>
+                  <div class="TM_Logo"><img alt="رايو فاييكانو" src="https://fabor-tv.to/wp-content/uploads/2026/12/rayo.webp" width="70" height="70" loading='lazy'/></div>
+                  <div class="TM_Name">رايو فاييكانو</div>
+                </div>
+                <div class="MT_Data">
+                  <span class='MT_Time'><span>14:00</span></span>
+                  <span class="MT_Result"><span class="RS-goals winner-score">2</span><span>-</span><span class="RS-goals">1</span></span>
+                  <div class='MT_Stat'>مباشر</div>
+                </div>
+                <div class="MT_Team TM2">
+                  <div class="TM_Logo"><img alt="مالقا" src="/wp-content/uploads/2026/12/malaga.webp" width="70" height="70" loading='lazy'/></div>
+                  <div class="TM_Name">مالقا</div>
+                </div>
+              </div>
+              <a href="https://fabortvto.kora-live.app/?m=4750744&p=87350" rel="nofollow noopener"><div class='MT_Mask'><div class='MT_MaskText'></div></div></a>
+            </div>
+            <div class="AY_Match not-started AY_WithJS" id="m-10866" data-start="2026-12-20 16:15:00+01:00">
+              <div class="AY_Inner">
+                <div class='MT_Team TM1'>
+                  <div class="TM_Logo"><img alt="سيلتا فيجو" src="https://fabor-tv.to/wp-content/uploads/2026/12/celta.webp" width="70" height="70"/></div>
+                  <div class="TM_Name">سيلتا فيجو</div>
+                </div>
+                <div class="MT_Data">
+                  <span class='MT_Time'><span>16:15</span></span>
+                  <span class="MT_Result"><span class="RS-goals">0</span><span>-</span><span class="RS-goals">0</span></span>
+                  <div class='MT_Stat'>لم تبدأ بعد</div>
+                </div>
+                <div class="MT_Team TM2">
+                  <div class="TM_Logo"><img alt="أتلتيكو مدريد" src="https://fabor-tv.to/wp-content/uploads/2026/12/atletico.webp" width="70" height="70"/></div>
+                  <div class="TM_Name">أتلتيكو مدريد</div>
+                </div>
+              </div>
+              <a href="https://fabor-tv.to/matches/watch-celta-vs-atletico/"><div class='MT_Mask'><div class='MT_MaskText'></div></div></a>
+            </div>
+        """.trimIndent()
+
+        val matches = MatchHtmlParser.parseTodayMatches(faborHtml)
+        assertEquals(2, matches.size)
+
+        val live = matches[0]
+        assertEquals("m-10846", live.id)
+        assertEquals("4750744", live.externalMatchId)
+        assertEquals("رايو فاييكانو", live.homeName)
+        assertEquals("مالقا", live.awayName)
+        assertEquals("https://fabor-tv.to/wp-content/uploads/2026/12/rayo.webp", live.homeLogo)
+        assertEquals("https://fabor-tv.to/wp-content/uploads/2026/12/malaga.webp", live.awayLogo)
+        assertEquals("2", live.homeScore)
+        assertEquals("1", live.awayScore)
+        assertEquals(MatchStatus.LIVE, live.status)
+        assertTrue(live.isLiveNow())
+        assertTrue(live.startEpochMs > 0L)
+        assertEquals("https://fabortvto.kora-live.app/?m=4750744&p=87350", live.watchUrl)
+
+        val upcoming = matches[1]
+        assertEquals("m-10866", upcoming.id)
+        assertEquals(MatchStatus.NOT_STARTED, upcoming.status)
+        assertTrue(upcoming.startEpochMs > live.startEpochMs)
+        assertTrue(upcoming.localTimeText.matches(Regex("""\d{2}:\d{2}""")))
+    }
+
+    @Test
+    fun sireTvParserAndBoardApi_extractMatchesAndLiveHref() {
         val html = """
             <section class="comp">
               <h2 class="comp-head"><a href="/league/epl">Premier League</a></h2>
@@ -168,6 +234,25 @@ class ZenTvAuditFixesTest {
         assertEquals("https://cdn.example.net/live/stream.m3u8", result.servers[0].streamUrl)
         assertEquals("https://n2.sirtv.info/", result.servers[0].referer)
         assertEquals("https://n2.sirtv.info", result.servers[0].origin)
+
+        val adIframeRedirectResult = MatchStreamResolver.resolveWithFinalUrl(
+            watchUrl = "https://siretv.kora-live.app/?m=99",
+            externalMatchId = "99"
+        ) { url, _ ->
+            when {
+                url.contains("siretv.kora-live.app") -> MatchRepository.FetchedPage(
+                    finalUrl = "https://n2.sirtv.info/hard/step1.html?match=99",
+                    body = """<iframe src="https://doubleclick.net/ad"></iframe><script>window.location.href = 'step2.html'+location.search;</script>"""
+                )
+                url.contains("step2.html") -> MatchRepository.FetchedPage(
+                    finalUrl = url,
+                    body = """<script>var s = "https://cdn.example.net/live/99.m3u8";</script>"""
+                )
+                else -> MatchRepository.FetchedPage(finalUrl = url, body = "")
+            }
+        }
+        assertEquals(1, adIframeRedirectResult.servers.size)
+        assertEquals("https://cdn.example.net/live/99.m3u8", adIframeRedirectResult.servers[0].streamUrl)
     }
 
     @Test

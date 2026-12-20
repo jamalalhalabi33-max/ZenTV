@@ -29,14 +29,15 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
- * Lightweight parser & stream resolver for Today's Matches (`siretv.net` backend).
+ * Lightweight parser & stream resolver for Today's Matches (`fabor-tv.to/fabor5/` provider).
  * Designed for zero background activity and minimal memory footprint on 1GB armv7a devices:
- * - Only fetches when user enters/re-enters or when an upcoming match time arrives.
+ * - Only fetches when user enters/re-enters or when an upcoming match refresh window arrives.
  * - Cancels in-flight OkHttp Calls immediately when coroutine is cancelled.
  * - ThreadLocal date formatters prevent repeated allocation during HTML parsing.
  */
 object MatchRepository {
-    const val BASE_URL = "https://siretv.net/"
+    const val BASE_URL = "https://fabor-tv.to/fabor5/"
+    const val BASE_ORIGIN = "https://fabor-tv.to/"
     const val BOARD_API_URL = "https://siretv.net/api/board"
     const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
@@ -45,15 +46,10 @@ object MatchRepository {
 
     suspend fun fetchTodayMatches(): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
         runCatching {
-            coroutineScope {
-                val logoIndexDeferred = async { TvsiiirLogoCache.ensureIndex(NetworkClients.matchClient) }
-                val html = fetchHtml(BASE_URL, BASE_URL)
-                val rawMatches = MatchHtmlParser.parseTodayMatches(html)
-                val logoIndex = logoIndexDeferred.await()
-                val matches = TvsiiirLogoCache.applyLogosToMatches(rawMatches, logoIndex)
-                TeamLogoMatcher.recordLogos(matches)
-                matches
-            }
+            val html = fetchHtml(BASE_URL, BASE_ORIGIN)
+            val matches = MatchHtmlParser.parseTodayMatches(html)
+            TeamLogoMatcher.recordLogos(matches)
+            matches
         }
     }
 
@@ -349,7 +345,7 @@ object MatchHtmlParser {
     private val MT_STAT_REGEX =
         Regex("""<div class=['"]MT_Stat['"]>(.*?)</div>""", RegexOption.DOT_MATCHES_ALL)
     private val RS_GOALS_REGEX =
-        Regex("""<span class=["']RS-goals["']>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
+        Regex("""<span class=["'][^"']*\bRS-goals\b[^"']*["']>(.*?)</span>""", RegexOption.DOT_MATCHES_ALL)
     private val IMG_SRC_OR_DATA_SRC_REGEX =
         Regex("""<img[^>]+?(?:data-src|src)=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val IMG_DATA_SRC_ONLY_REGEX =
@@ -435,29 +431,31 @@ object MatchHtmlParser {
     fun parseTodayMatches(html: String): List<SportMatch> {
         if (html.isBlank()) return emptyList()
 
-        // 1. Primary: siretv.net card markup (<section class="comp"> / <a class="card ...">)
+        // 1. Primary: AY_Match markup (fabor-tv.to/fabor5/ provider)
+        val parts = html.split("<div class=\"AY_Match")
+        if (parts.size > 1) {
+            val matches = ArrayList<SportMatch>(parts.size - 1)
+            val seenIds = HashSet<String>(parts.size)
+            for (i in 1 until parts.size) {
+                val block = "<div class=\"AY_Match" + parts[i].substringBefore("<div class=\"AYa")
+                val match = parseMatchBlock(block, i) ?: continue
+                if (seenIds.add(match.id)) {
+                    matches.add(match)
+                }
+            }
+            if (matches.isNotEmpty()) {
+                return matches
+            }
+        }
+
+        // 2. Fallback: siretv.net card markup (<section class="comp"> / <a class="card ...">)
         if (html.contains("class=\"card ") || html.contains("data-kickoff=") || html.contains("data-mid=")) {
             val sireMatches = parseSireTvMatches(html)
             if (sireMatches.isNotEmpty()) {
                 return sireMatches
             }
         }
-
-        // 2. Legacy fallback: AY_Match markup (tvsiir.co mirrors / historical fixtures)
-        val parts = html.split("<div class=\"AY_Match")
-        if (parts.size <= 1) return emptyList()
-
-        val matches = ArrayList<SportMatch>(parts.size - 1)
-        val seenIds = HashSet<String>(parts.size)
-
-        for (i in 1 until parts.size) {
-            val block = "<div class=\"AY_Match" + parts[i].substringBefore("<div class=\"AYa")
-            val match = parseMatchBlock(block, i) ?: continue
-            if (seenIds.add(match.id)) {
-                matches.add(match)
-            }
-        }
-        return matches
+        return emptyList()
     }
 
     internal fun parseSireTvMatches(html: String): List<SportMatch> {
@@ -477,7 +475,7 @@ object MatchHtmlParser {
 
             var watchUrl = SIRE_HREF_REGEX.find(cardAttrs)?.groupValues?.get(1).orEmpty().trim()
             if (watchUrl.isNotEmpty() && !watchUrl.startsWith("http", ignoreCase = true)) {
-                watchUrl = MatchRepository.BASE_URL.trimEnd('/') + "/" + watchUrl.trimStart('/')
+                watchUrl = "https://siretv.net/" + watchUrl.trimStart('/')
             }
             val mid = SIRE_MID_REGEX.find(cardAttrs)?.groupValues?.get(1).orEmpty().trim()
 
@@ -619,22 +617,25 @@ object MatchHtmlParser {
         val rawTimeText = cleanHtmlText(TIME_TEXT_REGEX.find(dataHtml)?.groupValues?.get(1).orEmpty())
 
         // Exact CSS class token matching prevents "not-started" from matching "started".
+        // Check FINISHED and LIVE before NOT_STARTED so live cards always render red & playable.
         val status = when {
             "finished" in classes || "ended" in classes ||
                 rawStat.contains("انتهت") || rawStat.equals("FT", ignoreCase = true) ||
                 rawStat.contains("ملغاة") -> MatchStatus.FINISHED
+            "live" in classes || "started" in classes || "match-break" in classes ||
+                rawStat.contains("مباشر") || rawStat.contains("جاري") ||
+                rawStat.contains("الشوط") -> MatchStatus.LIVE
             "not-started" in classes || "not_started" in classes ||
                 rawStat.contains("لم تبدأ") -> MatchStatus.NOT_STARTED
             "comming-soon" in classes || "coming-soon" in classes ||
                 rawStat.contains("قريباً") || rawStat.contains("قريبا") -> MatchStatus.COMING_SOON
-            "live" in classes || "started" in classes -> MatchStatus.LIVE
             else -> MatchStatus.NOT_STARTED
         }
 
         val hrefMatch = WATCH_HREF_REGEX.find(block)
         var watchUrl = hrefMatch?.groupValues?.get(1).orEmpty().trim()
         if (watchUrl.isNotEmpty() && !watchUrl.startsWith("http", ignoreCase = true)) {
-            watchUrl = MatchRepository.BASE_URL.trimEnd('/') + "/" + watchUrl.trimStart('/')
+            watchUrl = MatchRepository.BASE_ORIGIN.trimEnd('/') + "/" + watchUrl.trimStart('/')
         }
 
         // Skip invalid cards that have neither watch URL nor team logos
@@ -692,7 +693,14 @@ object MatchHtmlParser {
         if (trimmed.isEmpty()) return ""
         return when {
             trimmed.startsWith("//") -> "https:$trimmed"
-            trimmed.startsWith("/") -> MatchRepository.BASE_URL.trimEnd('/') + trimmed
+            trimmed.startsWith("/") -> {
+                val origin = if (trimmed.startsWith("/uploads/teams/", ignoreCase = true)) {
+                    "https://siretv.net"
+                } else {
+                    MatchRepository.BASE_ORIGIN.trimEnd('/')
+                }
+                origin + trimmed
+            }
             else -> trimmed
         }
     }
@@ -769,7 +777,10 @@ object MatchStreamResolver {
     private val OBF_KEY_REGEX = Regex("""var\s+k\s*=\s*["']([^"']+)["']""")
     private val OBF_SECRET_REGEX = Regex("""var\s+_e\s*=\s*["']([^"']+)["']""")
     private val RELATIVE_JS_REDIRECT_REGEX =
-        Regex("""(?:window\.)?location\.replace\(\s*['"]([^'"]+)['"](?:\s*\+\s*location\.search)?(?:\s*\+\s*location\.hash)?\s*\)""", RegexOption.IGNORE_CASE)
+        Regex(
+            """(?:window\.)?location(?:\.(?:replace|assign)\(\s*|\.href\s*=\s*)['"]([^'"]+)['"](?:\s*\+\s*location\.search)?(?:\s*\+\s*location\.hash)?\s*\)?""",
+            RegexOption.IGNORE_CASE
+        )
     private val META_REFRESH_URL_REGEX =
         Regex("""<meta[^>]+http-equiv=["']refresh["'][^>]+content=["']\s*\d+\s*;\s*url=([^"']+)["']""", RegexOption.IGNORE_CASE)
     private val FLAG_TAG_REGEX = Regex("""\[flag:[^\]]+\]""")
@@ -846,14 +857,17 @@ object MatchStreamResolver {
                 hop1Html
             }
 
-            // Follow bounded JS/meta relative redirects against the actual final URL after HTTP redirects
+            // Follow bounded JS/meta/wrapper redirects against the actual final URL after HTTP redirects
             var redirectHops = 0
-            while (redirectHops < 2 &&
+            while (redirectHops < 3 &&
                 !wrapperHtml.contains("__playerSrc") &&
                 !OBF_0X_REGEX.containsMatchIn(wrapperHtml) &&
-                !IFRAME_SRC_REGEX.containsMatchIn(wrapperHtml)
+                !DIRECT_M3U8_REGEX.containsMatchIn(wrapperHtml) &&
+                extractPlayerSrc(wrapperHtml, resolvedMatchId, wrapperUrl).isNullOrBlank()
             ) {
-                val nextUrl = extractRelativeRedirectUrl(wrapperUrl, wrapperHtml) ?: break
+                val nextUrl = buildWrapperRedirectUrl(wrapperUrl, wrapperHtml, resolvedMatchId)
+                    ?: extractRelativeRedirectUrl(wrapperUrl, wrapperHtml)
+                    ?: break
                 if (nextUrl == wrapperUrl) break
                 val nextPage = pageFetcher(nextUrl, wrapperUrl)
                 val resolvedNextUrl = nextPage.finalUrl.ifBlank { nextUrl }

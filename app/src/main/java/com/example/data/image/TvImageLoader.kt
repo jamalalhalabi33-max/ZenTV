@@ -578,7 +578,9 @@ class TvImageLoader private constructor(context: Context) {
     }
 
     private fun isTransparentMatchLogoUrl(url: String): Boolean {
-        return isTransparentLogosCcUrl(url) || isTvsiiirLogoUrl(url)
+        return isTransparentLogosCcUrl(url) ||
+            isTvsiiirLogoUrl(url) ||
+            url.contains("fabor-tv.to", ignoreCase = true)
     }
 
     fun getFavoriteLogoCacheDir(context: Context): File =
@@ -790,6 +792,9 @@ class TvImageLoader private constructor(context: Context) {
                 }
                 crossfade(false)
                 when {
+                    validUrl.contains("fabor-tv.to", ignoreCase = true) -> {
+                        addHeader("Referer", "https://fabor-tv.to/")
+                    }
                     validUrl.contains("tvsiiir.co", ignoreCase = true) -> {
                         addHeader("Referer", "https://tvsiiir.co/")
                     }
@@ -844,6 +849,9 @@ class TvImageLoader private constructor(context: Context) {
                         transformations(WHITE_BOX_TRANSFORMATION)
                     }
                     when {
+                        validUrl.contains("fabor-tv.to", ignoreCase = true) -> {
+                            addHeader("Referer", "https://fabor-tv.to/")
+                        }
                         validUrl.contains("tvsiiir.co", ignoreCase = true) -> {
                             addHeader("Referer", "https://tvsiiir.co/")
                         }
