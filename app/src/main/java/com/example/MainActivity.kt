@@ -97,6 +97,9 @@ import com.example.ui.stalker.StalkerController
 import com.example.ui.util.ArabicTypography
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
+import android.graphics.Rect
+import android.view.animation.LinearInterpolator
+import com.example.ui.util.MorphSearchPillDrawable
 import com.example.ui.util.TvGridLayoutManager
 import com.example.ui.util.TvLinearLayoutManager
 import com.example.ui.util.ZenMotion
@@ -316,6 +319,13 @@ class MainActivity : FragmentActivity() {
     @androidx.annotation.VisibleForTesting
     internal var mobileSearchAnimator: Animator? = null
     private var mobileSearchZeroScaleAnim: ZenMotion.ZeroScaleAnimHandle? = null
+    private var mobileSearchMorphDrawable: MorphSearchPillDrawable? = null
+    private var mobileSearchMorphProgress = 0f
+    private var mobileSearchMorphVelocity = 0f
+    private var mobileSearchMorphHeightScale = 1f
+    private val mobileSearchSpringOut = FloatArray(2)
+    private val mobileSearchLiquidOut = FloatArray(3)
+    private val mobileSearchClipRect = Rect()
     @androidx.annotation.VisibleForTesting
     internal var refreshSpinAnimator: ObjectAnimator? = null
     private var refreshSpinZeroScaleAnim: ZenMotion.ZeroScaleAnimHandle? = null
@@ -525,7 +535,7 @@ class MainActivity : FragmentActivity() {
 
         val splashShownAtMs = SystemClock.elapsedRealtime()
         val minSplashDurationMs = 900L
-        val maxSplashCeilingMs = 14_000L
+        val maxSplashCeilingMs = 18_000L
 
         val startFadeOut = Runnable {
             if (isFinishing || isDestroyed || splashOverlayView !== overlay) return@Runnable
@@ -597,7 +607,7 @@ class MainActivity : FragmentActivity() {
      * Full adaptive app warmup executed while the splash overlay is displayed:
      * - Motion curves, spring LUTs, dialog/row drawables & fonts
      * - All 4 tabs' data caches (Home playlists/portals, Favorites + ALL favorite categories,
-     *   Matches schedule, Settings installed players)
+     *   Matches schedule + ALL today's matches team logos, Settings installed players)
      * - ALL saved Stalker portals' root section category lists (Live TV, Movies, Shows ONLY —
      *   never enters categories inside them)
      * - Silent pre-layout pass for ViewFlipper tab children WITHOUT disturbing user's selected starter tab.
@@ -672,6 +682,18 @@ class MainActivity : FragmentActivity() {
                     if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
                         beinJob?.await()
                         list = BeinArabicEpgRepository.filterMatchesForBeinMode(defaultMatches = list)
+                    }
+                    if (list.isNotEmpty()) {
+                        val logoUrls = ArrayList<String?>(list.size * 2)
+                        for (m in list) {
+                            logoUrls.add(m.homeLogo)
+                            logoUrls.add(m.awayLogo)
+                        }
+                        TvImageLoader.get(this@MainActivity).preloadAllMatchTeamLogos(
+                            context = this@MainActivity,
+                            urls = logoUrls,
+                            perLogoTimeoutMs = 3_500L
+                        )
                     }
                     list
                 } else null
@@ -883,6 +905,7 @@ class MainActivity : FragmentActivity() {
         mobileSearchZeroScaleAnim = null
         mobileSearchAnimator?.cancel()
         mobileSearchAnimator = null
+        mobileSearchMorphDrawable = null
         refreshSpinZeroScaleAnim?.cancel()
         refreshSpinZeroScaleAnim = null
         refreshSpinAnimator?.cancel()
@@ -1351,8 +1374,11 @@ class MainActivity : FragmentActivity() {
             tvBreadcrumb.maxLines = 1
             tvBreadcrumb.ellipsize = TextUtils.TruncateAt.END
         } else {
+            mobileSearchZeroScaleAnim?.cancel()
+            mobileSearchZeroScaleAnim = null
             mobileSearchAnimator?.cancel()
             mobileSearchAnimator = null
+            resetMobileSearchMorphVisuals(restoreBgRes = R.drawable.bg_search_rail)
             isMobileSearchExpanded = false
             mobileSearchUiShowingExpanded = false
             positionContainersForPortrait(isPortrait = false, screenWidthDp = screenWidthDp)
@@ -1568,7 +1594,7 @@ class MainActivity : FragmentActivity() {
                 flPortraitOverlay.addView(navRail)
             }
             val sideMarginPx = dpToPx(if (screenWidthDp < 360) 12f else 16f)
-            val bottomMarginPx = dpToPx(14f)
+            val bottomMarginPx = dpToPx(26f)
             navRail.layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1639,9 +1665,12 @@ class MainActivity : FragmentActivity() {
             val togglePx = dpToPx(if (screenWidthDp < 360) 42f else 44f)
 
             if (!searchAvailable) {
+                mobileSearchZeroScaleAnim?.cancel()
+                mobileSearchZeroScaleAnim = null
                 mobileSearchAnimator?.cancel()
                 mobileSearchAnimator = null
                 mobileSearchUiShowingExpanded = false
+                resetMobileSearchMorphVisuals(restoreBgRes = R.drawable.bg_mobile_search_pill)
                 // Keep INVISIBLE (not GONE) so the top header keeps consistent height & ZenTV stays left-anchored
                 flMobileSearchSlot.visibility = View.INVISIBLE
                 btnAddPlaylist.visibility = View.GONE
@@ -1653,6 +1682,10 @@ class MainActivity : FragmentActivity() {
                 return
             }
 
+            flMobileSearchSlot.clipChildren = false
+            flMobileSearchSlot.clipToPadding = false
+            llRailSearch.clipChildren = false
+            llRailSearch.clipToPadding = false
             flMobileSearchSlot.visibility = View.VISIBLE
             val slotW = flMobileSearchSlot.width
             val canAnimate = animate &&
@@ -1666,7 +1699,11 @@ class MainActivity : FragmentActivity() {
                 mobileSearchAnimator?.cancel()
                 mobileSearchAnimator = null
                 mobileSearchUiShowingExpanded = expanded
+                resetMobileSearchMorphVisuals(restoreBgRes = R.drawable.bg_mobile_search_pill)
                 if (expanded) {
+                    mobileSearchMorphProgress = 1f
+                    mobileSearchMorphVelocity = 0f
+                    mobileSearchMorphHeightScale = 1f
                     btnMobileSearchToggle.visibility = View.GONE
                     btnMobileSearchToggle.alpha = 1f
                     btnMobileSearchToggle.isClickable = true
@@ -1674,25 +1711,17 @@ class MainActivity : FragmentActivity() {
                     btnAddPlaylist.alpha = 1f
                     btnAddPlaylist.isClickable = true
                     llRailSearch.visibility = View.VISIBLE
-                    llRailSearch.layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        togglePx,
-                        Gravity.END or Gravity.CENTER_VERTICAL
-                    )
+                    ensureMobileSearchRailMatchParent(togglePx)
                     llRailSearch.alpha = 1f
                     etSearchQuery.alpha = 1f
                     btnClearSearch.visibility = View.VISIBLE
                     onExpandComplete?.invoke()
                 } else {
+                    mobileSearchMorphProgress = 0f
+                    mobileSearchMorphVelocity = 0f
+                    mobileSearchMorphHeightScale = 1f
                     llRailSearch.visibility = View.GONE
-                    val lp = llRailSearch.layoutParams
-                    if (lp !is FrameLayout.LayoutParams || lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != togglePx) {
-                        llRailSearch.layoutParams = FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            togglePx,
-                            Gravity.END or Gravity.CENTER_VERTICAL
-                        )
-                    }
+                    ensureMobileSearchRailMatchParent(togglePx)
                     llRailSearch.alpha = 1f
                     etSearchQuery.alpha = 1f
                     btnMobileSearchToggle.visibility = View.VISIBLE
@@ -1706,230 +1735,262 @@ class MainActivity : FragmentActivity() {
                 return
             }
 
+            // Capture exact live presentation state BEFORE canceling any in-flight spring
+            // so mid-flight expand/collapse reversals blend seamlessly with zero jump.
+            val wasAnimating = mobileSearchAnimator?.isRunning == true ||
+                mobileSearchZeroScaleAnim?.isRunning == true
+            val startP = if (wasAnimating) {
+                mobileSearchMorphProgress
+            } else {
+                if (expanded) 0f else 1f
+            }
+            val startV = if (wasAnimating) {
+                mobileSearchMorphVelocity
+            } else {
+                0f
+            }
+            val startHeightScale = if (wasAnimating) {
+                mobileSearchMorphHeightScale
+            } else {
+                1f
+            }
+
             mobileSearchZeroScaleAnim?.cancel()
             mobileSearchZeroScaleAnim = null
             mobileSearchAnimator?.cancel()
             mobileSearchAnimator = null
             mobileSearchUiShowingExpanded = expanded
-            val interpolator = ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR
 
-            if (expanded) {
-                val hadAddVisible = btnAddPlaylist.visibility == View.VISIBLE
-                btnMobileSearchToggle.visibility = View.VISIBLE
-                btnMobileSearchToggle.isClickable = false
-                btnMobileSearchToggle.alpha = 1f
-                if (hadAddVisible) {
-                    btnAddPlaylist.isClickable = false
+            val targetP = if (expanded) 1f else 0f
+            val travelFrac = kotlin.math.abs(targetP - startP).coerceIn(0.25f, 1f)
+            val durationMs = if (expanded) ZenMotion.searchExpandDurationMs() else ZenMotion.searchCollapseDurationMs()
+            val totalSec = durationMs / 1000f
+            val omega = if (expanded) 17.8f else 19.6f
+            val zeta = if (expanded) 0.72f else 0.70f
+
+            // Keep llRailSearch at full slotW × togglePx ONCE — zero requestLayout() per frame!
+            ensureMobileSearchRailMatchParent(togglePx)
+            val density = resources.displayMetrics.density
+            val morphDrawable = mobileSearchMorphDrawable ?: MorphSearchPillDrawable(
+                fillColor = 0xFF1F1C17.toInt(),
+                strokeColor = 0x44D4AF37,
+                strokeWidthPx = 1f * density,
+                cornerRadiusPx = 12f * density
+            ).also { mobileSearchMorphDrawable = it }
+            llRailSearch.background = morphDrawable
+            llRailSearch.visibility = View.VISIBLE
+            llRailSearch.alpha = 1f
+            llRailSearch.bringToFront()
+
+            // Cancel any lingering press-down scale on the toggle square and hand off seamlessly
+            // to the exact same rounded-square shape + single icon inside llRailSearch.
+            btnMobileSearchToggle.animate().cancel()
+            btnMobileSearchToggle.scaleX = 1f
+            btnMobileSearchToggle.scaleY = 1f
+            btnMobileSearchToggle.visibility = View.INVISIBLE
+            btnMobileSearchToggle.isClickable = false
+
+            val addWasVisible = btnAddPlaylist.visibility == View.VISIBLE
+            val shouldRevealAdd = !expanded && canShowPortraitHomeAdd()
+            val showAddDuringAnim = if (expanded) addWasVisible else shouldRevealAdd
+            if (showAddDuringAnim) {
+                btnAddPlaylist.visibility = View.VISIBLE
+                btnAddPlaylist.isClickable = false
+            }
+
+            btnClearSearch.visibility = View.VISIBLE
+            val searchIconView = llRailSearch.getChildAt(0) as? ImageView
+            val restIconCenterX = dpToPx(12f) + dpToPx(20f) * 0.5f
+            val etLeftInRail = dpToPx(12f + 20f + 8f)
+            val maxLeftOvershootPx = dpToPx(4.2f).toFloat()
+            val maxPinchRightPx = dpToPx(3.6f).toFloat()
+            val maxRightBreathePx = dpToPx(1.0f).toFloat()
+            val maxAddShiftPx = dpToPx(12f).toFloat()
+            val minW = (togglePx - maxPinchRightPx).coerceAtLeast(togglePx * 0.85f)
+            val halfH = togglePx * 0.5f
+            val toggleFloat = togglePx.toFloat()
+            val slotFloat = slotW.toFloat()
+            val stretchAmp = 0.23f * travelFrac   // dips height to ~0.89x mid-flight
+            val compressAmp = (if (expanded) 0.14f else 0.18f) * travelFrac // swells to ~1.08–1.10x on impact
+            val reboundAmp = 0.055f * travelFrac
+
+            fun renderMorphFrame(rawFrac: Float) {
+                val tSec = rawFrac * totalSec
+                ZenMotion.evalDampedSpring(
+                    x0 = startP,
+                    v0 = startV,
+                    target = targetP,
+                    angularFreq = omega,
+                    dampingRatio = zeta,
+                    elapsedSec = tSec,
+                    out = mobileSearchSpringOut
+                )
+                val p = mobileSearchSpringOut[0]
+                val v = mobileSearchSpringOut[1]
+                mobileSearchMorphProgress = p
+                mobileSearchMorphVelocity = v
+
+                // Volume-preserving 4-phase liquid squash & stretch blended smoothly from startHeightScale
+                ZenMotion.evaluateLiquidPillScale(
+                    timeFraction = rawFrac,
+                    stretchAmt = stretchAmp,
+                    compressAmt = compressAmp,
+                    out = mobileSearchLiquidOut,
+                    reboundAmt = reboundAmp
+                )
+                val lutHeightScale = mobileSearchLiquidOut[1]
+                val blendIn = (rawFrac / 0.14f).coerceIn(0f, 1f)
+                val smoothBlend = blendIn * blendIn * (3f - 2f * blendIn)
+                val hScale = (startHeightScale + (lutHeightScale - startHeightScale) * smoothBlend)
+                    .coerceIn(0.86f, 1.12f)
+                mobileSearchMorphHeightScale = hScale
+
+                // Compute morphing rounded-rect edges with right edge anchored at slotW
+                val rawWidth = toggleFloat + (slotFloat - toggleFloat) * p
+                val morphWidth = rawWidth.coerceIn(minW, slotFloat + maxLeftOvershootPx)
+                val rightBreathe = if (p > 1f) {
+                    ((p - 1f) * toggleFloat * 0.22f).coerceIn(0f, maxRightBreathePx)
+                } else {
+                    0f
+                }
+                val morphRight = slotFloat + rightBreathe
+                val morphLeft = morphRight - morphWidth
+                val morphHalfH = halfH * hScale
+                val morphTop = halfH - morphHalfH
+                val morphBottom = halfH + morphHalfH
+                morphDrawable.setMorphBounds(morphLeft, morphTop, morphRight, morphBottom)
+
+                val clampedP = p.coerceIn(0f, 1f)
+
+                // Single real search icon rides continuously inside the stretching liquid square
+                if (searchIconView != null) {
+                    val iconOffsetFromLeft = toggleFloat * 0.5f + (restIconCenterX - toggleFloat * 0.5f) * clampedP
+                    val targetIconCenterX = morphLeft + iconOffsetFromLeft
+                    searchIconView.translationX = targetIconCenterX - restIconCenterX
+                    // Subtle match from 22dp (toggle icon) -> 20dp (rail icon) with gentle liquid pulse
+                    val baseIconScale = 1.10f - 0.10f * clampedP
+                    val liquidPulse = 1f + (hScale - 1f) * 0.35f
+                    searchIconView.scaleX = baseIconScale * liquidPulse
+                    searchIconView.scaleY = baseIconScale * liquidPulse
+                }
+
+                // Clip & glide EditText strictly inside the morphing pill bounds (zero text overflow!)
+                val etAlpha = if (expanded) {
+                    ((clampedP - 0.26f) / 0.58f).coerceIn(0f, 1f)
+                } else {
+                    ((clampedP - 0.55f) / 0.45f).coerceIn(0f, 1f)
+                }
+                etSearchQuery.alpha = etAlpha
+                etSearchQuery.translationX = (1f - clampedP) * dpToPx(14f).toFloat()
+                val etW = etSearchQuery.width
+                val etH = etSearchQuery.height
+                if (etW > 0 && etH > 0) {
+                    val clipLeft = (morphLeft + dpToPx(8f) - etLeftInRail).toInt().coerceIn(0, etW)
+                    mobileSearchClipRect.set(clipLeft, 0, etW, etH)
+                    etSearchQuery.clipBounds = mobileSearchClipRect
+                }
+
+                // Clear (×) button pops cleanly after the bar widens and exits early on collapse
+                val clearProgress = if (expanded) {
+                    ((clampedP - 0.44f) / 0.46f).coerceIn(0f, 1f)
+                } else {
+                    ((clampedP - 0.62f) / 0.36f).coerceIn(0f, 1f)
+                }
+                btnClearSearch.alpha = clearProgress
+                val clearScale = 0.62f + 0.38f * clearProgress
+                btnClearSearch.scaleX = clearScale
+                btnClearSearch.scaleY = clearScale
+
+                // Coordinate the adjacent '+' square button cleanly behind the sweeping liquid edge
+                if (showAddDuringAnim) {
+                    val addProgress = ((0.64f - clampedP) / 0.46f).coerceIn(0f, 1f)
+                    btnAddPlaylist.alpha = addProgress
+                    val addScale = 0.72f + 0.28f * addProgress
+                    btnAddPlaylist.scaleX = addScale
+                    btnAddPlaylist.scaleY = addScale
+                    btnAddPlaylist.translationX = (1f - addProgress) * maxAddShiftPx
+                }
+            }
+
+            fun finishMorphSettled() {
+                if (expanded && isMobileSearchExpanded) {
+                    mobileSearchMorphProgress = 1f
+                    mobileSearchMorphVelocity = 0f
+                    mobileSearchMorphHeightScale = 1f
+                    resetMobileSearchMorphVisuals(restoreBgRes = R.drawable.bg_mobile_search_pill)
+                    ensureMobileSearchRailMatchParent(togglePx)
+                    llRailSearch.visibility = View.VISIBLE
+                    llRailSearch.alpha = 1f
+                    etSearchQuery.alpha = 1f
+                    btnClearSearch.visibility = View.VISIBLE
+                    btnMobileSearchToggle.visibility = View.GONE
+                    btnMobileSearchToggle.alpha = 1f
+                    btnMobileSearchToggle.isClickable = true
+                    btnAddPlaylist.visibility = View.GONE
                     btnAddPlaylist.alpha = 1f
+                    btnAddPlaylist.isClickable = true
+                    onExpandComplete?.invoke()
+                } else if (!expanded && !isMobileSearchExpanded) {
+                    mobileSearchMorphProgress = 0f
+                    mobileSearchMorphVelocity = 0f
+                    mobileSearchMorphHeightScale = 1f
+                    resetMobileSearchMorphVisuals(restoreBgRes = R.drawable.bg_mobile_search_pill)
+                    llRailSearch.visibility = View.GONE
+                    ensureMobileSearchRailMatchParent(togglePx)
+                    llRailSearch.alpha = 1f
+                    etSearchQuery.alpha = 1f
+                    btnClearSearch.visibility = View.GONE
+                    btnMobileSearchToggle.visibility = View.VISIBLE
+                    btnMobileSearchToggle.alpha = 1f
+                    btnMobileSearchToggle.isClickable = true
+                    btnAddPlaylist.visibility = if (canShowPortraitHomeAdd()) View.VISIBLE else View.GONE
+                    btnAddPlaylist.alpha = 1f
+                    btnAddPlaylist.isClickable = true
                 }
-                llRailSearch.visibility = View.VISIBLE
-                llRailSearch.layoutParams = FrameLayout.LayoutParams(
-                    togglePx,
-                    togglePx,
-                    Gravity.END or Gravity.CENTER_VERTICAL
-                )
-                llRailSearch.alpha = 0.25f
-                etSearchQuery.alpha = 0f
-                btnClearSearch.visibility = View.VISIBLE
+            }
 
-                if (ValueAnimator.areAnimatorsEnabled()) {
-                    val anim = ValueAnimator.ofInt(togglePx, slotW).apply {
-                        duration = ZenMotion.searchExpandDurationMs()
-                        this.interpolator = interpolator
-                        var cancelled = false
-                        addUpdateListener { va ->
-                            val w = va.animatedValue as Int
-                            val f = va.animatedFraction
-                            (llRailSearch.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-                                lp.width = w
-                                llRailSearch.layoutParams = lp
-                            }
-                            llRailSearch.alpha = 0.25f + 0.75f * f
-                            etSearchQuery.alpha = ((f - 0.22f) / 0.78f).coerceIn(0f, 1f)
-                            val iconAlpha = (1f - f * 1.8f).coerceIn(0f, 1f)
-                            btnMobileSearchToggle.alpha = iconAlpha
-                            if (hadAddVisible) {
-                                btnAddPlaylist.alpha = iconAlpha
-                            }
-                        }
-                        addListener(object : AnimatorListenerAdapter() {
-                            override fun onAnimationCancel(animation: Animator) {
-                                cancelled = true
-                            }
-                            override fun onAnimationEnd(animation: Animator) {
-                                if (mobileSearchAnimator === animation) {
-                                    mobileSearchAnimator = null
-                                }
-                                if (!cancelled && isMobileSearchExpanded) {
-                                    llRailSearch.layoutParams = FrameLayout.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        togglePx,
-                                        Gravity.END or Gravity.CENTER_VERTICAL
-                                    )
-                                    llRailSearch.alpha = 1f
-                                    etSearchQuery.alpha = 1f
-                                    btnMobileSearchToggle.visibility = View.GONE
-                                    btnMobileSearchToggle.alpha = 1f
-                                    btnMobileSearchToggle.isClickable = true
-                                    btnAddPlaylist.visibility = View.GONE
-                                    btnAddPlaylist.alpha = 1f
-                                    btnAddPlaylist.isClickable = true
-                                    onExpandComplete?.invoke()
-                                }
-                            }
-                        })
+            // Render frame 0 synchronously so there is zero single-frame gap when hiding btnMobileSearchToggle
+            renderMorphFrame(0f)
+
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                val anim = ValueAnimator.ofFloat(0f, 1f).apply {
+                    duration = durationMs
+                    interpolator = LinearInterpolator()
+                    var cancelled = false
+                    addUpdateListener { va ->
+                        renderMorphFrame(va.animatedValue as Float)
                     }
-                    mobileSearchAnimator = anim
-                    anim.start()
-                } else {
-                    mobileSearchZeroScaleAnim = ZenMotion.animateZeroScale(
-                        durationMs = ZenMotion.searchExpandDurationMs(),
-                        interpolator = interpolator,
-                        onUpdate = { rawF, p ->
-                            val w = (togglePx + (slotW - togglePx) * p).toInt()
-                            (llRailSearch.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-                                lp.width = w
-                                llRailSearch.layoutParams = lp
-                            }
-                            llRailSearch.alpha = 0.25f + 0.75f * rawF
-                            etSearchQuery.alpha = ((rawF - 0.22f) / 0.78f).coerceIn(0f, 1f)
-                            val iconAlpha = (1f - rawF * 1.8f).coerceIn(0f, 1f)
-                            btnMobileSearchToggle.alpha = iconAlpha
-                            if (hadAddVisible) {
-                                btnAddPlaylist.alpha = iconAlpha
-                            }
-                        },
-                        onEnd = {
-                            mobileSearchZeroScaleAnim = null
-                            if (isMobileSearchExpanded) {
-                                llRailSearch.layoutParams = FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    togglePx,
-                                    Gravity.END or Gravity.CENTER_VERTICAL
-                                )
-                                llRailSearch.alpha = 1f
-                                etSearchQuery.alpha = 1f
-                                btnMobileSearchToggle.visibility = View.GONE
-                                btnMobileSearchToggle.alpha = 1f
-                                btnMobileSearchToggle.isClickable = true
-                                btnAddPlaylist.visibility = View.GONE
-                                btnAddPlaylist.alpha = 1f
-                                btnAddPlaylist.isClickable = true
-                                onExpandComplete?.invoke()
-                            }
-                        },
-                        onCancel = {
-                            mobileSearchZeroScaleAnim = null
+                    addListener(object : AnimatorListenerAdapter() {
+                        override fun onAnimationCancel(animation: Animator) {
+                            cancelled = true
                         }
-                    )
+                        override fun onAnimationEnd(animation: Animator) {
+                            if (mobileSearchAnimator === animation) {
+                                mobileSearchAnimator = null
+                            }
+                            if (!cancelled) {
+                                finishMorphSettled()
+                            }
+                        }
+                    })
                 }
+                mobileSearchAnimator = anim
+                anim.start()
             } else {
-                val startW = llRailSearch.width.takeIf { it > togglePx } ?: slotW
-                btnMobileSearchToggle.visibility = View.VISIBLE
-                btnMobileSearchToggle.alpha = 0f
-                val shouldRevealAdd = canShowPortraitHomeAdd()
-                if (shouldRevealAdd) {
-                    btnAddPlaylist.visibility = View.VISIBLE
-                    btnAddPlaylist.isClickable = false
-                    btnAddPlaylist.alpha = 0f
-                }
-                btnClearSearch.visibility = View.GONE
-                llRailSearch.visibility = View.VISIBLE
-                llRailSearch.layoutParams = FrameLayout.LayoutParams(
-                    startW,
-                    togglePx,
-                    Gravity.END or Gravity.CENTER_VERTICAL
-                )
-
-                if (ValueAnimator.areAnimatorsEnabled()) {
-                    val anim = ValueAnimator.ofInt(startW, togglePx).apply {
-                        duration = ZenMotion.searchCollapseDurationMs()
-                        this.interpolator = interpolator
-                        var cancelled = false
-                        addUpdateListener { va ->
-                            val w = va.animatedValue as Int
-                            val f = va.animatedFraction
-                            (llRailSearch.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-                                lp.width = w
-                                llRailSearch.layoutParams = lp
-                            }
-                            etSearchQuery.alpha = (1f - f * 2f).coerceIn(0f, 1f)
-                            llRailSearch.alpha = (1f - f * 0.75f).coerceIn(0f, 1f)
-                            btnMobileSearchToggle.alpha = f
-                            if (shouldRevealAdd) {
-                                btnAddPlaylist.alpha = f
-                            }
-                        }
-                        addListener(object : AnimatorListenerAdapter() {
-                            override fun onAnimationCancel(animation: Animator) {
-                                cancelled = true
-                            }
-                            override fun onAnimationEnd(animation: Animator) {
-                                if (mobileSearchAnimator === animation) {
-                                    mobileSearchAnimator = null
-                                }
-                                if (!cancelled && !isMobileSearchExpanded) {
-                                    llRailSearch.visibility = View.GONE
-                                    llRailSearch.layoutParams = FrameLayout.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        togglePx,
-                                        Gravity.END or Gravity.CENTER_VERTICAL
-                                    )
-                                    llRailSearch.alpha = 1f
-                                    etSearchQuery.alpha = 1f
-                                    btnMobileSearchToggle.visibility = View.VISIBLE
-                                    btnMobileSearchToggle.alpha = 1f
-                                    btnMobileSearchToggle.isClickable = true
-                                    btnAddPlaylist.visibility = if (canShowPortraitHomeAdd()) View.VISIBLE else View.GONE
-                                    btnAddPlaylist.alpha = 1f
-                                    btnAddPlaylist.isClickable = true
-                                }
-                            }
-                        })
+                mobileSearchZeroScaleAnim = ZenMotion.animateZeroScale(
+                    durationMs = durationMs,
+                    interpolator = LinearInterpolator(),
+                    onUpdate = { rawF, _ ->
+                        renderMorphFrame(rawF)
+                    },
+                    onEnd = {
+                        mobileSearchZeroScaleAnim = null
+                        finishMorphSettled()
+                    },
+                    onCancel = {
+                        mobileSearchZeroScaleAnim = null
                     }
-                    mobileSearchAnimator = anim
-                    anim.start()
-                } else {
-                    mobileSearchZeroScaleAnim = ZenMotion.animateZeroScale(
-                        durationMs = ZenMotion.searchCollapseDurationMs(),
-                        interpolator = interpolator,
-                        onUpdate = { rawF, p ->
-                            val w = (startW + (togglePx - startW) * p).toInt()
-                            (llRailSearch.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-                                lp.width = w
-                                llRailSearch.layoutParams = lp
-                            }
-                            etSearchQuery.alpha = (1f - rawF * 2f).coerceIn(0f, 1f)
-                            llRailSearch.alpha = (1f - rawF * 0.75f).coerceIn(0f, 1f)
-                            btnMobileSearchToggle.alpha = rawF
-                            if (shouldRevealAdd) {
-                                btnAddPlaylist.alpha = rawF
-                            }
-                        },
-                        onEnd = {
-                            mobileSearchZeroScaleAnim = null
-                            if (!isMobileSearchExpanded) {
-                                llRailSearch.visibility = View.GONE
-                                llRailSearch.layoutParams = FrameLayout.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    togglePx,
-                                    Gravity.END or Gravity.CENTER_VERTICAL
-                                )
-                                llRailSearch.alpha = 1f
-                                etSearchQuery.alpha = 1f
-                                btnMobileSearchToggle.visibility = View.VISIBLE
-                                btnMobileSearchToggle.alpha = 1f
-                                btnMobileSearchToggle.isClickable = true
-                                btnAddPlaylist.visibility = if (canShowPortraitHomeAdd()) View.VISIBLE else View.GONE
-                                btnAddPlaylist.alpha = 1f
-                                btnAddPlaylist.isClickable = true
-                            }
-                        },
-                        onCancel = {
-                            mobileSearchZeroScaleAnim = null
-                        }
-                    )
-                }
+                )
             }
         } else {
             mobileSearchZeroScaleAnim?.cancel()
@@ -1937,6 +1998,7 @@ class MainActivity : FragmentActivity() {
             mobileSearchAnimator?.cancel()
             mobileSearchAnimator = null
             mobileSearchUiShowingExpanded = false
+            resetMobileSearchMorphVisuals(restoreBgRes = R.drawable.bg_search_rail)
             flMobileSearchSlot.visibility = View.GONE
             btnMobileSearchToggle.visibility = View.GONE
             btnMobileSearchToggle.alpha = 1f
@@ -1947,6 +2009,56 @@ class MainActivity : FragmentActivity() {
             llRailSearch.alpha = 1f
             etSearchQuery.alpha = 1f
             btnClearSearch.visibility = if (currentSearchQuery.isNotEmpty()) View.VISIBLE else View.GONE
+        }
+    }
+
+    private fun ensureMobileSearchRailMatchParent(togglePx: Int) {
+        val lp = llRailSearch.layoutParams
+        if (lp !is FrameLayout.LayoutParams ||
+            lp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+            lp.height != togglePx ||
+            lp.gravity != (Gravity.END or Gravity.CENTER_VERTICAL)
+        ) {
+            llRailSearch.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                togglePx,
+                Gravity.END or Gravity.CENTER_VERTICAL
+            )
+        }
+    }
+
+    private fun resetMobileSearchMorphVisuals(restoreBgRes: Int? = null) {
+        if (restoreBgRes != null && ::llRailSearch.isInitialized) {
+            llRailSearch.setBackgroundResource(restoreBgRes)
+        }
+        if (::llRailSearch.isInitialized) {
+            (llRailSearch.getChildAt(0) as? ImageView)?.let { icon ->
+                icon.translationX = 0f
+                icon.scaleX = 1f
+                icon.scaleY = 1f
+            }
+        }
+        if (::etSearchQuery.isInitialized) {
+            etSearchQuery.clipBounds = null
+            etSearchQuery.translationX = 0f
+            etSearchQuery.alpha = 1f
+        }
+        if (::btnClearSearch.isInitialized) {
+            btnClearSearch.scaleX = 1f
+            btnClearSearch.scaleY = 1f
+            btnClearSearch.alpha = 1f
+        }
+        if (::btnAddPlaylist.isInitialized) {
+            btnAddPlaylist.scaleX = 1f
+            btnAddPlaylist.scaleY = 1f
+            btnAddPlaylist.translationX = 0f
+            btnAddPlaylist.alpha = 1f
+        }
+        if (::btnMobileSearchToggle.isInitialized) {
+            btnMobileSearchToggle.animate().cancel()
+            btnMobileSearchToggle.scaleX = 1f
+            btnMobileSearchToggle.scaleY = 1f
+            btnMobileSearchToggle.alpha = 1f
         }
     }
 
@@ -5657,7 +5769,7 @@ class MainActivity : FragmentActivity() {
             0
         }
         val portraitDockInsetPx = if (isPortrait) {
-            dpToPx(98f)
+            dpToPx(110f)
         } else {
             0
         }

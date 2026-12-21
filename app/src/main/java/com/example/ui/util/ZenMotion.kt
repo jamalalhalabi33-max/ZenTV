@@ -369,6 +369,53 @@ object ZenMotion {
         }
     }
 
+    /**
+     * Exact closed-form damped harmonic oscillator evaluator (zero allocations).
+     * Writes position to `out[0]` and instantaneous velocity (units/sec) to `out[1]`.
+     * Handles underdamped (0 < zeta < 1), critically damped (zeta == 1), and overdamped (zeta > 1)
+     * cleanly so mid-flight gesture/tap interruptions preserve exact live position & velocity.
+     */
+    fun evalDampedSpring(
+        x0: Float,
+        v0: Float,
+        target: Float,
+        angularFreq: Float,
+        dampingRatio: Float,
+        elapsedSec: Float,
+        out: FloatArray
+    ) {
+        val t = if (elapsedSec < 0f) 0f else elapsedSec
+        val disp = x0 - target
+        val w = angularFreq.coerceAtLeast(0.01f)
+        val z = dampingRatio.coerceAtLeast(0f)
+
+        if (z < 0.999f) {
+            val sqrtTerm = sqrt(1f - z * z)
+            val wd = w * sqrtTerm
+            val b = (v0 + z * w * disp) / wd
+            val decay = exp((-z * w * t).toDouble()).toFloat()
+            val cosT = cos((wd * t).toDouble()).toFloat()
+            val sinT = sin((wd * t).toDouble()).toFloat()
+            out[0] = target + decay * (disp * cosT + b * sinT)
+            out[1] = decay * ((-z * w * disp + wd * b) * cosT + (-z * w * b - wd * disp) * sinT)
+        } else if (z <= 1.001f) {
+            val b = v0 + w * disp
+            val decay = exp((-w * t).toDouble()).toFloat()
+            out[0] = target + decay * (disp + b * t)
+            out[1] = decay * (b - w * (disp + b * t))
+        } else {
+            val s = sqrt(z * z - 1f)
+            val r1 = -w * (z - s)
+            val r2 = -w * (z + s)
+            val c2 = (v0 - r1 * disp) / (r2 - r1)
+            val c1 = disp - c2
+            val e1 = exp((r1 * t).toDouble()).toFloat()
+            val e2 = exp((r2 * t).toDouble()).toFloat()
+            out[0] = target + c1 * e1 + c2 * e2
+            out[1] = c1 * r1 * e1 + c2 * r2 * e2
+        }
+    }
+
     @Volatile
     internal var isWarmedUp: Boolean = false
         private set
@@ -693,8 +740,8 @@ object ZenMotion {
     fun switchBounceAmount(): Float = 0.15f
     fun switchDampingFactor(): Float = 8.5f
 
-    fun searchExpandDurationMs(): Long = 250L
-    fun searchCollapseDurationMs(): Long = 230L
+    fun searchExpandDurationMs(): Long = 480L
+    fun searchCollapseDurationMs(): Long = 440L
     fun refreshSpinDurationMs(): Long = 450L
 
     /**

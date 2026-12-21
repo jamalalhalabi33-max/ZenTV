@@ -28,7 +28,12 @@ import coil.size.Scale
 import com.example.R
 import com.example.data.network.NetworkClients
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -82,7 +87,7 @@ class TvImageLoader private constructor(context: Context) {
         posterDecodeW = if (isLowRamDevice) LOW_RAM_POSTER_DECODE_W else POSTER_DECODE_W
         posterDecodeH = if (isLowRamDevice) LOW_RAM_POSTER_DECODE_H else POSTER_DECODE_H
         matchLogoDecodePx = if (isLowRamDevice) LOW_RAM_MATCH_LOGO_PX else MATCH_LOGO_DECODE_PX
-        val memoryPercent = if (isLowRamDevice) 0.055 else 0.14
+        val memoryPercent = if (isLowRamDevice) 0.075 else 0.14
 
         val dispatcher = Dispatcher().apply {
             maxRequests = if (isLowRamDevice) 16 else 36
@@ -774,6 +779,14 @@ class TvImageLoader private constructor(context: Context) {
             return
         }
 
+        val memCached = imageLoader.memoryCache?.get(MemoryCache.Key(validUrl))?.bitmap
+        if (memCached != null && !memCached.isRecycled) {
+            imageView.dispose()
+            imageView.setTag(R.id.iv_channel_logo, validUrl)
+            imageView.setImageBitmap(memCached)
+            return
+        }
+
         imageView.setTag(R.id.iv_channel_logo, validUrl)
         trackMatchLogoUrlForPurge(validUrl)
         try {
@@ -820,6 +833,84 @@ class TvImageLoader private constructor(context: Context) {
         }
     }
 
+    private fun buildMatchLogoRequest(
+        appContext: Context,
+        validUrl: String,
+        tag: Any? = null
+    ): ImageRequest.Builder {
+        return ImageRequest.Builder(appContext)
+            .data(validUrl)
+            .apply { if (tag != null) tag(tag) }
+            .memoryCacheKey(validUrl)
+            .diskCacheKey(validUrl)
+            .size(matchLogoDecodePx, matchLogoDecodePx)
+            .scale(Scale.FIT)
+            .precision(Precision.INEXACT)
+            .allowHardware(false)
+            .allowRgb565(false)
+            .apply {
+                if (!isTransparentMatchLogoUrl(validUrl)) {
+                    transformations(WHITE_BOX_TRANSFORMATION)
+                }
+                when {
+                    validUrl.contains("fabor-tv.to", ignoreCase = true) -> {
+                        addHeader("Referer", "https://fabor-tv.to/")
+                    }
+                    validUrl.contains("tvsiiir.co", ignoreCase = true) -> {
+                        addHeader("Referer", "https://tvsiiir.co/")
+                    }
+                    validUrl.contains("siretv.net", ignoreCase = true) -> {
+                        addHeader("Referer", "https://siretv.net/")
+                    }
+                    validUrl.contains("tvsiir.co", ignoreCase = true) -> {
+                        addHeader("Referer", "https://tvsiir.co/")
+                    }
+                }
+            }
+    }
+
+    /**
+     * Preloads and decodes ALL unique match team logos into both disk and memory caches
+     * during splash warmup so every logo renders instantly with zero loading flash.
+     */
+    suspend fun preloadAllMatchTeamLogos(
+        context: Context,
+        urls: Collection<String?>,
+        perLogoTimeoutMs: Long = 3_500L
+    ) = withContext(Dispatchers.IO) {
+        val uniqueUrls = LinkedHashSet<String>(urls.size)
+        for (raw in urls) {
+            val cleanUrl = normalizeImageUrl(raw) ?: continue
+            if (!isSupportedImageUrl(cleanUrl)) continue
+            if (isRecentlyFailed(cleanUrl)) continue
+            if (imageLoader.memoryCache?.get(MemoryCache.Key(cleanUrl)) != null) continue
+            uniqueUrls.add(cleanUrl)
+        }
+        if (uniqueUrls.isEmpty()) return@withContext
+
+        val sem = Semaphore(if (isLowRamDevice) 4 else 8)
+        val appCtx = context.applicationContext
+        val jobs = uniqueUrls.map { validUrl ->
+            async {
+                sem.withPermit {
+                    trackMatchLogoUrlForPurge(validUrl)
+                    runCatching {
+                        withTimeoutOrNull(perLogoTimeoutMs) {
+                            val request = buildMatchLogoRequest(appCtx, validUrl).build()
+                            val result = imageLoader.execute(request)
+                            if (result is coil.request.SuccessResult) {
+                                failedUrlTimestamps.remove(validUrl)
+                            } else {
+                                failedUrlTimestamps.put(validUrl, System.currentTimeMillis())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        jobs.awaitAll()
+    }
+
     fun preloadMatchTeamLogo(context: Context, url: String?) {
         if (preloadsPaused) return
         val cleanUrl = normalizeImageUrl(url)
@@ -834,35 +925,7 @@ class TvImageLoader private constructor(context: Context) {
 
         try {
             activePreloads.incrementAndGet()
-            val request = ImageRequest.Builder(context.applicationContext)
-                .data(validUrl)
-                .tag(PRELOAD_TAG)
-                .memoryCacheKey(validUrl)
-                .diskCacheKey(validUrl)
-                .size(matchLogoDecodePx, matchLogoDecodePx)
-                .scale(Scale.FIT)
-                .precision(Precision.INEXACT)
-                .allowHardware(false)
-                .allowRgb565(false)
-                .apply {
-                    if (!isTransparentMatchLogoUrl(validUrl)) {
-                        transformations(WHITE_BOX_TRANSFORMATION)
-                    }
-                    when {
-                        validUrl.contains("fabor-tv.to", ignoreCase = true) -> {
-                            addHeader("Referer", "https://fabor-tv.to/")
-                        }
-                        validUrl.contains("tvsiiir.co", ignoreCase = true) -> {
-                            addHeader("Referer", "https://tvsiiir.co/")
-                        }
-                        validUrl.contains("siretv.net", ignoreCase = true) -> {
-                            addHeader("Referer", "https://siretv.net/")
-                        }
-                        validUrl.contains("tvsiir.co", ignoreCase = true) -> {
-                            addHeader("Referer", "https://tvsiir.co/")
-                        }
-                    }
-                }
+            val request = buildMatchLogoRequest(context.applicationContext, validUrl, PRELOAD_TAG)
                 .listener(
                     onCancel = {
                         activePreloads.decrementAndGet().coerceAtLeast(0)
