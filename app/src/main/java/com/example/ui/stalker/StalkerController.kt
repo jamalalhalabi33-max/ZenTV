@@ -42,10 +42,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 class StalkerController(
@@ -107,8 +109,8 @@ class StalkerController(
     }
     private var cachedPortals: List<StalkerPortal>? = null
     private val cachedPortalsById = HashMap<String, StalkerPortal>(4)
-    private val cachedSectionCategories = LruCache<String, List<StalkerCategory>>(if (isLowRamDevice) 3 else 6)
-    private val cachedStalkerFavItems = LruCache<String, List<StalkerMediaItem>>(if (isLowRamDevice) 2 else 4)
+    private val cachedSectionCategories = LruCache<String, List<StalkerCategory>>(if (isLowRamDevice) 6 else 18)
+    private val cachedStalkerFavItems = LruCache<String, List<StalkerMediaItem>>(if (isLowRamDevice) 4 else 16)
     private var unfilteredPortals: List<StalkerPortal> = emptyList()
     private var unfilteredSections: List<StalkerListItem.SectionRow> = emptyList()
     private var unfilteredCategories: List<StalkerCategory> = emptyList()
@@ -148,6 +150,104 @@ class StalkerController(
         if (favCatId != null) {
             cachedStalkerFavItems.remove(favCatId)
         }
+    }
+
+    /**
+     * Warms up all saved Stalker portals' root section category lists (Live TV, Movies, Shows ONLY —
+     * never enters categories inside them) and all cached Stalker favorite categories during splash.
+     * Completely side-effect-free on active UI navigation state and safely bounded by timeouts.
+     */
+    suspend fun warmUpForSplash(
+        portals: List<StalkerPortal>,
+        stalkerFavorites: List<StalkerFavorite>,
+        perRequestTimeoutMs: Long = 4_000L
+    ) = coroutineScope {
+        cachedPortals = portals
+        cachedPortalsById.clear()
+        for (p in portals) {
+            cachedPortalsById[p.id] = p
+        }
+
+        val favSem = Semaphore(if (isLowRamDevice) 2 else 4)
+        val favCatJobs = stalkerFavorites
+            .filter { it.itemKind == StalkerItemKind.CATEGORY }
+            .map { fav ->
+                async(Dispatchers.IO) {
+                    favSem.withPermit {
+                        runCatching {
+                            val items = db.getCachedFavoriteCategoryStalkerItems(fav.id, null)
+                            if (items.isNotEmpty()) {
+                                withContext(Dispatchers.Main) {
+                                    if (!activity.isFinishing && !activity.isDestroyed) {
+                                        cachedStalkerFavItems.put(fav.id, items)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+        val portalSem = Semaphore(if (isLowRamDevice) 2 else 3)
+        val sectionTypes = arrayOf(StalkerMediaType.ITV, StalkerMediaType.VOD, StalkerMediaType.SERIES)
+        val allCategoryLabel = runCatching { activity.getString(R.string.category_all) }.getOrDefault("All")
+
+        val sectionJobs = portals.flatMap { portal ->
+            sectionTypes.map { mediaType ->
+                async(Dispatchers.IO) {
+                    portalSem.withPermit {
+                        runCatching {
+                            val cacheKey = "cat_v2:${portal.id}:${mediaType.apiType}"
+                            val favIds = db.getStalkerFavoriteIds(portal.id)
+                            var rawJson = db.playlistCache.getStalkerCache(cacheKey)
+                            var latestPortal = portal
+                            if (rawJson == null) {
+                                val fetchedPair = withTimeoutOrNull(perRequestTimeoutMs) {
+                                    stalkerClient.fetchCategoriesRaw(portal, mediaType) { hs ->
+                                        db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                                    }
+                                }
+                                if (fetchedPair != null) {
+                                    latestPortal = fetchedPair.first
+                                    rawJson = fetchedPair.second
+                                    db.playlistCache.putStalkerCache(cacheKey, portal.id, rawJson)
+                                }
+                            }
+                            if (rawJson != null) {
+                                val rawCats = StalkerPortalClient.parseCategoriesJson(rawJson, mediaType)
+                                val allCatId = db.buildStalkerFavoriteId(portal.id, mediaType, StalkerItemKind.CATEGORY, "*")
+                                val combined = ArrayList<StalkerCategory>(rawCats.size + 1)
+                                if (rawCats.none { it.isAllCategory }) {
+                                    combined.add(
+                                        StalkerCategory(
+                                            id = "*",
+                                            title = allCategoryLabel,
+                                            mediaType = mediaType,
+                                            isAllCategory = true,
+                                            isFavorite = favIds.contains(allCatId)
+                                        )
+                                    )
+                                }
+                                for (cat in rawCats) {
+                                    val favId = db.buildStalkerFavoriteId(portal.id, mediaType, StalkerItemKind.CATEGORY, cat.id)
+                                    combined.add(cat.copy(isFavorite = favIds.contains(favId)))
+                                }
+                                withContext(Dispatchers.Main) {
+                                    if (!activity.isFinishing && !activity.isDestroyed) {
+                                        portalFavoriteIdsCache[portal.id] = HashSet(favIds)
+                                        cachedPortalsById[latestPortal.id] = latestPortal
+                                        cachedSectionCategories.put(cacheKey, combined)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        favCatJobs.awaitAll()
+        sectionJobs.awaitAll()
     }
     private var nextPage = 1
     private var hasMore = false
@@ -1054,11 +1154,10 @@ class StalkerController(
         val knownFavId = if (portalId.isNotEmpty()) {
             db.buildStalkerFavoriteId(portalId, category.mediaType, StalkerItemKind.CATEGORY, category.id)
         } else null
-        val knownFavInCache = knownFavId != null && (
-            category.isFavorite ||
-                portalFavoriteIdsCache[portalId]?.contains(knownFavId) == true
-            )
-        if ((cachedMode || knownFavInCache) && knownFavId != null && cachedStalkerFavItems.get(knownFavId) != null) {
+        // Only Favorites tab (cachedMode = true) displays the editable cached favorite category copy.
+        // Opening a category directly inside a Stalker portal ALWAYS renders the original portal catalog
+        // so removing/moving/adding channels in Favorites never affects the portal itself.
+        if (cachedMode && knownFavId != null && cachedStalkerFavItems.get(knownFavId) != null) {
             showingCachedFavCategoryId = knownFavId
             adapter.showCachedChannelLogos = (category.mediaType == StalkerMediaType.ITV)
             adapter.hideFavoriteStars = true
@@ -1083,7 +1182,7 @@ class StalkerController(
                 val favFlag = category.isFavorite ||
                     (portalId.isNotEmpty() && db.isStalkerFavorite(portalId, category.mediaType, StalkerItemKind.CATEGORY, category.id))
                 val fId = knownFavId
-                val hasLocal = fId != null &&
+                val hasLocal = cachedMode && fId != null &&
                     (db.hasCachedFavoriteCategoryItems(fId) || db.isFavoriteCategoryMaterialized(fId))
                 Triple(favFlag, hasLocal, fId)
             }
@@ -1092,11 +1191,11 @@ class StalkerController(
                 return@launch
             }
 
-            val useCachedCategoryMode = (cachedMode || isFav) &&
+            val useCachedCategoryMode = cachedMode &&
                 (category.mediaType == StalkerMediaType.ITV || hasLocalCatItems)
             showingCachedFavCategoryId = if (useCachedCategoryMode) favId else null
             adapter.showCachedChannelLogos = useCachedCategoryMode && category.mediaType == StalkerMediaType.ITV
-            adapter.hideFavoriteStars = useCachedCategoryMode || isFav
+            adapter.hideFavoriteStars = useCachedCategoryMode
             activeCategory = if (category.isFavorite == isFav) category else category.copy(isFavorite = isFav)
             activeShow = null
             activeSeason = null
@@ -3740,12 +3839,15 @@ class StalkerController(
         btnSave.setOnClickListener { submitRename() }
 
         dialog.show()
+        ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
             window.setBackgroundDrawableResource(android.R.color.transparent)
             window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             MobileScreenHelper.applyImmersiveFullscreen(window, activity)
             val dm = activity.resources.displayMetrics
-            val targetWidth = minOf((460 * dm.density).toInt(), (dm.widthPixels * 0.90f).toInt())
+            val isMobileLandscape = !MobileScreenHelper.isTelevisionDevice(activity) && !MobileScreenHelper.isPortrait(activity)
+            val maxW = if (isMobileLandscape) 520 else 460
+            val targetWidth = minOf((maxW * dm.density).toInt(), (dm.widthPixels * 0.90f).toInt())
             window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         etName.requestFocus()

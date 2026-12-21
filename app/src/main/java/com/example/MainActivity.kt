@@ -112,6 +112,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -411,9 +412,9 @@ class MainActivity : FragmentActivity() {
                 (am?.memoryClass ?: 128) <= 128 ||
                 (memInfo.totalMem in 1L..(1536L * 1024L * 1024L))
         }
-        val cacheCap = if (isLowRamDevice) 2 else 4
+        val cacheCap = if (isLowRamDevice) 4 else 12
         cachedCategoriesByPlaylist = LruCache(cacheCap)
-        cachedM3uFavChannelsByCatId = LruCache(cacheCap)
+        cachedM3uFavChannelsByCatId = LruCache(if (isLowRamDevice) 4 else 16)
 
         initViews()
         setupAdapters()
@@ -521,7 +522,10 @@ class MainActivity : FragmentActivity() {
         )
         splashOverlayView = overlay
         splashLogoView = logo
-        warmUpSettingsDuringSplash()
+
+        val splashShownAtMs = SystemClock.elapsedRealtime()
+        val minSplashDurationMs = 900L
+        val maxSplashCeilingMs = 14_000L
 
         val startFadeOut = Runnable {
             if (isFinishing || isDestroyed || splashOverlayView !== overlay) return@Runnable
@@ -566,9 +570,236 @@ class MainActivity : FragmentActivity() {
             }
         }
         splashDismissRunnable = startFadeOut
-        overlay.post {
-            if (!isFinishing && !isDestroyed && splashOverlayView === overlay) {
-                overlay.postDelayed(startFadeOut, 1680L)
+
+        // Adaptive full app warmup: splash stays visible until warmup completes (bounded by safety ceiling)
+        lifecycleScope.launch {
+            try {
+                withTimeoutOrNull(maxSplashCeilingMs) {
+                    runFullAppWarmupDuringSplash()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w("ZenTV", "Splash warmup partial error: ${t.message}")
+            }
+            if (isFinishing || isDestroyed || splashOverlayView !== overlay) return@launch
+            val elapsed = SystemClock.elapsedRealtime() - splashShownAtMs
+            val remainingMin = (minSplashDurationMs - elapsed).coerceAtLeast(0L)
+            if (remainingMin > 0L) {
+                delay(remainingMin)
+            }
+            if (isFinishing || isDestroyed || splashOverlayView !== overlay) return@launch
+            overlay.post(startFadeOut)
+        }
+    }
+
+    /**
+     * Full adaptive app warmup executed while the splash overlay is displayed:
+     * - Motion curves, spring LUTs, dialog/row drawables & fonts
+     * - All 4 tabs' data caches (Home playlists/portals, Favorites + ALL favorite categories,
+     *   Matches schedule, Settings installed players)
+     * - ALL saved Stalker portals' root section category lists (Live TV, Movies, Shows ONLY —
+     *   never enters categories inside them)
+     * - Silent pre-layout pass for ViewFlipper tab children WITHOUT disturbing user's selected starter tab.
+     */
+    private suspend fun runFullAppWarmupDuringSplash() {
+        val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
+        ZenMotion.warmUp()
+
+        // 1. Pre-warm key fonts and drawables so first tab/dialog/card opens with zero XML decode stall
+        runCatching {
+            ResourcesCompat.getFont(this, R.font.space_grotesk)
+            ResourcesCompat.getFont(this, R.font.unbounded)
+            ContextCompat.getDrawable(this, R.drawable.bg_dialog)
+            ContextCompat.getDrawable(this, R.drawable.bg_settings_row)
+            ContextCompat.getDrawable(this, R.drawable.bg_button)
+            ContextCompat.getDrawable(this, R.drawable.bg_button_secondary)
+            ContextCompat.getDrawable(this, R.drawable.bg_search_rail)
+        }
+
+        // 2. Parallel I/O warmup for Home, Favorites, Settings, Matches, and Stalker portal root sections
+        val starterTabAtLaunch = currentTab
+        val playersDeferred = lifecycleScope.async(Dispatchers.IO) {
+            cachedPlayersList ?: runCatching { settingsManager.getInstalledVideoPlayers() }.getOrDefault(emptyList())
+        }
+        val homeDataDeferred = lifecycleScope.async(Dispatchers.IO) {
+            val playlists = runCatching { db.getPlaylists() }.getOrDefault(emptyList())
+            val portals = runCatching { db.getStalkerPortals() }.getOrDefault(emptyList())
+            playlists to portals
+        }
+        val favoritesDeferred = lifecycleScope.async(Dispatchers.IO) {
+            runCatching {
+                val favCategories = db.getFavoriteCategories()
+                val favChannels = db.getFavorites()
+                val stkFavs = db.getStalkerFavorites()
+                val portalsForHeaders = db.getStalkerPortals()
+                val headersMap = if (stkFavs.isNotEmpty()) {
+                    portalsForHeaders.associate { p -> p.id to StalkerPortalClient.buildImageHeaders(p) }
+                } else {
+                    emptyMap()
+                }
+                // Warm up ALL M3U favorite categories (SQLite + RAM LRU)
+                val m3uFavCache = ArrayList<Pair<String, List<Channel>>>(favCategories.size)
+                val favSem = Semaphore(if (isLowRamDevice) 2 else 4)
+                val m3uJobs = favCategories.map { fc ->
+                    async(Dispatchers.IO) {
+                        favSem.withPermit {
+                            runCatching {
+                                val chs = db.getCachedFavoriteCategoryM3uChannels(fc.id, null)
+                                if (chs.isNotEmpty()) fc.id to chs else null
+                            }.getOrNull()
+                        }
+                    }
+                }
+                for (pair in m3uJobs.awaitAll()) {
+                    if (pair != null) m3uFavCache.add(pair)
+                }
+                FavoriteRawData(favCategories, favChannels, stkFavs, headersMap) to m3uFavCache
+            }.getOrNull()
+        }
+        val matchesDeferred = lifecycleScope.async(Dispatchers.IO) {
+            runCatching {
+                val mode = settingsManager.getMatchSourceMode()
+                val beinJob = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
+                    com.example.player.FastDns.prewarm("www.yallakora.com")
+                    async(Dispatchers.IO) {
+                        withTimeoutOrNull(4_000L) { BeinArabicEpgRepository.ensureSchedule() }
+                    }
+                } else null
+                val res = withTimeoutOrNull(4_500L) { MatchRepository.fetchTodayMatches() }
+                if (res != null && res.isSuccess) {
+                    var list = res.getOrDefault(emptyList())
+                    if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
+                        beinJob?.await()
+                        list = BeinArabicEpgRepository.filterMatchesForBeinMode(defaultMatches = list)
+                    }
+                    list
+                } else null
+            }.getOrNull()
+        }
+
+        val (playlists, portals) = homeDataDeferred.await()
+        val players = playersDeferred.await()
+        val favPack = favoritesDeferred.await()
+        val matchesList = matchesDeferred.await()
+
+        if (isFinishing || isDestroyed) return
+
+        // 3. Warm up ALL Stalker portals' root sections (Live TV, Movies, Shows ONLY — NOT inner categories!)
+        //    and ALL cached Stalker favorite categories in parallel.
+        val stalkerFavsForWarmup = favPack?.first?.stalkerFavs.orEmpty()
+        if (portals.isNotEmpty() || stalkerFavsForWarmup.isNotEmpty()) {
+            runCatching {
+                stalkerController.warmUpForSplash(
+                    portals = portals,
+                    stalkerFavorites = stalkerFavsForWarmup,
+                    perRequestTimeoutMs = 4_000L
+                )
+            }
+        }
+
+        if (isFinishing || isDestroyed) return
+
+        // 4. Commit all warmed caches cleanly onto Main thread without mutating active starter tab!
+        cachedPlaylists = playlists
+        cachedPortals = portals
+        cachedPlayersList = players
+
+        if (favPack != null) {
+            val (rawFav, m3uFavLists) = favPack
+            unfilteredFavoritesData = rawFav
+            cachedFavoriteCategories = rawFav.categories
+            favoritesLoaded = true
+            favoritesDirty = false
+            for ((catId, chs) in m3uFavLists) {
+                cachedM3uFavChannelsByCatId.put(catId, chs)
+            }
+        }
+
+        if (matchesList != null && matchesList.isNotEmpty()) {
+            matchesVersion++
+            lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
+            lastRenderedMatchesKey = null
+            unfilteredMatches = MatchRepository.preserveKnownKickoffTimes(matchesList, unfilteredMatches)
+        }
+
+        // 5. Pre-populate adapters & silently pre-measure all 4 tab ViewFlipper children under the splash overlay
+        //    so switching to ANY of the 4 tabs has zero inflate/bind/measure hiccup!
+        runCatching {
+            val combinedSources = ArrayList<HomeSourceItem>(playlists.size + portals.size).apply {
+                playlists.forEach { add(HomeSourceItem.M3uItem(it)) }
+                portals.forEach { add(HomeSourceItem.StalkerItem(it)) }
+            }
+            unfilteredHomeSources = combinedSources
+            homeSourcesVersion++
+            if (homeSourceAdapter.itemCount == 0 && combinedSources.isNotEmpty()) {
+                homeSourceAdapter.submitList(combinedSources)
+            }
+        }
+        runCatching {
+            val rawFav = unfilteredFavoritesData
+            if (rawFav != null && favoritesAdapter.itemCount == 0) {
+                val items = buildFavoriteItems(
+                    rawFav.categories,
+                    rawFav.channels,
+                    rawFav.stalkerFavs,
+                    rawFav.headersByPortal
+                )
+                if (items.isNotEmpty()) {
+                    favoritesAdapter.submitList(items)
+                }
+            }
+        }
+        runCatching {
+            if (matchesAdapter.itemCount == 0 && unfilteredMatches.isNotEmpty()) {
+                matchesAdapter.submitList(unfilteredMatches)
+            }
+        }
+        runCatching {
+            if (playerAdapter.itemCount == 0 && players.isNotEmpty()) {
+                bindSettingsAdapter(players)
+            }
+        }
+
+        // Refresh active starter tab UI cleanly if it hasn't rendered its warmed data yet
+        when (starterTabAtLaunch) {
+            TAB_HOME -> if (homeMode == HomeMode.ROOT && browseLevel == 0) {
+                applyHomeSourcesFilter(focusGrid = !isTvNow)
+            }
+            TAB_FAVORITES -> loadFavorites(focusGrid = !isTvNow)
+            TAB_MATCHES -> if (unfilteredMatches.isNotEmpty()) {
+                setSkeletonVisible(TAB_MATCHES, false)
+                applyMatchesFilter(focusGrid = !isTvNow)
+            }
+            TAB_SETTINGS -> {
+                bindSettingsAdapter(players)
+                if (isTvNow && currentFocus == null) {
+                    navTabSettings.requestFocus()
+                }
+            }
+        }
+
+        // Pre-measure non-active ViewFlipper children at exact viewport dimensions while splash masks them
+        if (::contentFlipper.isInitialized && contentFlipper.width > 0 && contentFlipper.height > 0) {
+            val wSpec = View.MeasureSpec.makeMeasureSpec(contentFlipper.width, View.MeasureSpec.EXACTLY)
+            val hSpec = View.MeasureSpec.makeMeasureSpec(contentFlipper.height, View.MeasureSpec.EXACTLY)
+            for (i in 0 until contentFlipper.childCount) {
+                if (i == currentTab) continue
+                val child = contentFlipper.getChildAt(i) ?: continue
+                runCatching {
+                    child.measure(wSpec, hSpec)
+                    child.layout(0, 0, contentFlipper.width, contentFlipper.height)
+                    child.visibility = View.GONE
+                    child.alpha = 1f
+                    child.translationX = 0f
+                    child.translationY = 0f
+                    child.scaleX = 1f
+                    child.scaleY = 1f
+                }
+            }
+            // Guarantee starter tab stays strictly active
+            if (contentFlipper.displayedChild != currentTab && currentTab in 0 until contentFlipper.childCount) {
+                contentFlipper.displayedChild = currentTab
             }
         }
     }
@@ -2314,10 +2545,9 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             } else if (isTv) {
-                // Ultra-lightweight pure GPU translation on Mali-450 TV: zero stroke distortion & zero pixel slivers
+                // Ultra-lightweight pure GPU RenderNode translation on TV (no full-wrapper invalidation)
                 vNavSlidingPill.translationX = pillStartX + deltaX * p
                 vNavSlidingPill.translationY = pillStartY + deltaY * p
-                flNavTabsWrapper.postInvalidateOnAnimation()
             } else {
                 vNavSlidingPill.translationX = pillStartX + deltaX * p
                 vNavSlidingPill.translationY = pillStartY + deltaY * p + lagOffset
@@ -2373,7 +2603,6 @@ class MainActivity : FragmentActivity() {
                             pillSpringAnimator = null
                             snapToFinalTarget()
                         }
-                        if (isTv) flNavTabsWrapper.postInvalidateOnAnimation()
                     }
                     override fun onAnimationCancel(animation: Animator) {
                         if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
@@ -2385,7 +2614,6 @@ class MainActivity : FragmentActivity() {
                             pillSpringAnimator = null
                             isNavPillAnimating = false
                         }
-                        if (isTv) flNavTabsWrapper.postInvalidateOnAnimation()
                     }
                 })
             }
@@ -2407,7 +2635,6 @@ class MainActivity : FragmentActivity() {
                         isNavPillAnimating = false
                         snapToFinalTarget()
                     }
-                    if (isTv) flNavTabsWrapper.postInvalidateOnAnimation()
                 },
                 onCancel = {
                     if (vNavSlidingPill.layerType != View.LAYER_TYPE_NONE) {
@@ -2417,7 +2644,6 @@ class MainActivity : FragmentActivity() {
                     vNavSlidingPill.scaleY = 1f
                     pillZeroScaleAnim = null
                     isNavPillAnimating = false
-                    if (isTv) flNavTabsWrapper.postInvalidateOnAnimation()
                 }
             )
         }
@@ -4182,37 +4408,128 @@ class MainActivity : FragmentActivity() {
             MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
         val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
 
-        val slideDp = when {
-            isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_DP
-            isTv -> ZenMotion.TV_SLIDE_DP
-            else -> ZenMotion.LANDSCAPE_SLIDE_DP
-        }
-        val fadeOutMs = ZenMotion.effectiveDurationMs(
-            this,
-            when {
-                isPortraitMobile -> ZenMotion.PORTRAIT_FADE_OUT_MS
-                isTv -> ZenMotion.TV_FADE_OUT_MS
-                else -> ZenMotion.LANDSCAPE_FADE_OUT_MS
-            },
-            isTv
-        )
-        val slideMs = ZenMotion.effectiveDurationMs(
-            this,
-            when {
-                isPortraitMobile -> ZenMotion.PORTRAIT_SLIDE_MS
-                isTv -> ZenMotion.TV_SLIDE_MS
-                else -> ZenMotion.LANDSCAPE_SLIDE_MS
-            },
-            isTv
-        )
-        val shiftPx = dpToPx(slideDp).toFloat() * (if (forward) 1f else -1f)
+        // ============================================================
+        // TV: Ultra-lightweight, single-view compositor glide + gentle fade.
+        // Zero dual full-screen FBO layers, zero translationZ Z-fighting,
+        // zero ghost outgoing views, zero glitching on rapid D-pad switches.
+        // ============================================================
         if (isTv) {
-            TvImageLoader.get(this).setPreloadsPaused(true)
+            for (i in 0 until contentFlipper.childCount) {
+                val child = contentFlipper.getChildAt(i) ?: continue
+                if (i != targetChild) {
+                    child.visibility = View.GONE
+                    child.alpha = 1f
+                    child.translationX = 0f
+                    child.translationY = 0f
+                    child.translationZ = 0f
+                    child.scaleX = 1f
+                    child.scaleY = 1f
+                    if (child.layerType != View.LAYER_TYPE_NONE) {
+                        child.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
+                }
+            }
+            activeOutgoingTabChild = null
+            incoming.visibility = View.VISIBLE
+            if (incoming.outlineProvider != null) {
+                incoming.outlineProvider = null
+            }
+            val tvSlidePx = dpToPx(10f).toFloat() * (if (forward) 1f else -1f)
+            val tvDurMs = ZenMotion.effectiveDurationMs(this, 175L, isTv = true)
+            incoming.translationX = tvSlidePx
+            incoming.translationY = 0f
+            incoming.translationZ = 0f
+            incoming.scaleX = 1f
+            incoming.scaleY = 1f
+            incoming.alpha = 0.38f
+
+            var fadeNotified = false
+            val finishTvIncoming = {
+                if (incoming.layerType != View.LAYER_TYPE_NONE) {
+                    incoming.setLayerType(View.LAYER_TYPE_NONE, null)
+                }
+                incoming.alpha = 1f
+                incoming.translationX = 0f
+                incoming.translationY = 0f
+                incoming.translationZ = 0f
+                incoming.scaleX = 1f
+                incoming.scaleY = 1f
+                if (tabTransitionEpoch == epoch && !fadeNotified) {
+                    fadeNotified = true
+                    onFadeInComplete?.invoke()
+                }
+            }
+
+            if (animatorsEnabled) {
+                val useSingleLayer = incoming.isAttachedToWindow && incoming.isHardwareAccelerated
+                if (useSingleLayer && incoming.layerType != View.LAYER_TYPE_HARDWARE) {
+                    incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                }
+                val inAnim = incoming.animate()
+                    .alpha(1f)
+                    .translationX(0f)
+                    .setDuration(tvDurMs)
+                    .setInterpolator(ZenMotion.DECELERATE_INTERPOLATOR)
+                inAnim.setListener(object : AnimatorListenerAdapter() {
+                    private var handled = false
+                    override fun onAnimationEnd(animation: Animator) {
+                        if (handled) return
+                        handled = true
+                        inAnim.setListener(null)
+                        finishTvIncoming()
+                    }
+                    override fun onAnimationCancel(animation: Animator) {
+                        if (handled) return
+                        handled = true
+                        inAnim.setListener(null)
+                        if (incoming.layerType != View.LAYER_TYPE_NONE) {
+                            incoming.setLayerType(View.LAYER_TYPE_NONE, null)
+                        }
+                        if (tabTransitionEpoch == epoch) {
+                            incoming.alpha = 1f
+                            incoming.translationX = 0f
+                        }
+                    }
+                })
+                inAnim.start()
+            } else {
+                var inHandleRef: ZenMotion.ZeroScaleAnimHandle? = null
+                val inHandle = ZenMotion.animateZeroScale(
+                    durationMs = tvDurMs,
+                    interpolator = ZenMotion.DECELERATE_INTERPOLATOR,
+                    onUpdate = { _, p ->
+                        incoming.alpha = (0.38f + 0.62f * p).coerceIn(0f, 1f)
+                        incoming.translationX = tvSlidePx * (1f - p)
+                    },
+                    onEnd = {
+                        inHandleRef?.let { ZenMotion.clearViewZeroScaleIfSame(incoming, it) }
+                        finishTvIncoming()
+                    },
+                    onCancel = {
+                        incoming.alpha = 1f
+                        incoming.translationX = 0f
+                    }
+                )
+                inHandleRef = inHandle
+                ZenMotion.trackViewZeroScale(incoming, inHandle)
+            }
+            return
         }
 
-        val exitScale = if (isTv) 1f else ZenMotion.TAB_FOCUS_EXIT_SCALE_MOBILE
-        val enterScale = if (isTv) 1f else ZenMotion.TAB_FOCUS_ENTER_SCALE_MOBILE
-        val outDriftRatio = if (isTv) 0.28f else 0.28f
+        // ============================================================
+        // MOBILE (Portrait & Landscape):
+        // Screen animates in the SAME direction as the navigation bar highlighter:
+        //   - Moving to a tab on the RIGHT (forward = true): left -> right (-slidePx -> 0)
+        //   - Moving to a tab on the LEFT  (forward = false): right -> left (+slidePx -> 0)
+        // ============================================================
+        val slideDp = if (isPortraitMobile) ZenMotion.PORTRAIT_SLIDE_DP else ZenMotion.LANDSCAPE_SLIDE_DP
+        val fadeOutMs = if (isPortraitMobile) ZenMotion.PORTRAIT_FADE_OUT_MS else ZenMotion.LANDSCAPE_FADE_OUT_MS
+        val slideMs = if (isPortraitMobile) ZenMotion.PORTRAIT_SLIDE_MS else ZenMotion.LANDSCAPE_SLIDE_MS
+        val shiftPx = dpToPx(slideDp).toFloat() * (if (forward) -1f else 1f)
+
+        val exitScale = ZenMotion.TAB_FOCUS_EXIT_SCALE_MOBILE
+        val enterScale = ZenMotion.TAB_FOCUS_ENTER_SCALE_MOBILE
+        val outDriftRatio = 0.28f
 
         val hasVisibleOutgoing = outgoing != null && startOutAlpha > 0.08f
 
@@ -4229,12 +4546,7 @@ class MainActivity : FragmentActivity() {
             outgoing.translationZ = 0f
             outgoing.scaleX = 1f
             outgoing.scaleY = 1f
-            val useTvOutLayer = isTv && animatorsEnabled && outgoing.isAttachedToWindow && outgoing.isHardwareAccelerated
-            if (useTvOutLayer) {
-                if (outgoing.layerType != View.LAYER_TYPE_HARDWARE) {
-                    outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                }
-            } else if (outgoing.layerType != View.LAYER_TYPE_NONE) {
+            if (outgoing.layerType != View.LAYER_TYPE_NONE) {
                 outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
             }
             (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -4262,11 +4574,10 @@ class MainActivity : FragmentActivity() {
                 val outAnim = outgoing.animate()
                     .alpha(0f)
                     .translationX(endOutTransX)
+                    .scaleX(exitScale)
+                    .scaleY(exitScale)
                     .setDuration(outDurMs)
                     .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
-                if (!isTv) {
-                    outAnim.scaleX(exitScale).scaleY(exitScale)
-                }
                 outAnim.setListener(object : AnimatorListenerAdapter() {
                     private var handled = false
                     override fun onAnimationEnd(animation: Animator) {
@@ -4279,9 +4590,7 @@ class MainActivity : FragmentActivity() {
                         if (handled) return
                         handled = true
                         outAnim.setListener(null)
-                        if (outgoing.layerType != View.LAYER_TYPE_NONE) {
-                            outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
-                        }
+                        finishOutgoing()
                     }
                 })
                 outAnim.start()
@@ -4293,11 +4602,9 @@ class MainActivity : FragmentActivity() {
                     onUpdate = { _, p ->
                         outgoing.alpha = startOutAlpha * (1f - p)
                         outgoing.translationX = startOutTransX + (endOutTransX - startOutTransX) * p
-                        if (!isTv) {
-                            val s = 1f + (exitScale - 1f) * p
-                            outgoing.scaleX = s
-                            outgoing.scaleY = s
-                        }
+                        val s = 1f + (exitScale - 1f) * p
+                        outgoing.scaleX = s
+                        outgoing.scaleY = s
                     },
                     onEnd = {
                         outHandleRef?.let { ZenMotion.clearViewZeroScaleIfSame(outgoing, it) }
@@ -4306,6 +4613,7 @@ class MainActivity : FragmentActivity() {
                     onCancel = {
                         outgoing.scaleX = 1f
                         outgoing.scaleY = 1f
+                        finishOutgoing()
                     }
                 )
                 outHandleRef = outHandle
@@ -4316,12 +4624,8 @@ class MainActivity : FragmentActivity() {
         }
 
         incoming.visibility = View.VISIBLE
-        if (isTv && incoming.outlineProvider != null) {
-            incoming.outlineProvider = null
-        }
-        // Keep translationZ = 1f above outgoing so incoming never Z-pops behind outgoing; outlineProvider = null keeps TV shadow pass disabled
         incoming.translationZ = 1f
-        val startInAlpha = if (isTv) 0.14f else 0.06f
+        val startInAlpha = 0.06f
         incoming.alpha = startInAlpha
         val inW = if (incoming.width > 0) incoming.width else contentFlipper.width
         val inH = if (incoming.height > 0) incoming.height else contentFlipper.height
@@ -4331,12 +4635,7 @@ class MainActivity : FragmentActivity() {
         incoming.scaleY = enterScale
         incoming.translationX = shiftPx
         incoming.translationY = 0f
-        val useTvInLayer = isTv && animatorsEnabled && incoming.isAttachedToWindow && incoming.isHardwareAccelerated
-        if (useTvInLayer) {
-            if (incoming.layerType != View.LAYER_TYPE_HARDWARE) {
-                incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-            }
-        } else if (incoming.layerType != View.LAYER_TYPE_NONE) {
+        if (incoming.layerType != View.LAYER_TYPE_NONE) {
             incoming.setLayerType(View.LAYER_TYPE_NONE, null)
         }
 
@@ -4347,9 +4646,6 @@ class MainActivity : FragmentActivity() {
                 incoming.setLayerType(View.LAYER_TYPE_NONE, null)
             }
             if (tabTransitionEpoch == epoch) {
-                if (isTv) {
-                    TvImageLoader.get(this).setPreloadsPaused(false)
-                }
                 incoming.alpha = 1f
                 incoming.translationX = 0f
                 incoming.translationY = 0f
@@ -4367,11 +4663,10 @@ class MainActivity : FragmentActivity() {
                 .alpha(1f)
                 .translationX(0f)
                 .translationY(0f)
+                .scaleX(1f)
+                .scaleY(1f)
                 .setDuration(slideMs)
                 .setInterpolator(inInterp)
-            if (!isTv) {
-                inAnim.scaleX(1f).scaleY(1f)
-            }
             inAnim.setListener(object : AnimatorListenerAdapter() {
                 private var handled = false
                 override fun onAnimationEnd(animation: Animator) {
@@ -4398,11 +4693,9 @@ class MainActivity : FragmentActivity() {
                 onUpdate = { _, p ->
                     incoming.alpha = (startInAlpha + (1f - startInAlpha) * p).coerceIn(0f, 1f)
                     incoming.translationX = shiftPx * (1f - p)
-                    if (!isTv) {
-                        val s = enterScale + (1f - enterScale) * p
-                        incoming.scaleX = s
-                        incoming.scaleY = s
-                    }
+                    val s = enterScale + (1f - enterScale) * p
+                    incoming.scaleX = s
+                    incoming.scaleY = s
                 },
                 onEnd = {
                     inHandleRef?.let { ZenMotion.clearViewZeroScaleIfSame(incoming, it) }
@@ -4535,8 +4828,11 @@ class MainActivity : FragmentActivity() {
             ) {
                 restoreTabScrollPositionOnly(index)
             }
-            val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
-            val deferTvListBind = isTvNow && !(index == TAB_MATCHES && needsHeavyTabLoad(TAB_MATCHES))
+            val deferTvListBind = false
+            // On TV bind warmed/cached tab content before starting the crisp glide so zero content pops after fade
+            if (MobileScreenHelper.isTelevisionDevice(this) && !(index == TAB_MATCHES && needsHeavyTabLoad(TAB_MATCHES))) {
+                dispatchTabLoad(index, focusContent = false)
+            }
             setFlipperChildSafely(index, prevChild = prevTab, animate = true) {
                 fadeCompleted = true
                 if (deferTvListBind && currentTab == index && !isFinishing && !isDestroyed) {
@@ -4950,51 +5246,9 @@ class MainActivity : FragmentActivity() {
             ZenMotion.animateDrillWhenReady(rvChannels, isTvNow, forward = true)
         }
 
-        val memFavCats = cachedFavoriteCategories
-        if (memFavCats != null) {
-            val favCat = if (playlist != null) {
-                memFavCats.find {
-                    it.playlistId == playlist.id &&
-                        ((it.isAllChannels && isAll) || (!it.isAllChannels && it.categoryName == categoryName))
-                }
-            } else null
-            if (favCat != null) {
-                openFavoriteCategory(favCat, fromFavoritesTab = false)
-            } else {
-                enterNormalCategory()
-            }
-            return
-        }
-
-        openCategoryJob = lifecycleScope.launch {
-            val (allFavCats, favCat) = if (playlist != null) {
-                withContext(Dispatchers.IO) {
-                    val list = db.getFavoriteCategories()
-                    val match = list.find {
-                        it.playlistId == playlist.id &&
-                            ((it.isAllChannels && isAll) || (!it.isAllChannels && it.categoryName == categoryName))
-                    }
-                    list to match
-                }
-            } else {
-                null to null
-            }
-
-            if (isFinishing || isDestroyed || activePlaylist?.id != playlist?.id) {
-                endContentFocusLock()
-                return@launch
-            }
-            if (allFavCats != null && cachedFavoriteCategories == null) {
-                cachedFavoriteCategories = allFavCats
-            }
-
-            if (favCat != null) {
-                openFavoriteCategory(favCat, fromFavoritesTab = false)
-                return@launch
-            }
-
-            enterNormalCategory()
-        }
+        // Always open the original M3U playlist category inside Home so edits made to
+        // Favorite Categories (removals, moves, renames, additions) never alter the playlist itself.
+        enterNormalCategory()
     }
 
     private fun loadChannelsForActiveSelection(
@@ -5673,7 +5927,9 @@ class MainActivity : FragmentActivity() {
             window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             MobileScreenHelper.applyImmersiveFullscreen(window, this)
             val dm = resources.displayMetrics
-            val targetWidth = minOf((460 * dm.density).toInt(), (dm.widthPixels * 0.90f).toInt())
+            val isMobileLandscape = !MobileScreenHelper.isTelevisionDevice(this) && !MobileScreenHelper.isPortrait(this)
+            val maxW = if (isMobileLandscape) 520 else 460
+            val targetWidth = minOf((maxW * dm.density).toInt(), (dm.widthPixels * 0.90f).toInt())
             window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         etName.requestFocus()

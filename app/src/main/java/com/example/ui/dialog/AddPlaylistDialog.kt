@@ -167,8 +167,10 @@ class AddPlaylistDialog(
 
     fun show() {
         val dm = context.resources.displayMetrics
-        val targetWidth = minOf((540 * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
-        val maxHeight = (dm.heightPixels * 0.90f).toInt()
+        val maxW = if (isMobileLandscape()) 680 else 540
+        val targetWidth = minOf((maxW * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
+        val maxHeight = (dm.heightPixels * 0.92f).toInt()
+        applyMobileLandscapeLayoutIfNeeded(rootView)
         if (hostContainer != null && dialog.isShowing) {
             dialog.window?.let { window ->
                 window.setSoftInputMode(
@@ -205,5 +207,118 @@ class AddPlaylistDialog(
             }
         }
         etUrl.post { etUrl.requestFocus() }
+    }
+
+    private fun isMobileLandscape(): Boolean {
+        return !MobileScreenHelper.isTelevisionDevice(context) && !MobileScreenHelper.isPortrait(context)
+    }
+
+    private fun dp(value: Float): Int = (value * context.resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun applyMobileLandscapeLayoutIfNeeded(root: View) {
+        if (!isMobileLandscape()) return
+        val content = (root as? ViewGroup)?.getChildAt(0) as? android.widget.LinearLayout ?: return
+        if (root.getTag(R.id.btn_dialog_browse_file) == true) return
+        root.setTag(R.id.btn_dialog_browse_file, true)
+        content.setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
+
+        // Compact header & hide secondary subtitle line
+        (content.getChildAt(0) as? android.widget.TextView)?.textSize = 15.5f
+        content.getChildAt(1)?.visibility = View.GONE
+
+        // Pair M3U URL and Playlist Name side-by-side
+        val urlLabel = content.getChildAt(2)
+        val urlField = content.getChildAt(3)
+        val nameLabel = content.getChildAt(4)
+        val nameField = content.getChildAt(5)
+        if (urlLabel != null && urlField != null && nameLabel != null && nameField != null) {
+            val insertIdx = content.indexOfChild(urlLabel)
+            content.removeView(urlLabel)
+            content.removeView(urlField)
+            content.removeView(nameLabel)
+            content.removeView(nameField)
+
+            val pairRow = android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8f) }
+            }
+
+            val urlCol = android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1.35f
+                ).apply { marginEnd = dp(8f) }
+            }
+            (urlLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = 0
+            (urlField.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                topMargin = dp(3f)
+                height = dp(42f)
+            }
+            urlCol.addView(urlLabel)
+            urlCol.addView(urlField)
+
+            val nameCol = android.widget.LinearLayout(context).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { marginStart = dp(8f) }
+            }
+            (nameLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = 0
+            (nameField.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                topMargin = dp(3f)
+                height = dp(42f)
+            }
+            nameCol.addView(nameLabel)
+            nameCol.addView(nameField)
+
+            pairRow.addView(urlCol)
+            pairRow.addView(nameCol)
+            content.addView(pairRow, insertIdx)
+        }
+
+        // Move "Browse File" inline on the left of the action row, hiding the redundant OR divider
+        val btnBrowse = root.findViewById<Button>(R.id.btn_dialog_browse_file)
+        val btnCancel = root.findViewById<Button>(R.id.btn_dialog_cancel)
+        val btnAddUrl = root.findViewById<Button>(R.id.btn_dialog_add_url)
+        val actionRow = btnCancel?.parent as? android.widget.LinearLayout
+        val orDividerIdx = content.indexOfChild(btnBrowse) - 1
+        if (orDividerIdx >= 0) {
+            content.getChildAt(orDividerIdx)?.visibility = View.GONE
+        }
+        val bottomDividerIdx = actionRow?.let { content.indexOfChild(it) - 1 } ?: -1
+        if (bottomDividerIdx >= 0) {
+            (content.getChildAt(bottomDividerIdx)?.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                topMargin = dp(10f)
+                bottomMargin = dp(8f)
+            }
+        }
+        if (btnBrowse != null && actionRow != null) {
+            (btnBrowse.parent as? ViewGroup)?.removeView(btnBrowse)
+            btnBrowse.text = "Browse file"
+            btnBrowse.textSize = 12f
+            btnBrowse.setPadding(dp(12f), 0, dp(12f), 0)
+            actionRow.gravity = android.view.Gravity.CENTER_VERTICAL
+            actionRow.addView(
+                btnBrowse,
+                0,
+                android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    dp(42f)
+                )
+            )
+            val spacer = View(context).apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, 1, 1f)
+            }
+            actionRow.addView(spacer, 1)
+        }
+        (btnCancel?.layoutParams as? ViewGroup.MarginLayoutParams)?.height = dp(42f)
+        (btnAddUrl?.layoutParams as? ViewGroup.MarginLayoutParams)?.height = dp(42f)
     }
 }

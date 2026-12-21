@@ -99,20 +99,109 @@ internal object FavoriteMenuDialogs {
         btnMoveOut?.visibility = if (!isCategory && onMoveOut != null) View.VISIBLE else View.GONE
         btnRemove4k8k?.visibility = if (isCategory && onRemove4k8k != null) View.VISIBLE else View.GONE
 
-        val topGapPx = (10f * activity.resources.displayMetrics.density).toInt()
+        val isMobileLandscape = !MobileScreenHelper.isTelevisionDevice(activity) && !MobileScreenHelper.isPortrait(activity)
+        val density = activity.resources.displayMetrics.density
+        val dp: (Float) -> Int = { (it * density + 0.5f).toInt() }
         val orderedRows = listOfNotNull(btnImage, btnRename, btnCopyLink, btnColor, btnMove, btnMoveOut, btnRemove4k8k, btnRemove)
-        var seenVisible = false
-        for (row in orderedRows) {
-            if (row.visibility == View.VISIBLE) {
-                val lp = row.layoutParams as? ViewGroup.MarginLayoutParams
-                if (lp != null) {
-                    val wantTop = if (seenVisible) topGapPx else 0
-                    if (lp.topMargin != wantTop) {
-                        lp.topMargin = wantTop
-                        row.layoutParams = lp
+        val visibleRows = orderedRows.filter { it.visibility == View.VISIBLE }
+        val rowsHost = view.findViewById<android.widget.LinearLayout>(R.id.ll_fav_options_rows)
+
+        if (isMobileLandscape && rowsHost != null && visibleRows.size >= 2) {
+            view.setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
+            tvTitle.textSize = 14.5f
+            tvTitle.maxLines = 1
+            tvSubtitle.textSize = 11f
+            (tvSubtitle.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = dp(1f)
+            (view.findViewById<View>(R.id.sv_fav_options_list)?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = dp(8f)
+            ((btnCancel.parent as? View)?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = dp(8f)
+            (btnCancel.layoutParams as? ViewGroup.MarginLayoutParams)?.height = dp(40f)
+
+            rowsHost.removeAllViews()
+            val rowGapPx = dp(7f)
+            val colGapPx = dp(8f)
+            var idx = 0
+            while (idx < visibleRows.size) {
+                val first = visibleRows[idx]
+                val second = if (idx + 1 < visibleRows.size) visibleRows[idx + 1] else null
+                (first.parent as? ViewGroup)?.removeView(first)
+                (second?.parent as? ViewGroup)?.removeView(second)
+
+                val pairLine = android.widget.LinearLayout(activity).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = if (idx == 0) 0 else rowGapPx }
+                }
+
+                val compactRow: (View) -> Unit = { row ->
+                    row.minimumHeight = dp(44f)
+                    row.setPadding(dp(10f), dp(6f), dp(10f), dp(6f))
+                    val vg = row as? ViewGroup
+                    if (vg != null && vg.childCount > 0) {
+                        val iconBox = vg.getChildAt(0)
+                        (iconBox.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                            width = dp(32f)
+                            height = dp(32f)
+                        }
+                        iconBox.setPadding(dp(6f), dp(6f), dp(6f), dp(6f))
+                        if (vg.childCount > 1) {
+                            (vg.getChildAt(1) as? TextView)?.apply {
+                                textSize = 12.5f
+                                maxLines = 1
+                                ellipsize = android.text.TextUtils.TruncateAt.END
+                                (layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                                    marginStart = dp(10f)
+                                    marginEnd = dp(4f)
+                                }
+                            }
+                        }
+                        if (vg.childCount > 2) {
+                            vg.getChildAt(2).visibility = View.GONE
+                        }
                     }
                 }
-                seenVisible = true
+
+                compactRow(first)
+                if (second != null) {
+                    compactRow(second)
+                    first.layoutParams = android.widget.LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f
+                    ).apply { marginEnd = colGapPx / 2 }
+                    second.layoutParams = android.widget.LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f
+                    ).apply { marginStart = colGapPx / 2 }
+                    pairLine.addView(first)
+                    pairLine.addView(second)
+                } else {
+                    first.layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    pairLine.addView(first)
+                }
+                rowsHost.addView(pairLine)
+                idx += 2
+            }
+        } else {
+            val topGapPx = (10f * density).toInt()
+            var seenVisible = false
+            for (row in orderedRows) {
+                if (row.visibility == View.VISIBLE) {
+                    val lp = row.layoutParams as? ViewGroup.MarginLayoutParams
+                    if (lp != null) {
+                        val wantTop = if (seenVisible) topGapPx else 0
+                        if (lp.topMargin != wantTop) {
+                            lp.topMargin = wantTop
+                            row.layoutParams = lp
+                        }
+                    }
+                    seenVisible = true
+                }
             }
         }
 
@@ -155,7 +244,12 @@ internal object FavoriteMenuDialogs {
         btnCancel.setOnClickListener { dialog.dismiss() }
 
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 460, contentView = view)
+        styleDialogWindow(
+            activity = activity,
+            dialog = dialog,
+            maxWidthDp = if (isMobileLandscape) 660 else 460,
+            contentView = view
+        )
         if (btnImage.visibility == View.VISIBLE) {
             btnImage.requestFocus()
         } else {
@@ -604,6 +698,7 @@ internal object FavoriteMenuDialogs {
         onAddToFavoriteCategory: () -> Unit,
         onCopyLink: (() -> Unit)? = null
     ) {
+        val isMobileLandscape = !MobileScreenHelper.isTelevisionDevice(activity) && !MobileScreenHelper.isPortrait(activity)
         val density = activity.resources.displayMetrics.density
         val dp = { v: Int -> (v * density).toInt() }
         val grotesk = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk)
@@ -613,31 +708,35 @@ internal object FavoriteMenuDialogs {
         val root = android.widget.LinearLayout(activity).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_dialog)
-            setPadding(dp(20), dp(18), dp(20), dp(16))
+            if (isMobileLandscape) {
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+            } else {
+                setPadding(dp(20), dp(18), dp(20), dp(16))
+            }
         }
 
         val tvTitle = TextView(activity).apply {
-            textSize = 16f
+            textSize = if (isMobileLandscape) 14.5f else 16f
             setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold))
             setTypeface(androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded), android.graphics.Typeface.BOLD)
             com.example.ui.util.ArabicTypography.setText(this, itemTitle, bold = true)
-            maxLines = 2
+            maxLines = if (isMobileLandscape) 1 else 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
         root.addView(tvTitle)
 
         if (itemSubtitle.isNotBlank()) {
             val tvSub = TextView(activity).apply {
-                textSize = 12f
+                textSize = if (isMobileLandscape) 11f else 12f
                 setTextColor(secondaryColor)
-                setPadding(0, dp(3), 0, dp(12))
+                setPadding(0, dp(if (isMobileLandscape) 1 else 3), 0, dp(if (isMobileLandscape) 8 else 12))
                 setTypeface(grotesk)
                 com.example.ui.util.ArabicTypography.setText(this, itemSubtitle, bold = false)
             }
             root.addView(tvSub)
         } else {
             val spacer = View(activity).apply {
-                layoutParams = android.widget.LinearLayout.LayoutParams(1, dp(12))
+                layoutParams = android.widget.LinearLayout.LayoutParams(1, dp(if (isMobileLandscape) 8 else 12))
             }
             root.addView(spacer)
         }
@@ -653,19 +752,26 @@ internal object FavoriteMenuDialogs {
                 setBackgroundResource(R.drawable.bg_settings_row)
                 isFocusable = true
                 isClickable = true
-                minimumHeight = dp(54)
-                setPadding(dp(14), dp(9), dp(14), dp(9))
+                minimumHeight = dp(if (isMobileLandscape) 44 else 54)
+                setPadding(
+                    dp(if (isMobileLandscape) 10 else 14),
+                    dp(if (isMobileLandscape) 6 else 9),
+                    dp(if (isMobileLandscape) 10 else 14),
+                    dp(if (isMobileLandscape) 6 else 9)
+                )
                 layoutParams = android.widget.LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    if (topMarginDp > 0) topMargin = dp(topMarginDp)
+                    if (!isMobileLandscape && topMarginDp > 0) topMargin = dp(topMarginDp)
                 }
             }
+            val iconBoxSize = dp(if (isMobileLandscape) 32 else 38)
+            val iconBoxPad = dp(if (isMobileLandscape) 6 else 8)
             val iconBox = android.widget.FrameLayout(activity).apply {
                 setBackgroundResource(R.drawable.bg_settings_icon_box)
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                layoutParams = android.widget.LinearLayout.LayoutParams(dp(38), dp(38))
+                setPadding(iconBoxPad, iconBoxPad, iconBoxPad, iconBoxPad)
+                layoutParams = android.widget.LinearLayout.LayoutParams(iconBoxSize, iconBoxSize)
             }
             val icon = ImageView(activity).apply {
                 setImageResource(iconRes)
@@ -679,16 +785,19 @@ internal object FavoriteMenuDialogs {
             val tvLabel = TextView(activity).apply {
                 text = labelText
                 setTextColor(primaryColor)
-                textSize = 14.5f
+                textSize = if (isMobileLandscape) 12.5f else 14.5f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 setTypeface(grotesk, android.graphics.Typeface.BOLD)
                 layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(14)
-                    marginEnd = dp(10)
+                    marginStart = dp(if (isMobileLandscape) 10 else 14)
+                    marginEnd = dp(if (isMobileLandscape) 4 else 10)
                 }
             }
             val chevron = ImageView(activity).apply {
                 setImageResource(R.drawable.ic_chevron_right)
                 contentDescription = null
+                visibility = if (isMobileLandscape) View.GONE else View.VISIBLE
                 layoutParams = android.widget.LinearLayout.LayoutParams(dp(18), dp(18))
             }
             row.addView(iconBox)
@@ -723,20 +832,47 @@ internal object FavoriteMenuDialogs {
             dialog.dismiss()
             onAddToFavoriteCategory()
         }
-        listContainer.addView(btnFav)
-        listContainer.addView(btnCat)
-
-        if (onCopyLink != null) {
-            val btnCopy = buildActionRow(
+        val btnCopy = if (onCopyLink != null) {
+            buildActionRow(
                 R.drawable.ic_copy_link,
                 activity.getString(R.string.fav_opt_copy_link),
                 topMarginDp = 10
-            )
-            btnCopy.setOnClickListener {
-                dialog.dismiss()
-                onCopyLink()
+            ).apply {
+                setOnClickListener {
+                    dialog.dismiss()
+                    onCopyLink()
+                }
             }
-            listContainer.addView(btnCopy)
+        } else null
+
+        if (isMobileLandscape) {
+            val pairRow = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            btnFav.layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(4)
+            }
+            btnCat.layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(4)
+            }
+            pairRow.addView(btnFav)
+            pairRow.addView(btnCat)
+            listContainer.addView(pairRow)
+            if (btnCopy != null) {
+                btnCopy.layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(7) }
+                listContainer.addView(btnCopy)
+            }
+        } else {
+            listContainer.addView(btnFav)
+            listContainer.addView(btnCat)
+            if (btnCopy != null) listContainer.addView(btnCopy)
         }
 
         val scroll = android.widget.ScrollView(activity).apply {
@@ -753,7 +889,7 @@ internal object FavoriteMenuDialogs {
 
         val btnRow = android.widget.LinearLayout(activity).apply {
             gravity = android.view.Gravity.END
-            setPadding(0, dp(12), 0, 0)
+            setPadding(0, dp(if (isMobileLandscape) 8 else 12), 0, 0)
         }
         val btnCancel = Button(activity).apply {
             text = activity.getString(R.string.gemini_btn_cancel)
@@ -764,14 +900,14 @@ internal object FavoriteMenuDialogs {
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
             isFocusable = true
             setPadding(dp(16), 0, dp(16), 0)
-            minHeight = dp(44)
+            minHeight = dp(if (isMobileLandscape) 40 else 44)
             setOnClickListener { dialog.dismiss() }
         }
         btnRow.addView(btnCancel)
         root.addView(btnRow)
 
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 460, contentView = root)
+        styleDialogWindow(activity, dialog, maxWidthDp = if (isMobileLandscape) 640 else 460, contentView = root)
         btnFav.requestFocus()
     }
 
