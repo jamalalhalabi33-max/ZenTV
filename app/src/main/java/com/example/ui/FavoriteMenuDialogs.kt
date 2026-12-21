@@ -285,222 +285,284 @@ internal object FavoriteMenuDialogs {
         onColorSelected: (String?) -> Unit
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
-        val dm = activity.resources.displayMetrics
-        val density = dm.density
-        val dp = { v: Int -> (v * density).toInt() }
+        val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
+        val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
+        val pad = px(spec.paddingDp)
+        val gutterPx = px(spec.gutterDp)
+        val halfGutterPx = gutterPx / 2
+        val rowHeightPx = px(spec.controlHeightDp)
         val currentPreset = FavoriteCategoryPalette.resolve(currentColorKey)
+
+        val grotesk = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk)
+        val unbounded = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded)
+        val goldColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold)
+        val primaryColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary)
+        val secondaryColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary)
 
         val root = android.widget.LinearLayout(activity).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_dialog)
-            setPadding(dp(20), dp(18), dp(20), dp(16))
+            setPadding(pad, pad, pad, pad)
         }
 
         val tvTitle = TextView(activity).apply {
             text = activity.getString(R.string.fav_color_dialog_title)
-            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold))
-            textSize = 16f
-            setTypeface(androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded), android.graphics.Typeface.BOLD)
+            setTextColor(goldColor)
+            textSize = spec.formTitleSizeSp
+            letterSpacing = -0.02f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTypeface(unbounded, android.graphics.Typeface.BOLD)
         }
         val tvSub = TextView(activity).apply {
-            textSize = 12.5f
-            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary))
-            setPadding(0, dp(3), 0, dp(12))
-            setTypeface(androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk))
-            com.example.ui.util.ArabicTypography.setText(this, categoryName, bold = true)
+            textSize = spec.subtitleSizeSp
+            setTextColor(secondaryColor)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTypeface(grotesk)
+            com.example.ui.util.ArabicTypography.setText(this, categoryName, bold = false)
+            visibility = if (categoryName.isBlank()) View.GONE else View.VISIBLE
         }
-        root.addView(tvTitle)
-        root.addView(tvSub)
+
+        if (spec.useTwoColumnMenu) {
+            val headerRow = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            tvTitle.layoutParams = android.widget.LinearLayout.LayoutParams(
+                0,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            )
+            tvSub.layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = px(12f)
+            }
+            tvSub.maxWidth = px(180f)
+            headerRow.addView(tvTitle)
+            headerRow.addView(tvSub)
+            root.addView(headerRow)
+        } else {
+            root.addView(tvTitle)
+            if (categoryName.isNotBlank()) {
+                tvSub.setPadding(0, px(2f), 0, 0)
+                root.addView(tvSub)
+            }
+        }
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(root)
             .create()
 
-        val grotesk = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk)
-        val primaryColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary)
-        val goldColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold)
-
-        val defaultRow = android.widget.LinearLayout(activity).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            isFocusable = true
-            isClickable = true
-            background = FavoriteCategoryPalette.createCardBackground(activity, FavoriteCategoryPalette.DEFAULT)
-            isSelected = currentPreset.isDefault
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(50)
-            ).apply {
-                bottomMargin = dp(10)
+        fun makeActionPill(
+            badgeText: String,
+            labelText: String,
+            preset: FavoriteCategoryPalette.CategoryColorPreset,
+            labelColor: Int,
+            isSelectedNow: Boolean,
+            onClick: () -> Unit
+        ): android.widget.LinearLayout {
+            val pill = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                isFocusable = true
+                isClickable = true
+                isSelected = isSelectedNow
+                background = FavoriteCategoryPalette.createSwatchBackground(activity, preset)
+                val horizPad = px(if (spec.isMobileLandscape) 10f else 12f)
+                setPadding(horizPad, 0, horizPad, 0)
+                com.example.ui.util.FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
+                com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.97f)
+                com.example.ui.util.FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.97f)
             }
-        }
-        val defaultBadge = TextView(activity).apply {
-            text = "Aa"
-            textSize = 13f
-            gravity = android.view.Gravity.CENTER
-            setTextColor(FavoriteCategoryPalette.DEFAULT.titleTextColor)
-            setTypeface(grotesk, android.graphics.Typeface.BOLD)
-            background = FavoriteCategoryPalette.createBadgeBackground(activity, FavoriteCategoryPalette.DEFAULT)
-            setPadding(dp(8), dp(2), dp(8), dp(2))
-        }
-        val defaultLabel = TextView(activity).apply {
-            text = activity.getString(R.string.fav_color_default)
-            textSize = 13.5f
-            setTextColor(primaryColor)
-            setTypeface(grotesk, android.graphics.Typeface.BOLD)
-            layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(10)
-                marginEnd = dp(8)
-            }
-        }
-        defaultRow.addView(defaultBadge)
-        defaultRow.addView(defaultLabel)
-        if (currentPreset.isDefault) {
-            val check = TextView(activity).apply {
-                text = "✓"
-                textSize = 14f
-                setTextColor(goldColor)
+            val badgeSizePx = px(spec.iconChipSizeDp)
+            val badge = TextView(activity).apply {
+                text = badgeText
+                textSize = if (spec.isMobileLandscape) 11f else 12f
+                gravity = android.view.Gravity.CENTER
+                includeFontPadding = false
+                setTextColor(preset.titleTextColor)
                 setTypeface(grotesk, android.graphics.Typeface.BOLD)
+                background = FavoriteCategoryPalette.createBadgeBackground(activity, preset)
+                layoutParams = android.widget.LinearLayout.LayoutParams(badgeSizePx, badgeSizePx)
             }
-            defaultRow.addView(check)
+            val label = TextView(activity).apply {
+                text = labelText
+                textSize = spec.rowLabelSizeSp
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(labelColor)
+                setTypeface(grotesk, android.graphics.Typeface.BOLD)
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = px(if (spec.isMobileLandscape) 8f else 10f)
+                    marginEnd = px(4f)
+                }
+            }
+            pill.addView(badge)
+            pill.addView(label)
+            if (isSelectedNow) {
+                val check = TextView(activity).apply {
+                    text = "✓"
+                    textSize = spec.rowLabelSizeSp
+                    setTextColor(if (preset.isDefault) goldColor else preset.titleTextColor)
+                    setTypeface(grotesk, android.graphics.Typeface.BOLD)
+                }
+                pill.addView(check)
+            }
+            pill.setOnClickListener {
+                dialog.dismiss()
+                onClick()
+            }
+            return pill
         }
-        defaultRow.setOnClickListener {
-            dialog.dismiss()
+
+        val defaultRow = makeActionPill(
+            badgeText = "Aa",
+            labelText = activity.getString(R.string.fav_color_default),
+            preset = FavoriteCategoryPalette.DEFAULT,
+            labelColor = primaryColor,
+            isSelectedNow = currentPreset.isDefault
+        ) {
             onColorSelected(null)
+        }.apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                marginEnd = halfGutterPx
+            }
         }
 
-        val customHexPreset = if (currentPreset.isCustomHex) currentPreset else FavoriteCategoryPalette.fromCustomColor(0xFFE91E63.toInt())
-        val hexRow = android.widget.LinearLayout(activity).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            isFocusable = true
-            isClickable = true
-            background = FavoriteCategoryPalette.createCardBackground(activity, customHexPreset)
-            isSelected = currentPreset.isCustomHex
-            setPadding(dp(14), dp(10), dp(14), dp(10))
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(50)
-            ).apply {
-                bottomMargin = dp(10)
-            }
+        val customHexPreset = if (currentPreset.isCustomHex) {
+            currentPreset
+        } else {
+            FavoriteCategoryPalette.fromCustomColor(0xFFE91E63.toInt())
         }
-        val hexBadge = TextView(activity).apply {
-            text = "#"
-            textSize = 14f
-            gravity = android.view.Gravity.CENTER
-            setTextColor(customHexPreset.titleTextColor)
-            setTypeface(grotesk, android.graphics.Typeface.BOLD)
-            background = FavoriteCategoryPalette.createBadgeBackground(activity, customHexPreset)
-            setPadding(dp(10), dp(2), dp(10), dp(2))
+        val hexLabelText = if (currentPreset.isCustomHex) {
+            "${activity.getString(R.string.fav_color_custom_hex)} (${currentPreset.label})"
+        } else {
+            activity.getString(R.string.fav_color_custom_hex)
         }
-        val hexLabel = TextView(activity).apply {
-            text = if (currentPreset.isCustomHex) {
-                "${activity.getString(R.string.fav_color_custom_hex)} (${currentPreset.label})"
-            } else {
-                activity.getString(R.string.fav_color_custom_hex)
-            }
-            textSize = 13.5f
-            setTextColor(customHexPreset.titleTextColor)
-            setTypeface(grotesk, android.graphics.Typeface.BOLD)
-            layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(10)
-                marginEnd = dp(8)
-            }
-        }
-        hexRow.addView(hexBadge)
-        hexRow.addView(hexLabel)
-        if (currentPreset.isCustomHex) {
-            val check = TextView(activity).apply {
-                text = "✓"
-                textSize = 14f
-                setTextColor(customHexPreset.titleTextColor)
-                setTypeface(grotesk, android.graphics.Typeface.BOLD)
-            }
-            hexRow.addView(check)
-        }
-        hexRow.setOnClickListener {
-            dialog.dismiss()
+        val hexRow = makeActionPill(
+            badgeText = "#",
+            labelText = hexLabelText,
+            preset = customHexPreset,
+            labelColor = customHexPreset.titleTextColor,
+            isSelectedNow = currentPreset.isCustomHex
+        ) {
             showCustomHexColorDialog(
                 activity = activity,
                 categoryName = categoryName,
                 currentColorKey = currentColorKey,
                 onColorSelected = onColorSelected
             )
+        }.apply {
+            layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                marginStart = halfGutterPx
+            }
         }
 
-        val grid = android.widget.GridLayout(activity).apply {
-            columnCount = 4
-            rowCount = (FavoriteCategoryPalette.CUSTOM_PRESETS.size + 3) / 4
+        val topActionsRow = android.widget.LinearLayout(activity).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
+            addView(defaultRow)
+            addView(hexRow)
         }
 
-        var selectedFocusView: View? = when {
-            currentPreset.isDefault -> defaultRow
-            currentPreset.isCustomHex -> hexRow
-            else -> null
-        }
-        val customPresets = FavoriteCategoryPalette.CUSTOM_PRESETS
-        for (i in customPresets.indices) {
-            val preset = customPresets[i]
-            val isChosen = preset.key == currentPreset.key
-            val swatch = android.widget.LinearLayout(activity).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-                gravity = android.view.Gravity.CENTER
-                isFocusable = true
-                isClickable = true
-                isSelected = isChosen
-                contentDescription = preset.label
-                background = FavoriteCategoryPalette.createCardBackground(activity, preset)
-                setPadding(dp(6), dp(6), dp(6), dp(6))
-                layoutParams = android.widget.GridLayout.LayoutParams().apply {
-                    width = 0
-                    height = dp(56)
-                    columnSpec = android.widget.GridLayout.spec(i % 4, 1f)
-                    rowSpec = android.widget.GridLayout.spec(i / 4)
-                    setMargins(dp(4), dp(4), dp(4), dp(4))
-                }
-            }
-            val tvSample = TextView(activity).apply {
-                text = if (isChosen) "Aa ✓" else "Aa"
-                textSize = 15f
-                gravity = android.view.Gravity.CENTER
-                setTextColor(preset.titleTextColor)
-                setTypeface(grotesk, android.graphics.Typeface.BOLD)
-            }
-            val tvName = TextView(activity).apply {
-                text = preset.label
-                textSize = 9.5f
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                gravity = android.view.Gravity.CENTER
-                setTextColor(preset.titleTextColor)
-                setTypeface(grotesk, android.graphics.Typeface.BOLD)
-            }
-            swatch.addView(tvSample)
-            swatch.addView(tvName)
-            swatch.setOnClickListener {
-                dialog.dismiss()
-                onColorSelected(preset.key)
-            }
-            if (isChosen) selectedFocusView = swatch
-            grid.addView(swatch)
-        }
-
-        val scrollBody = android.widget.LinearLayout(activity).apply {
+        val bodyContainer = android.widget.LinearLayout(activity).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
+            addView(topActionsRow)
         }
-        scrollBody.addView(defaultRow)
-        scrollBody.addView(hexRow)
-        scrollBody.addView(grid)
+
+        val colCount = if (spec.useTwoColumnMenu) 4 else 2
+        val customPresets = FavoriteCategoryPalette.CUSTOM_PRESETS
+        var selectedFocusView: View? = when {
+            currentPreset.isDefault -> defaultRow
+            currentPreset.isCustomHex -> hexRow
+            else -> null
+        }
+
+        val swatchTextSp = when {
+            spec.isMobileLandscape -> 11.5f
+            spec.isTv -> 12f
+            else -> 13f
+        }
+        var index = 0
+        while (index < customPresets.size) {
+            val rowLine = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    topMargin = gutterPx
+                }
+            }
+            for (c in 0 until colCount) {
+                if (index + c < customPresets.size) {
+                    val preset = customPresets[index + c]
+                    val isChosen = preset.key == currentPreset.key
+                    val swatch = android.widget.FrameLayout(activity).apply {
+                        isFocusable = true
+                        isClickable = true
+                        isSelected = isChosen
+                        contentDescription = preset.label
+                        background = FavoriteCategoryPalette.createSwatchBackground(activity, preset)
+                        val padH = px(if (spec.isMobileLandscape) 6f else 10f)
+                        setPadding(padH, 0, padH, 0)
+                        layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                            marginStart = if (c == 0) 0 else halfGutterPx
+                            marginEnd = if (c == colCount - 1) 0 else halfGutterPx
+                        }
+                        com.example.ui.util.FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
+                        com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
+                        com.example.ui.util.FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
+                    }
+                    val tvLabel = TextView(activity).apply {
+                        text = if (isChosen) "✓ ${preset.label}" else preset.label
+                        textSize = swatchTextSp
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        gravity = android.view.Gravity.CENTER
+                        includeFontPadding = false
+                        setTextColor(preset.titleTextColor)
+                        setTypeface(grotesk, android.graphics.Typeface.BOLD)
+                        layoutParams = android.widget.FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            android.view.Gravity.CENTER
+                        )
+                    }
+                    swatch.addView(tvLabel)
+                    swatch.setOnClickListener {
+                        dialog.dismiss()
+                        onColorSelected(preset.key)
+                    }
+                    if (isChosen) selectedFocusView = swatch
+                    rowLine.addView(swatch)
+                } else {
+                    val spacer = View(activity).apply {
+                        layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                            marginStart = if (c == 0) 0 else halfGutterPx
+                            marginEnd = if (c == colCount - 1) 0 else halfGutterPx
+                        }
+                    }
+                    rowLine.addView(spacer)
+                }
+            }
+            bodyContainer.addView(rowLine)
+            index += colCount
+        }
 
         val outerScroll = android.widget.ScrollView(activity).apply {
             isFocusable = false
@@ -510,33 +572,16 @@ internal object FavoriteMenuDialogs {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 1f
-            )
-            addView(scrollBody)
+            ).apply {
+                topMargin = px(spec.headerToContentDp)
+            }
+            addView(bodyContainer)
         }
         root.addView(outerScroll)
 
-        val btnRow = android.widget.LinearLayout(activity).apply {
-            gravity = android.view.Gravity.END
-            setPadding(0, dp(12), 0, 0)
-        }
-        val btnCancel = Button(activity).apply {
-            text = activity.getString(R.string.gemini_btn_cancel)
-            setBackgroundResource(R.drawable.bg_button_secondary)
-            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary))
-            textSize = 12.5f
-            isAllCaps = false
-            setTypeface(grotesk, android.graphics.Typeface.BOLD)
-            isFocusable = true
-            setPadding(dp(16), 0, dp(16), 0)
-            minHeight = dp(44)
-            setOnClickListener { dialog.dismiss() }
-        }
-        btnRow.addView(btnCancel)
-        root.addView(btnRow)
-
         if (activity.isFinishing || activity.isDestroyed) return
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 500, contentView = root)
+        styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), contentView = root)
         (selectedFocusView ?: defaultRow).requestFocus()
     }
 
@@ -546,45 +591,45 @@ internal object FavoriteMenuDialogs {
         currentColorKey: String?,
         onColorSelected: (String?) -> Unit
     ) {
-        val density = activity.resources.displayMetrics.density
-        val dp = { v: Int -> (v * density).toInt() }
+        val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
+        val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
+        val pad = px(spec.paddingDp)
+        val controlH = px(spec.controlHeightDp)
+        val gutterPx = px(spec.gutterDp)
         val grotesk = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk)
+        val unbounded = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded)
         val initialPreset = FavoriteCategoryPalette.resolve(currentColorKey)
         val initialHex = FavoriteCategoryPalette.formatShortHex(initialPreset.cardFillColor)
 
         val root = android.widget.LinearLayout(activity).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_dialog)
-            setPadding(dp(20), dp(18), dp(20), dp(16))
+            setPadding(pad, pad, pad, pad)
         }
 
         val tvTitle = TextView(activity).apply {
             text = activity.getString(R.string.fav_hex_dialog_title)
             setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold))
-            textSize = 16f
-            setTypeface(androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded), android.graphics.Typeface.BOLD)
-        }
-        val tvLabel = TextView(activity).apply {
-            text = activity.getString(R.string.fav_hex_dialog_label)
-            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary))
-            textSize = 12.5f
-            setPadding(0, dp(4), 0, dp(10))
-            setTypeface(grotesk)
+            textSize = spec.formTitleSizeSp
+            letterSpacing = -0.02f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTypeface(unbounded, android.graphics.Typeface.BOLD)
         }
         root.addView(tvTitle)
-        root.addView(tvLabel)
 
         val previewBar = android.widget.FrameLayout(activity).apply {
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(62)
+                controlH + px(if (spec.isMobileLandscape) 8f else 12f)
             ).apply {
-                bottomMargin = dp(12)
+                topMargin = px(spec.headerToContentDp)
+                bottomMargin = px(spec.groupGapDp)
             }
-            setPadding(dp(18), dp(12), dp(18), dp(12))
+            setPadding(px(16f), 0, px(16f), 0)
         }
         val previewText = TextView(activity).apply {
-            textSize = 18.5f
+            textSize = if (spec.isMobileLandscape) 15.5f else 17.5f
             gravity = android.view.Gravity.CENTER
             textAlignment = View.TEXT_ALIGNMENT_CENTER
             maxLines = 1
@@ -601,10 +646,24 @@ internal object FavoriteMenuDialogs {
 
         fun applyPreview(preset: FavoriteCategoryPalette.CategoryColorPreset) {
             previewBar.background = FavoriteCategoryPalette.createCardBackground(activity, preset)
-            previewBar.setPadding(dp(18), dp(12), dp(18), dp(12))
+            previewBar.setPadding(px(16f), 0, px(16f), 0)
             previewText.setTextColor(preset.titleTextColor)
         }
         applyPreview(initialPreset)
+
+        val tvLabel = TextView(activity).apply {
+            text = activity.getString(R.string.fav_hex_dialog_label)
+            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary))
+            textSize = spec.labelSizeSp
+            setTypeface(grotesk, android.graphics.Typeface.BOLD)
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = px(spec.labelToFieldDp)
+            }
+        }
+        root.addView(tvLabel)
 
         val etHex = EditText(activity).apply {
             setText(initialHex)
@@ -612,16 +671,17 @@ internal object FavoriteMenuDialogs {
             hint = activity.getString(R.string.fav_hex_dialog_hint)
             setHintTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_muted))
             setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary))
-            textSize = 15f
+            textSize = spec.rowLabelSizeSp + 1f
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
-            setBackgroundResource(R.drawable.bg_settings_row)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setBackgroundResource(R.drawable.bg_dialog_field)
+            setPadding(px(14f), 0, px(14f), 0)
+            gravity = android.view.Gravity.CENTER_VERTICAL
             isSingleLine = true
             imeOptions = EditorInfo.IME_ACTION_DONE
             filters = arrayOf(android.text.InputFilter.LengthFilter(11))
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
+                controlH
             )
         }
         etHex.addTextChangedListener(object : TextWatcher {
@@ -636,37 +696,51 @@ internal object FavoriteMenuDialogs {
         })
         root.addView(etHex)
 
+        val btnMinW = px(spec.footerBtnMinWidthDp)
         val btnRow = android.widget.LinearLayout(activity).apply {
             gravity = android.view.Gravity.END
-            setPadding(0, dp(14), 0, 0)
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = px(spec.footerTopGapDp)
+            }
         }
         val btnCancel = Button(activity).apply {
             text = activity.getString(R.string.gemini_btn_cancel)
             setBackgroundResource(R.drawable.bg_button_secondary)
             setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary))
-            textSize = 12.5f
+            textSize = spec.buttonTextSizeSp
             isAllCaps = false
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
             isFocusable = true
-            setPadding(dp(16), 0, dp(16), 0)
-            minHeight = dp(44)
+            minimumWidth = btnMinW
+            minWidth = btnMinW
+            setPadding(px(16f), 0, px(16f), 0)
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                controlH
+            )
+            com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
         }
         val btnSave = Button(activity).apply {
             text = activity.getString(R.string.action_save)
             setBackgroundResource(R.drawable.bg_button)
             setTextColor(0xFF121212.toInt())
-            textSize = 12.5f
+            textSize = spec.buttonTextSizeSp
             isAllCaps = false
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
             isFocusable = true
-            setPadding(dp(18), 0, dp(18), 0)
-            minHeight = dp(44)
+            minimumWidth = btnMinW
+            minWidth = btnMinW
+            setPadding(px(16f), 0, px(16f), 0)
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                dp(44)
+                controlH
             ).apply {
-                marginStart = dp(10)
+                marginStart = gutterPx
             }
+            com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
         }
         btnRow.addView(btnCancel)
         btnRow.addView(btnSave)
@@ -706,7 +780,7 @@ internal object FavoriteMenuDialogs {
         btnSave.setOnClickListener { submit() }
 
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 460, adjustResize = true)
+        styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), adjustResize = true, contentView = root)
         etHex.requestFocus()
     }
 

@@ -181,8 +181,11 @@ class CategoryAdapter(
                     textContainerLp?.marginEnd = 0
                     tvName.gravity = android.view.Gravity.CENTER
                     tvName.textAlignment = View.TEXT_ALIGNMENT_CENTER
-                    tvName.textSize = 15.5f
-                    tvName.setTextColor(0xFFFFE58F.toInt())
+                    tvName.textSize = 17.5f
+                    tvName.letterSpacing = 0.02f
+                    tvName.setTextColor(0xFFFBF7EB.toInt())
+                    tvName.paint.style = android.graphics.Paint.Style.FILL_AND_STROKE
+                    tvName.paint.strokeWidth = 0.30f * density
                 } else {
                     ivIcon.visibility = View.VISIBLE
                     ivIcon.setImageResource(R.drawable.ic_nav_playlists)
@@ -191,7 +194,10 @@ class CategoryAdapter(
                     tvName.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
                     tvName.textAlignment = View.TEXT_ALIGNMENT_GRAVITY
                     tvName.textSize = 14f
+                    tvName.letterSpacing = 0f
                     tvName.setTextColor(androidx.core.content.ContextCompat.getColor(itemView.context, R.color.zen_text_primary))
+                    tvName.paint.style = android.graphics.Paint.Style.FILL
+                    tvName.paint.strokeWidth = 0f
                 }
             }
 

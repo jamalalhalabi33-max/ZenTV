@@ -162,9 +162,6 @@ internal object ZenDialogSpec {
     fun opticalIconScale(iconRes: Int): Float = when (iconRes) {
         R.drawable.ic_nav_favorites -> 0.84f
         R.drawable.ic_star_filled -> 0.90f
-        R.drawable.ic_image_edit,
-        R.drawable.ic_palette,
-        R.drawable.ic_copy_link -> 0.94f
         else -> 1.0f
     }
 

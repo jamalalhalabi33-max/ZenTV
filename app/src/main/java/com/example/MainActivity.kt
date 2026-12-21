@@ -5703,14 +5703,19 @@ class MainActivity : FragmentActivity() {
                 if (homeMode == HomeMode.STALKER && stalkerController.level > 0) {
                     setPaddingIfChanged(contentTopBar, 0, 0, 0, dpToPx(4f))
                     if (llMainTitleGroup.visibility != View.VISIBLE) llMainTitleGroup.visibility = View.VISIBLE
-                    if (tvMainTitle.visibility != View.VISIBLE) tvMainTitle.visibility = View.VISIBLE
                     setMainTitleSizeSp(if (!isTv && screenWidthDp < 480) 16f else 18f)
                     val title = stalkerController.getTopBarTitle()
-                    if (ArabicTypography.containsArabic(title)) {
-                        ArabicTypography.setText(tvMainTitle, title, bold = true)
+                    if (title.isBlank()) {
+                        if (tvMainTitle.visibility != View.GONE) tvMainTitle.visibility = View.GONE
+                        if (!tvMainTitle.text.isNullOrEmpty()) tvMainTitle.text = ""
                     } else {
-                        if (tvMainTitle.typeface !== unboundedRegular) tvMainTitle.typeface = unboundedRegular
-                        if (tvMainTitle.text?.toString() != title) tvMainTitle.text = title
+                        if (tvMainTitle.visibility != View.VISIBLE) tvMainTitle.visibility = View.VISIBLE
+                        if (ArabicTypography.containsArabic(title)) {
+                            ArabicTypography.setText(tvMainTitle, title, bold = true)
+                        } else {
+                            if (tvMainTitle.typeface !== unboundedRegular) tvMainTitle.typeface = unboundedRegular
+                            if (tvMainTitle.text?.toString() != title) tvMainTitle.text = title
+                        }
                     }
                     val crumb = stalkerController.getBreadcrumbLabel()
                     if (tvBreadcrumb.text?.toString() != crumb) tvBreadcrumb.text = crumb

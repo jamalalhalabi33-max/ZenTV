@@ -539,6 +539,33 @@ object FavoriteCategoryPalette {
         }
     }
 
+    /**
+     * Compact pill background for color picker swatches matching the Obsidian Gold dialog system
+     * (crisp 1.5dp resting border, 2.5dp focused/selected border, 10dp corners).
+     */
+    fun createSwatchBackground(context: Context, preset: CategoryColorPreset): Drawable {
+        val density = context.resources.displayMetrics.density
+        val radiusPx = 10f * density
+        val focusStrokePx = (2.5f * density).toInt().coerceAtLeast(2)
+        val selStrokePx = (2.2f * density).toInt().coerceAtLeast(2)
+        val normStrokePx = (1.5f * density).toInt().coerceAtLeast(1)
+
+        fun pill(@ColorInt fill: Int, @ColorInt stroke: Int, strokeW: Int): GradientDrawable =
+            GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = radiusPx
+                setColor(fill)
+                setStroke(strokeW, stroke)
+            }
+
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), pill(preset.cardFocusedFillColor, preset.cardFocusBorderColor, focusStrokePx))
+            addState(intArrayOf(android.R.attr.state_pressed), pill(preset.cardFocusedFillColor, preset.cardFocusBorderColor, focusStrokePx))
+            addState(intArrayOf(android.R.attr.state_selected), pill(preset.cardFocusedFillColor, preset.cardFocusBorderColor, selStrokePx))
+            addState(StateSet.WILD_CARD, pill(preset.cardFillColor, preset.cardStrokeColor, normStrokePx))
+        }
+    }
+
     fun createBadgeBackground(context: Context, preset: CategoryColorPreset): Drawable {
         val density = context.resources.displayMetrics.density
         val cacheKey = "${preset.key ?: "default"}:${(density * 100).toInt()}"

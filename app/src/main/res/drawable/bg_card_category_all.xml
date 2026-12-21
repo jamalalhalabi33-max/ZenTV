@@ -1,28 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
+<selector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:dither="true">
     <item android:state_focused="true">
         <shape android:shape="rectangle">
-            <solid android:color="#5E4B19" />
+            <gradient
+                android:angle="135"
+                android:startColor="#7D5E13"
+                android:centerColor="#A37D1E"
+                android:endColor="#5E460D"
+                android:type="linear" />
             <corners android:radius="12dp" />
-            <stroke android:width="2.5dp" android:color="#FFE074" />
+            <stroke android:width="2.5dp" android:color="#FFE88A" />
         </shape>
     </item>
     <item android:state_pressed="true">
         <shape android:shape="rectangle">
-            <solid android:color="#6B551D" />
+            <gradient
+                android:angle="135"
+                android:startColor="#8C6A16"
+                android:centerColor="#B58C24"
+                android:endColor="#6B5010"
+                android:type="linear" />
             <corners android:radius="12dp" />
-            <stroke android:width="2.5dp" android:color="#FFE074" />
+            <stroke android:width="2.5dp" android:color="#FFE88A" />
         </shape>
     </item>
     <item>
         <shape android:shape="rectangle">
             <gradient
                 android:angle="135"
-                android:startColor="#4A3B14"
-                android:endColor="#2E250E"
+                android:startColor="#5C440C"
+                android:centerColor="#846416"
+                android:endColor="#463308"
                 android:type="linear" />
             <corners android:radius="12dp" />
-            <stroke android:width="1.5dp" android:color="#C9A233" />
+            <stroke android:width="1.5dp" android:color="#E0B947" />
         </shape>
     </item>
 </selector>

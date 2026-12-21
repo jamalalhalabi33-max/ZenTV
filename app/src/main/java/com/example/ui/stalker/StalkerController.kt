@@ -504,7 +504,7 @@ class StalkerController(
         return when (level) {
             0 -> activity.getString(if (unifiedHomeMode) R.string.nav_home else R.string.nav_stalker)
             1 -> portalName
-            2 -> "$portalName • ${activeMediaType.label}"
+            2 -> ""
             3 -> activeCategory?.title ?: activity.getString(R.string.category_all)
             4 -> activeShow?.name ?: portalName
             else -> activeSeason?.name ?: activeShow?.name ?: portalName
