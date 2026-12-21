@@ -5,11 +5,11 @@ import android.content.Context
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import com.example.R
 import com.example.ui.util.FocusUtils
-import com.example.ui.util.MobileScreenHelper
 import com.example.ui.util.ZenMotion
 
 class AddSourceTypeDialog(
@@ -23,11 +23,14 @@ class AddSourceTypeDialog(
         clipChildren = false
         clipToPadding = false
     }
+    private val rootView: View
     private val btnM3u: View
+    private val btnStalker: View
     private var transitioning = false
 
     init {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_add_source_type, hostContainer, false)
+        rootView = view
         hostContainer.addView(
             view,
             ViewGroup.LayoutParams(
@@ -38,18 +41,14 @@ class AddSourceTypeDialog(
         dialog.setContentView(hostContainer)
 
         btnM3u = view.findViewById(R.id.btn_source_type_m3u)
-        val btnStalker: View = view.findViewById(R.id.btn_source_type_stalker)
-        val btnCancel: Button = view.findViewById(R.id.btn_source_type_cancel)
+        btnStalker = view.findViewById(R.id.btn_source_type_stalker)
 
         FocusUtils.applyFocusHighlight(btnM3u, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnM3u)
-        FocusUtils.applyDpadPressFeedback(btnM3u, pressFactor = 0.96f)
+        FocusUtils.applyPressFeedback(btnM3u, pressScale = 0.97f)
+        FocusUtils.applyDpadPressFeedback(btnM3u, pressFactor = 0.97f)
         FocusUtils.applyFocusHighlight(btnStalker, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnStalker)
-        FocusUtils.applyDpadPressFeedback(btnStalker, pressFactor = 0.96f)
-        FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnCancel)
-        FocusUtils.applyDpadPressFeedback(btnCancel, pressFactor = 0.95f)
+        FocusUtils.applyPressFeedback(btnStalker, pressScale = 0.97f)
+        FocusUtils.applyDpadPressFeedback(btnStalker, pressFactor = 0.97f)
 
         var chosen = false
         btnM3u.setOnClickListener {
@@ -64,72 +63,87 @@ class AddSourceTypeDialog(
             chosen = true
             onSelectStalker(dialog, hostContainer)
         }
-        btnCancel.setOnClickListener {
-            if (transitioning) return@setOnClickListener
-            transitioning = true
-            ZenMotion.dismissDialogSmooth(dialog)
-        }
         dialog.setOnDismissListener {
             if (!chosen) onCancelled()
         }
     }
 
-    fun show() {
-        val isMobileLandscape = !MobileScreenHelper.isTelevisionDevice(context) && !MobileScreenHelper.isPortrait(context)
-        if (isMobileLandscape) {
-            applyMobileLandscapeLayout()
+    private fun applySpec() {
+        val m = ZenDialogSpec.of(context)
+        val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
+        val pad = px(m.paddingDp)
+        val gutter = px(m.gutterDp)
+        val halfGutter = gutter / 2
+        val cardH = px(m.sourceCardHeightDp)
+        val cardPad = px(m.sourceCardPadDp)
+        val iconSize = px(m.sourceCardIconSizeDp)
+        val iconPad = px(m.sourceCardIconPadDp)
+
+        rootView.findViewById<LinearLayout>(R.id.ll_dialog_source_type_content)?.setPadding(pad, pad, pad, pad)
+        rootView.findViewById<TextView>(R.id.tv_source_type_title)?.textSize = m.formTitleSizeSp
+        rootView.findViewById<TextView>(R.id.tv_source_type_subtitle)?.visibility = View.GONE
+
+        val optionsRow = rootView.findViewById<LinearLayout>(R.id.ll_source_type_options)
+        optionsRow?.apply {
+            orientation = if (m.isPortrait) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            isBaselineAligned = false
+            (layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.headerToContentDp)
         }
+
+        btnM3u.setPadding(cardPad, cardPad, cardPad, cardPad)
+        btnStalker.setPadding(cardPad, cardPad, cardPad, cardPad)
+
+        listOf(
+            R.id.fl_source_m3u_icon_box,
+            R.id.fl_source_stalker_icon_box
+        ).forEach { id ->
+            rootView.findViewById<View>(id)?.let { box ->
+                box.layoutParams = box.layoutParams.apply {
+                    width = iconSize
+                    height = iconSize
+                }
+                box.setPadding(iconPad, iconPad, iconPad, iconPad)
+            }
+        }
+        listOf(
+            R.id.tv_source_m3u_title,
+            R.id.tv_source_stalker_title
+        ).forEach { id ->
+            rootView.findViewById<TextView>(id)?.apply {
+                textSize = m.sourceCardTitleSizeSp
+                (layoutParams as? ViewGroup.MarginLayoutParams)?.marginStart = px(if (m.isMobileLandscape) 11f else 12f)
+            }
+        }
+
+        if (m.isPortrait) {
+            btnM3u.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH)
+            btnStalker.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH).apply {
+                topMargin = gutter
+            }
+        } else {
+            btnM3u.layoutParams = LinearLayout.LayoutParams(0, cardH, 1f).apply {
+                marginEnd = halfGutter
+            }
+            btnStalker.layoutParams = LinearLayout.LayoutParams(0, cardH, 1f).apply {
+                marginStart = halfGutter
+            }
+        }
+    }
+
+    fun show() {
+        applySpec()
+        val m = ZenDialogSpec.of(context)
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
-            MobileScreenHelper.applyImmersiveFullscreen(window, context)
-            val dm = context.resources.displayMetrics
-            val maxW = if (isMobileLandscape) 640 else 480
-            val targetWidth = minOf((maxW * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
-            window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            ZenDialogSpec.applyWindowBounds(
+                context = context,
+                window = window,
+                maxWidthDp = m.maxWidthDp,
+                forFormInput = false,
+                contentView = hostContainer
+            )
         }
         btnM3u.post { btnM3u.requestFocus() }
-    }
-
-    private fun applyMobileLandscapeLayout() {
-        val content = hostContainer.getChildAt(0) as? android.widget.LinearLayout ?: return
-        val density = context.resources.displayMetrics.density
-        val dp: (Float) -> Int = { (it * density + 0.5f).toInt() }
-        val btnStalker = content.findViewById<View>(R.id.btn_source_type_stalker) ?: return
-        val btnCancel = content.findViewById<Button>(R.id.btn_source_type_cancel) ?: return
-        content.setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
-        (content.getChildAt(0) as? android.widget.TextView)?.textSize = 15.5f
-        (content.getChildAt(1)?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = dp(2f)
-
-        val insertIdx = content.indexOfChild(btnM3u)
-        content.removeView(btnM3u)
-        content.removeView(btnStalker)
-        val row = android.widget.LinearLayout(context).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10f) }
-        }
-        btnM3u.layoutParams = android.widget.LinearLayout.LayoutParams(
-            0,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            1f
-        ).apply { marginEnd = dp(6f) }
-        btnStalker.layoutParams = android.widget.LinearLayout.LayoutParams(
-            0,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            1f
-        ).apply { marginStart = dp(6f) }
-        btnM3u.minimumHeight = dp(58f)
-        btnStalker.minimumHeight = dp(58f)
-        btnM3u.setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
-        btnStalker.setPadding(dp(10f), dp(8f), dp(10f), dp(8f))
-        row.addView(btnM3u)
-        row.addView(btnStalker)
-        content.addView(row, insertIdx)
-
-        ((btnCancel.parent as? View)?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = dp(10f)
-        (btnCancel.layoutParams as? ViewGroup.MarginLayoutParams)?.height = dp(42f)
     }
 }

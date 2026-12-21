@@ -617,47 +617,64 @@
                     android:id="@+id/layout_playlist_empty"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:gravity="center"
+                    android:gravity="center_horizontal"
                     android:orientation="vertical"
                     android:padding="24dp">
 
                     <FrameLayout
-                        android:layout_width="72dp"
-                        android:layout_height="72dp"
-                        android:background="@drawable/bg_settings_icon_box">
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1">
 
-                        <ImageView
-                            android:layout_width="38dp"
-                            android:layout_height="38dp"
-                            android:layout_gravity="center"
-                            android:contentDescription="@string/nav_home"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_nav_home"
-                            android:tint="@color/zen_gold"
-                        tools:ignore="UseAppTint" />
+                        <FrameLayout
+                            android:id="@+id/fl_playlist_empty_icon_box"
+                            android:layout_width="72dp"
+                            android:layout_height="72dp"
+                            android:layout_gravity="bottom|center_horizontal"
+                            android:background="@drawable/bg_settings_icon_box">
+
+                            <ImageView
+                                android:layout_width="38dp"
+                                android:layout_height="38dp"
+                                android:layout_gravity="center"
+                                android:contentDescription="@string/nav_home"
+                                android:scaleType="fitCenter"
+                                android:src="@drawable/ic_nav_home"
+                                android:tint="@color/zen_gold"
+                                tools:ignore="UseAppTint" />
+                        </FrameLayout>
                     </FrameLayout>
 
-                    <TextView
-                        android:id="@+id/tv_playlist_empty"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="16dp"
-                        android:fontFamily="@font/unbounded"
-                        android:text="@string/empty_home_title"
-                        android:textColor="@color/zen_text_primary"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical">
 
-                    <TextView
-                        android:id="@+id/tv_playlist_empty_sub"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:gravity="center"
-                        android:maxWidth="360dp"
-                        android:text="@string/empty_home_sub"
-                        android:textColor="@color/zen_text_secondary"
-                        android:textSize="13sp" />
+                        <TextView
+                            android:id="@+id/tv_playlist_empty"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="16dp"
+                            android:fontFamily="@font/unbounded"
+                            android:gravity="center"
+                            android:text="@string/empty_home_title"
+                            android:textColor="@color/zen_text_primary"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tv_playlist_empty_sub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:gravity="center"
+                            android:maxWidth="360dp"
+                            android:text="@string/empty_home_sub"
+                            android:textColor="@color/zen_text_secondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <androidx.recyclerview.widget.RecyclerView
@@ -743,48 +760,64 @@
                     android:id="@+id/layout_favorites_empty"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:gravity="center"
+                    android:gravity="center_horizontal"
                     android:orientation="vertical"
                     android:padding="24dp">
 
                     <FrameLayout
-                        android:layout_width="72dp"
-                        android:layout_height="72dp"
-                        android:background="@drawable/bg_settings_icon_box">
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1">
 
-                        <ImageView
-                            android:layout_width="38dp"
-                            android:layout_height="38dp"
-                            android:layout_gravity="center"
-                            android:contentDescription="@string/nav_favorites"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_nav_favorites"
-                            android:tint="@color/zen_gold"
-                        tools:ignore="UseAppTint" />
+                        <FrameLayout
+                            android:id="@+id/fl_favorites_empty_icon_box"
+                            android:layout_width="72dp"
+                            android:layout_height="72dp"
+                            android:layout_gravity="bottom|center_horizontal"
+                            android:background="@drawable/bg_settings_icon_box">
+
+                            <ImageView
+                                android:layout_width="38dp"
+                                android:layout_height="38dp"
+                                android:layout_gravity="center"
+                                android:contentDescription="@string/nav_favorites"
+                                android:scaleType="fitCenter"
+                                android:src="@drawable/ic_nav_favorites"
+                                android:tint="@color/zen_gold"
+                                tools:ignore="UseAppTint" />
+                        </FrameLayout>
                     </FrameLayout>
 
-                    <TextView
-                        android:id="@+id/tv_favorites_empty"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="16dp"
-                        android:fontFamily="@font/unbounded"
-                        android:gravity="center"
-                        android:text="@string/empty_favorites_title"
-                        android:textColor="@color/zen_text_primary"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical">
 
-                    <TextView
-                        android:id="@+id/tv_favorites_empty_sub"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:gravity="center"
-                        android:maxWidth="360dp"
-                        android:text="@string/empty_favorites_sub"
-                        android:textColor="@color/zen_text_secondary"
-                        android:textSize="13sp" />
+                        <TextView
+                            android:id="@+id/tv_favorites_empty"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="16dp"
+                            android:fontFamily="@font/unbounded"
+                            android:gravity="center"
+                            android:text="@string/empty_favorites_title"
+                            android:textColor="@color/zen_text_primary"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tv_favorites_empty_sub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:gravity="center"
+                            android:maxWidth="360dp"
+                            android:text="@string/empty_favorites_sub"
+                            android:textColor="@color/zen_text_secondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <androidx.recyclerview.widget.RecyclerView
@@ -835,48 +868,64 @@
                     android:id="@+id/layout_matches_empty"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:gravity="center"
+                    android:gravity="center_horizontal"
                     android:orientation="vertical"
                     android:padding="24dp">
 
                     <FrameLayout
-                        android:layout_width="72dp"
-                        android:layout_height="72dp"
-                        android:background="@drawable/bg_settings_icon_box">
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1">
 
-                        <ImageView
-                            android:layout_width="38dp"
-                            android:layout_height="38dp"
-                            android:layout_gravity="center"
-                            android:contentDescription="@string/nav_matches"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_nav_matches"
-                            android:tint="@color/zen_gold"
-                        tools:ignore="UseAppTint" />
+                        <FrameLayout
+                            android:id="@+id/fl_matches_empty_icon_box"
+                            android:layout_width="72dp"
+                            android:layout_height="72dp"
+                            android:layout_gravity="bottom|center_horizontal"
+                            android:background="@drawable/bg_settings_icon_box">
+
+                            <ImageView
+                                android:layout_width="38dp"
+                                android:layout_height="38dp"
+                                android:layout_gravity="center"
+                                android:contentDescription="@string/nav_matches"
+                                android:scaleType="fitCenter"
+                                android:src="@drawable/ic_nav_matches"
+                                android:tint="@color/zen_gold"
+                                tools:ignore="UseAppTint" />
+                        </FrameLayout>
                     </FrameLayout>
 
-                    <TextView
-                        android:id="@+id/tv_matches_empty"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="16dp"
-                        android:fontFamily="@font/unbounded"
-                        android:gravity="center"
-                        android:text="@string/match_empty"
-                        android:textColor="@color/zen_text_primary"
-                        android:textSize="16sp"
-                        android:textStyle="bold" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical">
 
-                    <TextView
-                        android:id="@+id/tv_matches_empty_sub"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:gravity="center"
-                        android:maxWidth="360dp"
-                        android:text="@string/match_empty_sub"
-                        android:textColor="@color/zen_text_secondary"
-                        android:textSize="13sp" />
+                        <TextView
+                            android:id="@+id/tv_matches_empty"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="16dp"
+                            android:fontFamily="@font/unbounded"
+                            android:gravity="center"
+                            android:text="@string/match_empty"
+                            android:textColor="@color/zen_text_primary"
+                            android:textSize="16sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tv_matches_empty_sub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:gravity="center"
+                            android:maxWidth="360dp"
+                            android:text="@string/match_empty_sub"
+                            android:textColor="@color/zen_text_secondary"
+                            android:textSize="13sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
                 <androidx.recyclerview.widget.RecyclerView
@@ -895,31 +944,40 @@
                     android:id="@+id/layout_matches_skeleton"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
-                    android:gravity="center"
+                    android:gravity="center_horizontal"
                     android:orientation="vertical"
                     android:padding="24dp"
                     android:visibility="gone">
 
                     <FrameLayout
-                        android:layout_width="72dp"
-                        android:layout_height="72dp"
-                        android:background="@drawable/bg_settings_icon_box">
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1">
 
-                        <ImageView
-                            android:id="@+id/iv_matches_loading_ball"
-                            android:layout_width="38dp"
-                            android:layout_height="38dp"
-                            android:layout_gravity="center"
-                            android:contentDescription="@string/nav_matches"
-                            android:scaleType="fitCenter"
-                            android:src="@drawable/ic_nav_matches"
-                            android:tint="@color/zen_gold"
-                            tools:ignore="UseAppTint" />
+                        <FrameLayout
+                            android:id="@+id/fl_matches_loading_icon_box"
+                            android:layout_width="72dp"
+                            android:layout_height="72dp"
+                            android:layout_gravity="bottom|center_horizontal"
+                            android:background="@drawable/bg_settings_icon_box">
+
+                            <ImageView
+                                android:id="@+id/iv_matches_loading_ball"
+                                android:layout_width="38dp"
+                                android:layout_height="38dp"
+                                android:layout_gravity="center"
+                                android:contentDescription="@string/nav_matches"
+                                android:scaleType="fitCenter"
+                                android:src="@drawable/ic_nav_matches"
+                                android:tint="@color/zen_gold"
+                                tools:ignore="UseAppTint" />
+                        </FrameLayout>
                     </FrameLayout>
 
                     <Space
-                        android:layout_width="1dp"
-                        android:layout_height="62dp" />
+                        android:layout_width="match_parent"
+                        android:layout_height="0dp"
+                        android:layout_weight="1" />
                 </LinearLayout>
             </FrameLayout>
 

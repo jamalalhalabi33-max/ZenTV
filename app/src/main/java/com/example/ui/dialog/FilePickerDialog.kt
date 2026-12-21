@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -28,6 +29,7 @@ class FilePickerDialog(
     private val context: Context,
     private val hostDialog: Dialog? = null,
     private val hostContainer: ViewGroup? = null,
+    private val onCancelled: (() -> Unit)? = null,
     private val onFileSelected: (File) -> Unit
 ) {
 
@@ -57,6 +59,7 @@ class FilePickerDialog(
     private val dialog: Dialog = hostDialog ?: Dialog(context, R.style.Theme_ZenTV_Dialog)
     private val rootView: View
     private var dismissing = false
+    private var activeInHost = false
     private var currentDir: File
     private val adapter = FilePickerAdapter { file ->
         if (file.isDirectory) {
@@ -64,6 +67,8 @@ class FilePickerDialog(
         } else {
             if (dismissing) return@FilePickerAdapter
             dismissing = true
+            activeInHost = false
+            dialog.setOnKeyListener(null)
             ZenMotion.dismissDialogSmooth(dialog) {
                 onFileSelected(file)
             }
@@ -99,9 +104,7 @@ class FilePickerDialog(
         FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 2f)
 
         btnCancel.setOnClickListener {
-            if (dismissing) return@setOnClickListener
-            dismissing = true
-            ZenMotion.dismissDialogSmooth(dialog)
+            handleCancel()
         }
 
         btnUp.setOnClickListener {
@@ -138,6 +141,23 @@ class FilePickerDialog(
         }
     }
 
+    private fun handleCancel() {
+        if (dismissing) return
+        dismissing = true
+        activeInHost = false
+        dialog.setOnKeyListener(null)
+        val callback = onCancelled
+        if (callback != null && hostContainer != null && dialog.isShowing) {
+            callback()
+        } else if (callback != null) {
+            ZenMotion.dismissDialogSmooth(dialog) {
+                callback()
+            }
+        } else {
+            ZenMotion.dismissDialogSmooth(dialog)
+        }
+    }
+
     fun show() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             val readPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -149,9 +169,26 @@ class FilePickerDialog(
                 )
             }
         }
+        val m = ZenDialogSpec.of(context)
         val dm = context.resources.displayMetrics
-        val targetWidth = minOf((560 * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
-        val targetHeight = minOf((460 * dm.density).toInt(), (dm.heightPixels * 0.85f).toInt())
+        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp)
+        val desiredH = ZenDialogSpec.dp(context, if (m.isMobileLandscape) 310f else 420f)
+        val targetHeight = minOf(desiredH, (dm.heightPixels * 0.85f).toInt())
+
+        activeInHost = true
+        if (onCancelled != null) {
+            dialog.setOnKeyListener { _, keyCode, event ->
+                if (activeInHost && keyCode == KeyEvent.KEYCODE_BACK) {
+                    if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+                        handleCancel()
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+
         if (hostContainer != null && dialog.isShowing) {
             dialog.window?.let { window ->
                 MobileScreenHelper.applyImmersiveFullscreen(window, context)

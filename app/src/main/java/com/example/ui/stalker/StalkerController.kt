@@ -3841,14 +3841,12 @@ class StalkerController(
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
-            window.setBackgroundDrawableResource(android.R.color.transparent)
-            window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-            MobileScreenHelper.applyImmersiveFullscreen(window, activity)
-            val dm = activity.resources.displayMetrics
-            val isMobileLandscape = !MobileScreenHelper.isTelevisionDevice(activity) && !MobileScreenHelper.isPortrait(activity)
-            val maxW = if (isMobileLandscape) 520 else 460
-            val targetWidth = minOf((maxW * dm.density).toInt(), (dm.widthPixels * 0.90f).toInt())
-            window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
+                context = activity,
+                window = window,
+                forFormInput = true,
+                contentView = dialogView
+            )
         }
         etName.requestFocus()
     }

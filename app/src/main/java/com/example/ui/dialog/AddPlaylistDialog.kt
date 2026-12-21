@@ -7,19 +7,21 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import com.example.R
 import com.example.ui.util.FocusUtils
-import com.example.ui.util.MobileScreenHelper
 import com.example.ui.util.ZenMotion
 import java.io.File
 
 class AddPlaylistDialog(
     private val context: Context,
+    private val initialUrl: String = "",
+    private val initialName: String = "",
     private val hostDialog: Dialog? = null,
     private val hostContainer: ViewGroup? = null,
     private val onAddUrl: (name: String, url: String) -> Unit,
@@ -28,7 +30,9 @@ class AddPlaylistDialog(
 
     private val dialog: Dialog = hostDialog ?: Dialog(context, R.style.Theme_ZenTV_Dialog)
     private val rootView: View
+    private val etName: EditText
     private val etUrl: EditText
+    private val btnBrowse: Button
     private var dismissing = false
 
     init {
@@ -38,26 +42,29 @@ class AddPlaylistDialog(
             dialog.setContentView(view)
         }
 
-        val etName: EditText = view.findViewById(R.id.et_dialog_playlist_name)
+        etName = view.findViewById(R.id.et_dialog_playlist_name)
         etUrl = view.findViewById(R.id.et_dialog_playlist_url)
-        val btnBrowse: Button = view.findViewById(R.id.btn_dialog_browse_file)
+        btnBrowse = view.findViewById(R.id.btn_dialog_browse_file)
         val btnCancel: Button = view.findViewById(R.id.btn_dialog_cancel)
         val btnAddUrl: Button = view.findViewById(R.id.btn_dialog_add_url)
 
+        if (initialUrl.isNotEmpty()) etUrl.setText(initialUrl)
+        if (initialName.isNotEmpty()) etName.setText(initialName)
+
         FocusUtils.applyFocusHighlight(btnBrowse, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnBrowse)
-        FocusUtils.applyDpadPressFeedback(btnBrowse, pressFactor = 0.96f)
+        FocusUtils.applyPressFeedback(btnBrowse, pressScale = 0.97f)
+        FocusUtils.applyDpadPressFeedback(btnBrowse, pressFactor = 0.97f)
         FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnCancel)
-        FocusUtils.applyDpadPressFeedback(btnCancel, pressFactor = 0.95f)
+        FocusUtils.applyPressFeedback(btnCancel, pressScale = 0.97f)
+        FocusUtils.applyDpadPressFeedback(btnCancel, pressFactor = 0.96f)
         FocusUtils.applyFocusHighlight(btnAddUrl, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnAddUrl)
-        FocusUtils.applyDpadPressFeedback(btnAddUrl, pressFactor = 0.95f)
+        FocusUtils.applyPressFeedback(btnAddUrl, pressScale = 0.97f)
+        FocusUtils.applyDpadPressFeedback(btnAddUrl, pressFactor = 0.96f)
 
         wireFieldNavigation(etUrl, upTarget = btnAddUrl, downTarget = etName) {
             etName.requestFocus()
         }
-        wireFieldNavigation(etName, upTarget = etUrl, downTarget = btnBrowse) {
+        wireFieldNavigation(etName, upTarget = etUrl, downTarget = btnAddUrl) {
             hideKeyboard(etName)
             btnAddUrl.requestFocus()
         }
@@ -98,11 +105,26 @@ class AddPlaylistDialog(
             if (dismissing) return@setOnClickListener
             dismissing = true
             hideKeyboard(btnBrowse)
+            val savedUrl = etUrl.text.toString()
+            val savedName = etName.text.toString()
             val openPicker: (Dialog?, ViewGroup?) -> Unit = { d, c ->
                 FilePickerDialog(
                     context = context,
                     hostDialog = d,
-                    hostContainer = c
+                    hostContainer = c,
+                    onCancelled = {
+                        if (c != null && d != null && d.isShowing) {
+                            returnFromFilePicker()
+                        } else {
+                            AddPlaylistDialog(
+                                context = context,
+                                initialUrl = savedUrl,
+                                initialName = savedName,
+                                onAddUrl = onAddUrl,
+                                onAddFile = onAddFile
+                            ).show()
+                        }
+                    }
                 ) { selectedFile ->
                     val name = etName.text.toString().trim().ifEmpty {
                         selectedFile.nameWithoutExtension.ifEmpty { "Playlist" }
@@ -116,6 +138,116 @@ class AddPlaylistDialog(
                 ZenMotion.dismissDialogSmooth(dialog) {
                     openPicker(null, null)
                 }
+            }
+        }
+    }
+
+    private fun returnFromFilePicker() {
+        dismissing = false
+        applySpec(rootView)
+        val m = ZenDialogSpec.of(context)
+        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp)
+        val maxHeight = (context.resources.displayMetrics.heightPixels * 0.90f).toInt()
+        dialog.window?.let { window ->
+            ZenDialogSpec.applyWindowBounds(
+                context = context,
+                window = window,
+                maxWidthDp = m.maxWidthDp,
+                forFormInput = true,
+                contentView = rootView
+            )
+        }
+        if (hostContainer != null && dialog.isShowing) {
+            ZenMotion.swapDialogContent(
+                dialog = dialog,
+                hostContainer = hostContainer,
+                newContent = rootView,
+                targetWidth = targetWidth,
+                targetHeight = ViewGroup.LayoutParams.WRAP_CONTENT,
+                maxHeight = maxHeight,
+                focusTarget = btnBrowse,
+                forward = false
+            )
+        }
+    }
+
+    private fun applySpec(root: View) {
+        val m = ZenDialogSpec.of(context)
+        val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
+        val pad = px(m.paddingDp)
+        val ctrlH = px(m.controlHeightDp)
+        val gutter = px(m.gutterDp)
+        val halfGutter = gutter / 2
+        val labelGap = px(m.labelToFieldDp)
+        val groupGap = px(m.groupGapDp)
+        val btnMinW = px(m.footerBtnMinWidthDp)
+
+        root.findViewById<LinearLayout>(R.id.ll_dialog_add_playlist_content)?.setPadding(pad, pad, pad, pad)
+        root.findViewById<TextView>(R.id.tv_dialog_playlist_title)?.textSize = m.formTitleSizeSp
+        root.findViewById<TextView>(R.id.tv_dialog_playlist_subtitle)?.visibility = View.GONE
+
+        root.findViewById<TextView>(R.id.tv_dialog_playlist_url_label)?.apply {
+            textSize = m.labelSizeSp
+            (layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.headerToContentDp)
+        }
+        etUrl.layoutParams = (etUrl.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+            topMargin = labelGap
+            height = ctrlH
+        }
+
+        val pairRow = root.findViewById<LinearLayout>(R.id.ll_dialog_playlist_pair_row)
+        val nameCol = root.findViewById<LinearLayout>(R.id.ll_dialog_playlist_name_col)
+        val fileCol = root.findViewById<LinearLayout>(R.id.ll_dialog_playlist_file_col)
+        pairRow?.apply {
+            orientation = if (m.isPortrait) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            (layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = groupGap
+        }
+        if (m.isPortrait) {
+            nameCol?.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            fileCol?.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = groupGap
+            }
+        } else {
+            nameCol?.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = halfGutter
+            }
+            fileCol?.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = halfGutter
+            }
+        }
+
+        root.findViewById<TextView>(R.id.tv_dialog_playlist_name_label)?.textSize = m.labelSizeSp
+        root.findViewById<TextView>(R.id.tv_dialog_playlist_file_label)?.textSize = m.labelSizeSp
+        root.findViewById<EditText>(R.id.et_dialog_playlist_name)?.let { f ->
+            f.layoutParams = (f.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                topMargin = labelGap
+                height = ctrlH
+            }
+        }
+        root.findViewById<Button>(R.id.btn_dialog_browse_file)?.let { b ->
+            b.textSize = m.buttonTextSizeSp
+            b.layoutParams = (b.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                topMargin = labelGap
+                height = ctrlH
+            }
+        }
+
+        root.findViewById<LinearLayout>(R.id.ll_dialog_playlist_footer)?.let { footer ->
+            (footer.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.footerTopGapDp)
+        }
+        root.findViewById<Button>(R.id.btn_dialog_cancel)?.apply {
+            textSize = m.buttonTextSizeSp
+            minWidth = btnMinW
+            layoutParams = (layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                height = ctrlH
+                marginEnd = px(m.footerBtnGapDp)
+            }
+        }
+        root.findViewById<Button>(R.id.btn_dialog_add_url)?.apply {
+            textSize = m.buttonTextSizeSp
+            minWidth = btnMinW
+            layoutParams = (layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                height = ctrlH
             }
         }
     }
@@ -166,18 +298,19 @@ class AddPlaylistDialog(
     }
 
     fun show() {
-        val dm = context.resources.displayMetrics
-        val maxW = if (isMobileLandscape()) 680 else 540
-        val targetWidth = minOf((maxW * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
-        val maxHeight = (dm.heightPixels * 0.92f).toInt()
-        applyMobileLandscapeLayoutIfNeeded(rootView)
+        applySpec(rootView)
+        val m = ZenDialogSpec.of(context)
+        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp)
+        val maxHeight = (context.resources.displayMetrics.heightPixels * 0.90f).toInt()
         if (hostContainer != null && dialog.isShowing) {
             dialog.window?.let { window ->
-                window.setSoftInputMode(
-                    WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or
-                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+                ZenDialogSpec.applyWindowBounds(
+                    context = context,
+                    window = window,
+                    maxWidthDp = m.maxWidthDp,
+                    forFormInput = true,
+                    contentView = rootView
                 )
-                MobileScreenHelper.applyImmersiveFullscreen(window, context)
             }
             ZenMotion.swapDialogContent(
                 dialog = dialog,
@@ -194,131 +327,14 @@ class AddPlaylistDialog(
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
-            window.setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or
-                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+            ZenDialogSpec.applyWindowBounds(
+                context = context,
+                window = window,
+                maxWidthDp = m.maxWidthDp,
+                forFormInput = true,
+                contentView = rootView
             )
-            MobileScreenHelper.applyImmersiveFullscreen(window, context)
-            window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
-            window.decorView.post {
-                if (dialog.isShowing && window.decorView.height > maxHeight) {
-                    window.setLayout(targetWidth, maxHeight)
-                }
-            }
         }
         etUrl.post { etUrl.requestFocus() }
-    }
-
-    private fun isMobileLandscape(): Boolean {
-        return !MobileScreenHelper.isTelevisionDevice(context) && !MobileScreenHelper.isPortrait(context)
-    }
-
-    private fun dp(value: Float): Int = (value * context.resources.displayMetrics.density + 0.5f).toInt()
-
-    private fun applyMobileLandscapeLayoutIfNeeded(root: View) {
-        if (!isMobileLandscape()) return
-        val content = (root as? ViewGroup)?.getChildAt(0) as? android.widget.LinearLayout ?: return
-        if (root.getTag(R.id.btn_dialog_browse_file) == true) return
-        root.setTag(R.id.btn_dialog_browse_file, true)
-        content.setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
-
-        // Compact header & hide secondary subtitle line
-        (content.getChildAt(0) as? android.widget.TextView)?.textSize = 15.5f
-        content.getChildAt(1)?.visibility = View.GONE
-
-        // Pair M3U URL and Playlist Name side-by-side
-        val urlLabel = content.getChildAt(2)
-        val urlField = content.getChildAt(3)
-        val nameLabel = content.getChildAt(4)
-        val nameField = content.getChildAt(5)
-        if (urlLabel != null && urlField != null && nameLabel != null && nameField != null) {
-            val insertIdx = content.indexOfChild(urlLabel)
-            content.removeView(urlLabel)
-            content.removeView(urlField)
-            content.removeView(nameLabel)
-            content.removeView(nameField)
-
-            val pairRow = android.widget.LinearLayout(context).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(8f) }
-            }
-
-            val urlCol = android.widget.LinearLayout(context).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1.35f
-                ).apply { marginEnd = dp(8f) }
-            }
-            (urlLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = 0
-            (urlField.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
-                topMargin = dp(3f)
-                height = dp(42f)
-            }
-            urlCol.addView(urlLabel)
-            urlCol.addView(urlField)
-
-            val nameCol = android.widget.LinearLayout(context).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1f
-                ).apply { marginStart = dp(8f) }
-            }
-            (nameLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = 0
-            (nameField.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
-                topMargin = dp(3f)
-                height = dp(42f)
-            }
-            nameCol.addView(nameLabel)
-            nameCol.addView(nameField)
-
-            pairRow.addView(urlCol)
-            pairRow.addView(nameCol)
-            content.addView(pairRow, insertIdx)
-        }
-
-        // Move "Browse File" inline on the left of the action row, hiding the redundant OR divider
-        val btnBrowse = root.findViewById<Button>(R.id.btn_dialog_browse_file)
-        val btnCancel = root.findViewById<Button>(R.id.btn_dialog_cancel)
-        val btnAddUrl = root.findViewById<Button>(R.id.btn_dialog_add_url)
-        val actionRow = btnCancel?.parent as? android.widget.LinearLayout
-        val orDividerIdx = content.indexOfChild(btnBrowse) - 1
-        if (orDividerIdx >= 0) {
-            content.getChildAt(orDividerIdx)?.visibility = View.GONE
-        }
-        val bottomDividerIdx = actionRow?.let { content.indexOfChild(it) - 1 } ?: -1
-        if (bottomDividerIdx >= 0) {
-            (content.getChildAt(bottomDividerIdx)?.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
-                topMargin = dp(10f)
-                bottomMargin = dp(8f)
-            }
-        }
-        if (btnBrowse != null && actionRow != null) {
-            (btnBrowse.parent as? ViewGroup)?.removeView(btnBrowse)
-            btnBrowse.text = "Browse file"
-            btnBrowse.textSize = 12f
-            btnBrowse.setPadding(dp(12f), 0, dp(12f), 0)
-            actionRow.gravity = android.view.Gravity.CENTER_VERTICAL
-            actionRow.addView(
-                btnBrowse,
-                0,
-                android.widget.LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(42f)
-                )
-            )
-            val spacer = View(context).apply {
-                layoutParams = android.widget.LinearLayout.LayoutParams(0, 1, 1f)
-            }
-            actionRow.addView(spacer, 1)
-        }
-        (btnCancel?.layoutParams as? ViewGroup.MarginLayoutParams)?.height = dp(42f)
-        (btnAddUrl?.layoutParams as? ViewGroup.MarginLayoutParams)?.height = dp(42f)
     }
 }

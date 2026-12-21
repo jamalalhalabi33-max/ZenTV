@@ -100,6 +100,7 @@ import com.example.ui.util.MobileScreenHelper
 import android.graphics.Rect
 import android.view.animation.LinearInterpolator
 import com.example.ui.util.MorphSearchPillDrawable
+import com.example.ui.util.SquircleDrawable
 import com.example.ui.util.TvGridLayoutManager
 import com.example.ui.util.TvLinearLayoutManager
 import com.example.ui.util.ZenMotion
@@ -621,10 +622,13 @@ class MainActivity : FragmentActivity() {
             ResourcesCompat.getFont(this, R.font.space_grotesk)
             ResourcesCompat.getFont(this, R.font.unbounded)
             ContextCompat.getDrawable(this, R.drawable.bg_dialog)
+            ContextCompat.getDrawable(this, R.drawable.bg_dialog_field)
             ContextCompat.getDrawable(this, R.drawable.bg_settings_row)
+            ContextCompat.getDrawable(this, R.drawable.bg_settings_icon_box)
             ContextCompat.getDrawable(this, R.drawable.bg_button)
             ContextCompat.getDrawable(this, R.drawable.bg_button_secondary)
             ContextCompat.getDrawable(this, R.drawable.bg_search_rail)
+            com.example.ui.dialog.ZenDialogSpec.of(this)
         }
 
         // 2. Parallel I/O warmup for Home, Favorites, Settings, Matches, and Stalker portal root sections
@@ -801,22 +805,48 @@ class MainActivity : FragmentActivity() {
             }
         }
 
-        // Pre-measure non-active ViewFlipper children at exact viewport dimensions while splash masks them
+        // Let async ListAdapter diffs commit before pre-measuring/warming tab children
+        delay(32L)
+
+        // Pre-measure & prime animator/shader state for non-active ViewFlipper children under splash overlay
         if (::contentFlipper.isInitialized && contentFlipper.width > 0 && contentFlipper.height > 0) {
             val wSpec = View.MeasureSpec.makeMeasureSpec(contentFlipper.width, View.MeasureSpec.EXACTLY)
             val hSpec = View.MeasureSpec.makeMeasureSpec(contentFlipper.height, View.MeasureSpec.EXACTLY)
+            val canPrimeGpuLayer = !isLowRamDevice &&
+                contentFlipper.isAttachedToWindow &&
+                contentFlipper.isHardwareAccelerated
             for (i in 0 until contentFlipper.childCount) {
                 if (i == currentTab) continue
                 val child = contentFlipper.getChildAt(i) ?: continue
-                runCatching {
+                val prevFocusability = (child as? ViewGroup)?.descendantFocusability
+                try {
+                    (child as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    child.visibility = View.INVISIBLE
                     child.measure(wSpec, hSpec)
                     child.layout(0, 0, contentFlipper.width, contentFlipper.height)
+                    // Prime ViewPropertyAnimator holder with the exact tab glide curve (no transition started)
+                    child.animate().setInterpolator(ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR)
+                    if (canPrimeGpuLayer) {
+                        runCatching {
+                            child.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                            child.buildLayer()
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    if (child.layerType != View.LAYER_TYPE_NONE) {
+                        child.setLayerType(View.LAYER_TYPE_NONE, null)
+                    }
                     child.visibility = View.GONE
                     child.alpha = 1f
                     child.translationX = 0f
                     child.translationY = 0f
+                    child.translationZ = 0f
                     child.scaleX = 1f
                     child.scaleY = 1f
+                    if (prevFocusability != null) {
+                        (child as? ViewGroup)?.descendantFocusability = prevFocusability
+                    }
                 }
             }
             // Guarantee starter tab stays strictly active
@@ -2977,6 +3007,28 @@ class MainActivity : FragmentActivity() {
         layoutMatchesSkeleton = findViewById(R.id.layout_matches_skeleton)
         ivMatchesLoadingBall = findViewById(R.id.iv_matches_loading_ball)
 
+        val squircleFill = 0xFF2B261D.toInt()
+        val squircleStroke = 0x4AD4AF37.toInt()
+        val squircleStrokePx = resources.displayMetrics.density * 1f
+        listOf(
+            R.id.fl_playlist_empty_icon_box,
+            R.id.fl_favorites_empty_icon_box,
+            R.id.fl_matches_empty_icon_box,
+            R.id.fl_matches_loading_icon_box
+        ).forEach { id ->
+            findViewById<View>(id)?.background = SquircleDrawable(
+                fillColor = squircleFill,
+                strokeColor = squircleStroke,
+                strokeWidthPx = squircleStrokePx,
+                exponent = 4.4f
+            )
+        }
+        contentTopBar.addOnLayoutChangeListener { v, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            if ((bottom - top) != (oldBottom - oldTop)) {
+                v.post { updateContentViewportInsets() }
+            }
+        }
+
         rvPlayers = findViewById(R.id.rv_players)
 
         // Apply mobile-only cutout/IME insets and adaptive portrait/landscape chrome before grid spans
@@ -4521,9 +4573,10 @@ class MainActivity : FragmentActivity() {
         val animatorsEnabled = ValueAnimator.areAnimatorsEnabled()
 
         // ============================================================
-        // TV: Ultra-lightweight, single-view compositor glide + gentle fade.
-        // Zero dual full-screen FBO layers, zero translationZ Z-fighting,
-        // zero ghost outgoing views, zero glitching on rapid D-pad switches.
+        // TV: Calm, ultra-lightweight single-view compositor glide + soft fade.
+        // Uses the exact same CubicBezier(0.22, 1, 0.36, 1) curve & ~300ms cadence
+        // as the nav pill, with zero scale resampling, zero elevation rebuilds,
+        // and zero dual full-screen FBO textures so low-end TVs never stutter.
         // ============================================================
         if (isTv) {
             for (i in 0 until contentFlipper.childCount) {
@@ -4546,14 +4599,14 @@ class MainActivity : FragmentActivity() {
             if (incoming.outlineProvider != null) {
                 incoming.outlineProvider = null
             }
-            val tvSlidePx = dpToPx(10f).toFloat() * (if (forward) 1f else -1f)
-            val tvDurMs = ZenMotion.effectiveDurationMs(this, 175L, isTv = true)
+            val tvSlidePx = dpToPx(ZenMotion.TV_SLIDE_DP).toFloat() * (if (forward) -1f else 1f)
+            val tvDurMs = ZenMotion.effectiveDurationMs(this, ZenMotion.TV_SLIDE_MS, isTv = true)
             incoming.translationX = tvSlidePx
             incoming.translationY = 0f
             incoming.translationZ = 0f
             incoming.scaleX = 1f
             incoming.scaleY = 1f
-            incoming.alpha = 0.38f
+            incoming.alpha = 0.08f
 
             var fadeNotified = false
             val finishTvIncoming = {
@@ -4573,15 +4626,21 @@ class MainActivity : FragmentActivity() {
             }
 
             if (animatorsEnabled) {
-                val useSingleLayer = incoming.isAttachedToWindow && incoming.isHardwareAccelerated
-                if (useSingleLayer && incoming.layerType != View.LAYER_TYPE_HARDWARE) {
+                val isLowRam = try {
+                    (getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+                } catch (_: Throwable) {
+                    false
+                }
+                if (!isLowRam && incoming.isAttachedToWindow && incoming.isHardwareAccelerated &&
+                    incoming.layerType != View.LAYER_TYPE_HARDWARE
+                ) {
                     incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
                 }
                 val inAnim = incoming.animate()
                     .alpha(1f)
                     .translationX(0f)
                     .setDuration(tvDurMs)
-                    .setInterpolator(ZenMotion.DECELERATE_INTERPOLATOR)
+                    .setInterpolator(ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR)
                 inAnim.setListener(object : AnimatorListenerAdapter() {
                     private var handled = false
                     override fun onAnimationEnd(animation: Animator) {
@@ -4608,9 +4667,9 @@ class MainActivity : FragmentActivity() {
                 var inHandleRef: ZenMotion.ZeroScaleAnimHandle? = null
                 val inHandle = ZenMotion.animateZeroScale(
                     durationMs = tvDurMs,
-                    interpolator = ZenMotion.DECELERATE_INTERPOLATOR,
+                    interpolator = ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR,
                     onUpdate = { _, p ->
-                        incoming.alpha = (0.38f + 0.62f * p).coerceIn(0f, 1f)
+                        incoming.alpha = (0.08f + 0.92f * p).coerceIn(0f, 1f)
                         incoming.translationX = tvSlidePx * (1f - p)
                     },
                     onEnd = {
@@ -4639,9 +4698,13 @@ class MainActivity : FragmentActivity() {
         val slideMs = if (isPortraitMobile) ZenMotion.PORTRAIT_SLIDE_MS else ZenMotion.LANDSCAPE_SLIDE_MS
         val shiftPx = dpToPx(slideDp).toFloat() * (if (forward) -1f else 1f)
 
-        val exitScale = ZenMotion.TAB_FOCUS_EXIT_SCALE_MOBILE
-        val enterScale = ZenMotion.TAB_FOCUS_ENTER_SCALE_MOBILE
-        val outDriftRatio = 0.28f
+        val exitScale = if (isPortraitMobile) ZenMotion.TAB_FOCUS_EXIT_SCALE_MOBILE else 1f
+        val enterScale = if (isPortraitMobile) ZenMotion.TAB_FOCUS_ENTER_SCALE_MOBILE else 1f
+        val useHardwareLayer = !isPortraitMobile &&
+            animatorsEnabled &&
+            contentFlipper.isAttachedToWindow &&
+            contentFlipper.isHardwareAccelerated
+        val outDriftRatio = if (isPortraitMobile) 0.28f else 0.35f
 
         val hasVisibleOutgoing = outgoing != null && startOutAlpha > 0.08f
 
@@ -4658,11 +4721,13 @@ class MainActivity : FragmentActivity() {
             outgoing.translationZ = 0f
             outgoing.scaleX = 1f
             outgoing.scaleY = 1f
-            if (outgoing.layerType != View.LAYER_TYPE_NONE) {
+            if (useHardwareLayer && outgoing.layerType != View.LAYER_TYPE_HARDWARE) {
+                outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            } else if (!useHardwareLayer && outgoing.layerType != View.LAYER_TYPE_NONE) {
                 outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
             }
             (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-            val outDurMs = (fadeOutMs * startOutAlpha).toLong().coerceAtLeast(36L)
+            val outDurMs = (fadeOutMs * startOutAlpha).toLong().coerceAtLeast(48L)
             val endOutTransX = startOutTransX - shiftPx * outDriftRatio * startOutAlpha
             val finishOutgoing = {
                 if (outgoing.layerType != View.LAYER_TYPE_NONE) {
@@ -4686,10 +4751,11 @@ class MainActivity : FragmentActivity() {
                 val outAnim = outgoing.animate()
                     .alpha(0f)
                     .translationX(endOutTransX)
-                    .scaleX(exitScale)
-                    .scaleY(exitScale)
                     .setDuration(outDurMs)
                     .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                if (isPortraitMobile) {
+                    outAnim.scaleX(exitScale).scaleY(exitScale)
+                }
                 outAnim.setListener(object : AnimatorListenerAdapter() {
                     private var handled = false
                     override fun onAnimationEnd(animation: Animator) {
@@ -4714,9 +4780,11 @@ class MainActivity : FragmentActivity() {
                     onUpdate = { _, p ->
                         outgoing.alpha = startOutAlpha * (1f - p)
                         outgoing.translationX = startOutTransX + (endOutTransX - startOutTransX) * p
-                        val s = 1f + (exitScale - 1f) * p
-                        outgoing.scaleX = s
-                        outgoing.scaleY = s
+                        if (isPortraitMobile) {
+                            val s = 1f + (exitScale - 1f) * p
+                            outgoing.scaleX = s
+                            outgoing.scaleY = s
+                        }
                     },
                     onEnd = {
                         outHandleRef?.let { ZenMotion.clearViewZeroScaleIfSame(outgoing, it) }
@@ -4736,8 +4804,8 @@ class MainActivity : FragmentActivity() {
         }
 
         incoming.visibility = View.VISIBLE
-        incoming.translationZ = 1f
-        val startInAlpha = 0.06f
+        incoming.translationZ = 0f
+        val startInAlpha = if (isPortraitMobile) 0.06f else 0.02f
         incoming.alpha = startInAlpha
         val inW = if (incoming.width > 0) incoming.width else contentFlipper.width
         val inH = if (incoming.height > 0) incoming.height else contentFlipper.height
@@ -4747,12 +4815,14 @@ class MainActivity : FragmentActivity() {
         incoming.scaleY = enterScale
         incoming.translationX = shiftPx
         incoming.translationY = 0f
-        if (incoming.layerType != View.LAYER_TYPE_NONE) {
+        if (useHardwareLayer && incoming.layerType != View.LAYER_TYPE_HARDWARE) {
+            incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        } else if (!useHardwareLayer && incoming.layerType != View.LAYER_TYPE_NONE) {
             incoming.setLayerType(View.LAYER_TYPE_NONE, null)
         }
 
         var fadeNotified = false
-        val inInterp = ZenMotion.SPRING_SMOOTH_INTERPOLATOR
+        val inInterp = if (isPortraitMobile) ZenMotion.SPRING_SMOOTH_INTERPOLATOR else ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR
         val finishIncoming = {
             if (incoming.layerType != View.LAYER_TYPE_NONE) {
                 incoming.setLayerType(View.LAYER_TYPE_NONE, null)
@@ -4775,10 +4845,11 @@ class MainActivity : FragmentActivity() {
                 .alpha(1f)
                 .translationX(0f)
                 .translationY(0f)
-                .scaleX(1f)
-                .scaleY(1f)
                 .setDuration(slideMs)
                 .setInterpolator(inInterp)
+            if (isPortraitMobile) {
+                inAnim.scaleX(1f).scaleY(1f)
+            }
             inAnim.setListener(object : AnimatorListenerAdapter() {
                 private var handled = false
                 override fun onAnimationEnd(animation: Animator) {
@@ -4805,9 +4876,11 @@ class MainActivity : FragmentActivity() {
                 onUpdate = { _, p ->
                     incoming.alpha = (startInAlpha + (1f - startInAlpha) * p).coerceIn(0f, 1f)
                     incoming.translationX = shiftPx * (1f - p)
-                    val s = enterScale + (1f - enterScale) * p
-                    incoming.scaleX = s
-                    incoming.scaleY = s
+                    if (isPortraitMobile) {
+                        val s = enterScale + (1f - enterScale) * p
+                        incoming.scaleX = s
+                        incoming.scaleY = s
+                    }
                 },
                 onEnd = {
                     inHandleRef?.let { ZenMotion.clearViewZeroScaleIfSame(incoming, it) }
@@ -4940,29 +5013,29 @@ class MainActivity : FragmentActivity() {
             ) {
                 restoreTabScrollPositionOnly(index)
             }
-            val deferTvListBind = false
-            // On TV bind warmed/cached tab content before starting the crisp glide so zero content pops after fade
-            if (MobileScreenHelper.isTelevisionDevice(this) && !(index == TAB_MATCHES && needsHeavyTabLoad(TAB_MATCHES))) {
+            val isTvMode = MobileScreenHelper.isTelevisionDevice(this)
+            val isPortraitNow = !isTvMode &&
+                MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
+            val targetNeedsBind = needsHeavyTabLoad(index)
+            // Defer warm/cached tab refreshes until after the glide completes on TV & mobile landscape
+            // so zero filtering, diffing, or RecyclerView relayout runs mid-animation.
+            val deferUntilSettled = (isTvMode || !isPortraitNow) && !targetNeedsBind
+
+            if (isTvMode && targetNeedsBind && index != TAB_MATCHES) {
                 dispatchTabLoad(index, focusContent = false)
             }
             setFlipperChildSafely(index, prevChild = prevTab, animate = true) {
                 fadeCompleted = true
-                if (deferTvListBind && currentTab == index && !isFinishing && !isDestroyed) {
-                    val isAsyncTvLoad = needsHeavyTabLoad(index)
-                    val focusNow = isAsyncTvLoad && (focusTarget || deferredFocusPending)
-                    if (focusNow) deferredFocusPending = false
-                    dispatchTabLoad(index, focusContent = focusNow)
-                    if (!isAsyncTvLoad && (focusTarget || deferredFocusPending)) {
-                        deferredFocusPending = false
-                        restoreTabFocusAfterFade(index, focusContent = true)
-                    }
-                } else if (focusTarget || deferredFocusPending) {
+                if (deferUntilSettled && currentTab == index && !isFinishing && !isDestroyed) {
+                    dispatchTabLoad(index, focusContent = false)
+                }
+                if (focusTarget || deferredFocusPending) {
                     deferredFocusPending = false
                     restoreTabFocusAfterFade(index, focusContent = true)
                 }
             }
 
-            if (index == TAB_MATCHES && needsHeavyTabLoad(TAB_MATCHES)) {
+            if (index == TAB_MATCHES && targetNeedsBind) {
                 // Show lightweight skeleton placeholder only for network-backed Matches tab
                 val hasVisibleData = activeRv != null && activeRv.visibility == View.VISIBLE &&
                     (activeRv.adapter?.itemCount ?: 0) > 0
@@ -4980,8 +5053,8 @@ class MainActivity : FragmentActivity() {
                         dispatchTabLoad(index, focusContent = focusOnLoad)
                     }
                 }
-            } else if (!deferTvListBind) {
-                // On mobile, defer local filter/bind by one frame so frame 0 of Apple spring glide runs unblocked at 60fps
+            } else if (!deferUntilSettled && !isTvMode) {
+                // On mobile (when targetNeedsBind or portrait), defer bind by one frame so frame 0 runs unblocked
                 contentFlipper.post {
                     if (currentTab == index && !isFinishing && !isDestroyed) {
                         dispatchTabLoad(index, focusContent = false)
@@ -6035,14 +6108,12 @@ class MainActivity : FragmentActivity() {
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
-            window.setBackgroundDrawableResource(android.R.color.transparent)
-            window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-            MobileScreenHelper.applyImmersiveFullscreen(window, this)
-            val dm = resources.displayMetrics
-            val isMobileLandscape = !MobileScreenHelper.isTelevisionDevice(this) && !MobileScreenHelper.isPortrait(this)
-            val maxW = if (isMobileLandscape) 520 else 460
-            val targetWidth = minOf((maxW * dm.density).toInt(), (dm.widthPixels * 0.90f).toInt())
-            window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
+            com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
+                context = this,
+                window = window,
+                forFormInput = true,
+                contentView = dialogView
+            )
         }
         etName.requestFocus()
     }

@@ -194,20 +194,20 @@ object ZenMotion {
     const val PORTRAIT_COLOR_CROSSFADE_MS = 150L
     const val PORTRAIT_PILL_MS = 250L
 
-    const val LANDSCAPE_SLIDE_DP = 22f
-    const val LANDSCAPE_FADE_OUT_MS = 115L
-    const val LANDSCAPE_FADE_IN_MS = 215L
-    const val LANDSCAPE_FADE_IN_OVERLAP_DELAY_MS = 25L
-    const val LANDSCAPE_SLIDE_MS = 275L
-    const val LANDSCAPE_PILL_SLIDE_MS = 260L
+    const val LANDSCAPE_SLIDE_DP = 18f
+    const val LANDSCAPE_FADE_OUT_MS = 160L
+    const val LANDSCAPE_FADE_IN_MS = 280L
+    const val LANDSCAPE_FADE_IN_OVERLAP_DELAY_MS = 20L
+    const val LANDSCAPE_SLIDE_MS = 340L
+    const val LANDSCAPE_PILL_SLIDE_MS = 320L
     const val LANDSCAPE_ROW_STAGGER_MS = 35L
     const val LANDSCAPE_MAX_STAGGER_ROWS = 3
 
-    // Ultra-lightweight TV Focus Cross-Dissolve constants (short distance + fast settle + zero GPU stall)
-    const val TV_SLIDE_DP = 12f
-    const val TV_FADE_OUT_MS = 95L
-    const val TV_SLIDE_MS = 215L
-    const val TV_PILL_GLIDE_MS = 260L
+    // Ultra-lightweight TV tab glide constants (calm settle synchronized with nav pill + zero GPU stall)
+    const val TV_SLIDE_DP = 14f
+    const val TV_FADE_OUT_MS = 135L
+    const val TV_SLIDE_MS = 300L
+    const val TV_PILL_GLIDE_MS = 300L
 
     /**
      * Compensates TV transition durations when the user runs Android TV at reduced animator scales
@@ -433,15 +433,24 @@ object ZenMotion {
         SPRING_APPLE_PILL_INTERPOLATOR.getInterpolation(0.5f)
         SPRING_KEYBOARD_INTERPOLATOR.getInterpolation(0.5f)
         MOBILE_NAV_GLIDE_INTERPOLATOR.getInterpolation(0.5f)
+        CUBIC_BEZIER_GLIDE_INTERPOLATOR.getInterpolation(0.5f)
         DECELERATE_INTERPOLATOR.getInterpolation(0.5f)
         EASE_OUT_INTERPOLATOR.getInterpolation(0.5f)
+        EASE_IN_OUT_INTERPOLATOR.getInterpolation(0.5f)
+        SPLASH_FADE_INTERPOLATOR.getInterpolation(0.5f)
+        MATCHES_BALL_SPIN_INTERPOLATOR.getInterpolation(0.5f)
         // Touch liquid LUTs so class init finishes before first touch/D-pad event
         val _ignored = liquidStretchLut[1] + liquidCompressLut[1] + liquidReboundLut[1] + liquidLagBiasLut[1]
         if (_ignored.isNaN()) return
+        // Warm analytical damped spring paths used by liquid search pill expand/collapse
+        val springProbe = FloatArray(2)
+        evalDampedSpring(0f, 0f, 1f, 18f, 0.78f, 0.016f, springProbe)
+        evalDampedSpring(0f, 0f, 1f, 18f, 1.0f, 0.016f, springProbe)
+        evalDampedSpring(0f, 0f, 1f, 18f, 1.25f, 0.016f, springProbe)
         // Prime ValueAnimator / FloatEvaluator / Choreographer metadata once with zero visible work
         runCatching {
             val probe = ValueAnimator.ofFloat(0f, 1f)
-            probe.interpolator = SPRING_APPLE_GLIDE_INTERPOLATOR
+            probe.interpolator = CUBIC_BEZIER_GLIDE_INTERPOLATOR
             probe.duration = 16L
             probe.setCurrentFraction(0.5f)
             probe.cancel()

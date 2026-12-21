@@ -6,15 +6,15 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import com.example.R
 import com.example.data.stalker.StalkerPortalClient
 import com.example.ui.util.FocusUtils
-import com.example.ui.util.MobileScreenHelper
 import com.example.ui.util.ZenMotion
 
 class AddStalkerPortalDialog(
@@ -57,11 +57,11 @@ class AddStalkerPortalDialog(
         if (initialName.isNotBlank()) etName.setText(initialName)
 
         FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnCancel)
-        FocusUtils.applyDpadPressFeedback(btnCancel, pressFactor = 0.95f)
+        FocusUtils.applyPressFeedback(btnCancel, pressScale = 0.97f)
+        FocusUtils.applyDpadPressFeedback(btnCancel, pressFactor = 0.96f)
         FocusUtils.applyFocusHighlight(btnSave, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnSave)
-        FocusUtils.applyDpadPressFeedback(btnSave, pressFactor = 0.95f)
+        FocusUtils.applyPressFeedback(btnSave, pressScale = 0.97f)
+        FocusUtils.applyDpadPressFeedback(btnSave, pressFactor = 0.96f)
 
         wireFieldNavigation(etUrl, upTarget = btnSave, downTarget = etMac) {
             etMac.requestFocus()
@@ -89,6 +89,82 @@ class AddStalkerPortalDialog(
         dialog.setOnDismissListener {
             if (!savedSubmitted) {
                 onCancelledOrDismissed?.invoke()
+            }
+        }
+    }
+
+    private fun applySpec(root: View) {
+        val m = ZenDialogSpec.of(context)
+        val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
+        val pad = px(m.paddingDp)
+        val ctrlH = px(m.controlHeightDp)
+        val gutter = px(m.gutterDp)
+        val halfGutter = gutter / 2
+        val labelGap = px(m.labelToFieldDp)
+        val groupGap = px(m.groupGapDp)
+        val btnMinW = px(m.footerBtnMinWidthDp)
+
+        root.findViewById<LinearLayout>(R.id.ll_dialog_add_portal_content)?.setPadding(pad, pad, pad, pad)
+        root.findViewById<TextView>(R.id.tv_dialog_portal_title)?.textSize = m.formTitleSizeSp
+        root.findViewById<TextView>(R.id.tv_dialog_portal_subtitle)?.visibility = View.GONE
+
+        root.findViewById<TextView>(R.id.tv_dialog_portal_url_label)?.apply {
+            textSize = m.labelSizeSp
+            (layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.headerToContentDp)
+        }
+        etUrl.layoutParams = (etUrl.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+            topMargin = labelGap
+            height = ctrlH
+        }
+
+        val pairRow = root.findViewById<LinearLayout>(R.id.ll_dialog_portal_pair_row)
+        val macCol = root.findViewById<LinearLayout>(R.id.ll_dialog_portal_mac_col)
+        val nameCol = root.findViewById<LinearLayout>(R.id.ll_dialog_portal_name_col)
+        pairRow?.apply {
+            orientation = if (m.isPortrait) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            (layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = groupGap
+        }
+        if (m.isPortrait) {
+            macCol?.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            nameCol?.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = groupGap
+            }
+        } else {
+            macCol?.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = halfGutter
+            }
+            nameCol?.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = halfGutter
+            }
+        }
+
+        root.findViewById<TextView>(R.id.tv_dialog_portal_mac_label)?.textSize = m.labelSizeSp
+        root.findViewById<TextView>(R.id.tv_dialog_portal_name_label)?.textSize = m.labelSizeSp
+        etMac.layoutParams = (etMac.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+            topMargin = labelGap
+            height = ctrlH
+        }
+        etName.layoutParams = (etName.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+            topMargin = labelGap
+            height = ctrlH
+        }
+
+        root.findViewById<LinearLayout>(R.id.ll_dialog_portal_footer)?.let { footer ->
+            (footer.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.footerTopGapDp)
+        }
+        btnCancel.apply {
+            textSize = m.buttonTextSizeSp
+            minWidth = btnMinW
+            layoutParams = (layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                height = ctrlH
+                marginEnd = px(m.footerBtnGapDp)
+            }
+        }
+        btnSave.apply {
+            textSize = m.buttonTextSizeSp
+            minWidth = btnMinW
+            layoutParams = (layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                height = ctrlH
             }
         }
     }
@@ -168,18 +244,19 @@ class AddStalkerPortalDialog(
     fun getDialogForTest(): Dialog = dialog
 
     fun show() {
-        val dm = context.resources.displayMetrics
-        val maxW = if (isMobileLandscape()) 680 else 540
-        val targetWidth = minOf((maxW * dm.density).toInt(), (dm.widthPixels * 0.92f).toInt())
-        val maxHeight = (dm.heightPixels * 0.92f).toInt()
+        applySpec(rootView)
+        val m = ZenDialogSpec.of(context)
+        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp)
+        val maxHeight = (context.resources.displayMetrics.heightPixels * 0.90f).toInt()
         if (hostContainer != null && dialog.isShowing) {
-            applyMobileLandscapeLayoutIfNeeded(rootView)
             dialog.window?.let { window ->
-                window.setSoftInputMode(
-                    WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or
-                        WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+                ZenDialogSpec.applyWindowBounds(
+                    context = context,
+                    window = window,
+                    maxWidthDp = m.maxWidthDp,
+                    forFormInput = true,
+                    contentView = rootView
                 )
-                MobileScreenHelper.applyImmersiveFullscreen(window, context)
             }
             ZenMotion.swapDialogContent(
                 dialog = dialog,
@@ -193,120 +270,17 @@ class AddStalkerPortalDialog(
             )
             return
         }
-        applyMobileLandscapeLayoutIfNeeded(rootView)
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
-            window.setSoftInputMode(
-                WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN or
-                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
+            ZenDialogSpec.applyWindowBounds(
+                context = context,
+                window = window,
+                maxWidthDp = m.maxWidthDp,
+                forFormInput = true,
+                contentView = rootView
             )
-            MobileScreenHelper.applyImmersiveFullscreen(window, context)
-            window.setLayout(targetWidth, ViewGroup.LayoutParams.WRAP_CONTENT)
-            window.decorView.post {
-                if (dialog.isShowing && window.decorView.height > maxHeight) {
-                    window.setLayout(targetWidth, maxHeight)
-                }
-            }
         }
         etUrl.post { etUrl.requestFocus() }
-    }
-
-    private fun isMobileLandscape(): Boolean {
-        return !MobileScreenHelper.isTelevisionDevice(context) && !MobileScreenHelper.isPortrait(context)
-    }
-
-    private fun dp(value: Float): Int = (value * context.resources.displayMetrics.density + 0.5f).toInt()
-
-    private fun applyMobileLandscapeLayoutIfNeeded(root: View) {
-        if (!isMobileLandscape()) return
-        val content = (root as? ViewGroup)?.getChildAt(0) as? android.widget.LinearLayout ?: return
-        if (content.tag == "mobile_landscape_applied") return
-        content.tag = "mobile_landscape_applied"
-        content.setPadding(dp(16f), dp(10f), dp(16f), dp(10f))
-
-        // Compact header + subtitle
-        (content.getChildAt(0) as? android.widget.TextView)?.textSize = 15.5f
-        content.getChildAt(1)?.let { sub ->
-            sub.visibility = View.GONE
-        }
-
-        // URL label + field
-        val urlLabel = content.getChildAt(2)
-        val urlField = content.getChildAt(3)
-        (urlLabel?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = dp(8f)
-        urlField?.layoutParams = (urlField?.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
-            topMargin = dp(3f)
-            height = dp(42f)
-        }
-
-        // Pair MAC Address and Portal Name side-by-side so height drops sharply with zero scrolling
-        val macLabel = content.getChildAt(4)
-        val macField = content.getChildAt(5)
-        val nameLabel = content.getChildAt(6)
-        val nameField = content.getChildAt(7)
-        if (macLabel != null && macField != null && nameLabel != null && nameField != null) {
-            val macIdx = content.indexOfChild(macLabel)
-            content.removeView(macLabel)
-            content.removeView(macField)
-            content.removeView(nameLabel)
-            content.removeView(nameField)
-
-            val pairRow = android.widget.LinearLayout(context).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(7f) }
-            }
-
-            val macCol = android.widget.LinearLayout(context).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1f
-                ).apply { marginEnd = dp(8f) }
-            }
-            (macLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = 0
-            (macField.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
-                topMargin = dp(3f)
-                height = dp(42f)
-            }
-            macCol.addView(macLabel)
-            macCol.addView(macField)
-
-            val nameCol = android.widget.LinearLayout(context).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1f
-                ).apply { marginStart = dp(8f) }
-            }
-            (nameLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = 0
-            (nameField.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
-                topMargin = dp(3f)
-                height = dp(42f)
-            }
-            nameCol.addView(nameLabel)
-            nameCol.addView(nameField)
-
-            pairRow.addView(macCol)
-            pairRow.addView(nameCol)
-            content.addView(pairRow, macIdx)
-        }
-
-        // Compact divider + action buttons row
-        val lastIdx = content.childCount - 1
-        if (lastIdx >= 1) {
-            val divider = content.getChildAt(lastIdx - 1)
-            (divider?.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
-                topMargin = dp(10f)
-                bottomMargin = dp(8f)
-            }
-        }
-        (btnCancel.layoutParams as? ViewGroup.MarginLayoutParams)?.height = dp(42f)
-        (btnSave.layoutParams as? ViewGroup.MarginLayoutParams)?.height = dp(42f)
     }
 }
