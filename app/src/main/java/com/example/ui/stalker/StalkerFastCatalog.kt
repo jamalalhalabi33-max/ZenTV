@@ -256,6 +256,7 @@ class StalkerFastCatalog(
             queryIndexCache.clear()
             isComplete = false
             totalReported = 0
+            maxPage = 1
         }
     }
 }

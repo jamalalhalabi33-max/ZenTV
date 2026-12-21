@@ -2003,7 +2003,14 @@ class StalkerPortalClient(
             params["action"] = "get_ordered_list"
             if (mediaType == StalkerMediaType.ITV) {
                 if (catOrGenreValue.isNotEmpty() || !omitOptionalFilters) {
-                    params["genre"] = catOrGenreValue
+                    if (sendCategory && !sendGenre) {
+                        params["category"] = catOrGenreValue
+                    } else if (sendCategory && sendGenre && omitOptionalFilters && isAllRequest) {
+                        params["category"] = catOrGenreValue
+                        params["genre"] = catOrGenreValue
+                    } else {
+                        params["genre"] = catOrGenreValue
+                    }
                 }
                 if (!omitOptionalFilters) {
                     params["force_ch_link_check"] = ""
@@ -2074,6 +2081,10 @@ class StalkerPortalClient(
                 }
                 val cleanStar = AllOrderedStrategy("*", sendCategory = false, sendGenre = true, omitOptional = true)
                 if (cleanStar != initial && !list.contains(cleanStar)) list.add(cleanStar)
+                for (cand in listOf("*", "0")) {
+                    val catOnly = AllOrderedStrategy(cand, sendCategory = true, sendGenre = false, omitOptional = false)
+                    if (catOnly != initial && !list.contains(catOnly)) list.add(catOnly)
+                }
                 return list
             }
             val candidates = listOf(
@@ -2247,7 +2258,14 @@ class StalkerPortalClient(
             params["action"] = "get_ordered_list"
             if (mediaType == StalkerMediaType.ITV) {
                 if (catOrGenreValue.isNotEmpty() || !omitOptionalFilters) {
-                    params["genre"] = catOrGenreValue
+                    if (sendCategory && !sendGenre) {
+                        params["category"] = catOrGenreValue
+                    } else if (sendCategory && sendGenre && omitOptionalFilters && isAllRequest) {
+                        params["category"] = catOrGenreValue
+                        params["genre"] = catOrGenreValue
+                    } else {
+                        params["genre"] = catOrGenreValue
+                    }
                 }
                 if (!omitOptionalFilters) {
                     params["force_ch_link_check"] = ""
@@ -2318,6 +2336,10 @@ class StalkerPortalClient(
                 }
                 val cleanStar = AllOrderedStrategy("*", sendCategory = false, sendGenre = true, omitOptional = true)
                 if (cleanStar != initial && !list.contains(cleanStar)) list.add(cleanStar)
+                for (cand in listOf("*", "0")) {
+                    val catOnly = AllOrderedStrategy(cand, sendCategory = true, sendGenre = false, omitOptional = false)
+                    if (catOnly != initial && !list.contains(catOnly)) list.add(catOnly)
+                }
                 return list
             }
             val candidates = listOf(

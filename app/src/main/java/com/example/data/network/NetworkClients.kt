@@ -85,9 +85,9 @@ object NetworkClients {
                 maxRequestsPerHost = 12
             })
             .connectionPool(ConnectionPool(8, 60, TimeUnit.SECONDS))
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .writeTimeout(6, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(8, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)

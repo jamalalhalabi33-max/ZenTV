@@ -913,6 +913,9 @@ class MainActivity : FragmentActivity() {
             awaitingPlayerReturn = false
             returnedFromPlayerElapsedMs = SystemClock.elapsedRealtime()
             navPrefs.edit().putBoolean(KEY_AWAITING_PLAYER_RETURN, false).apply()
+            if (::mainContentContainer.isInitialized) {
+                beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
+            }
             restoreLastPlayedFocus()
         }
         if (currentTab == TAB_MATCHES && (matchesTickerJob == null || matchesTickerJob?.isActive == false)) {
@@ -925,6 +928,9 @@ class MainActivity : FragmentActivity() {
         resetHeldDpadPacing()
         cancelMatchesWork()
         if (awaitingPlayerReturn) {
+            if (::rootMainContainer.isInitialized) {
+                rootMainContainer.removeCallbacks(releaseContentFocusLockRunnable)
+            }
             persistNavigationState(awaitingPlayer = true)
         }
     }
@@ -983,7 +989,7 @@ class MainActivity : FragmentActivity() {
             } else {
                 MobileScreenHelper.applyImmersiveFullscreen(window, this)
             }
-            if (startupFocusGuardPending) {
+            if (startupFocusGuardPending && !contentFocusLockActive) {
                 val focusOnEmptyGrid =
                     (currentFocus === rvPlaylists && homeSourceAdapter.itemCount == 0) ||
                         (currentFocus === rvFavorites && favoritesAdapter.itemCount == 0)
@@ -1696,28 +1702,14 @@ class MainActivity : FragmentActivity() {
             ::stalkerController.isInitialized &&
             stalkerController.level == 1
 
-    private fun applyRailSearchAvailability(disabled: Boolean) {
+    private fun applyRailSearchAvailability(@Suppress("UNUSED_PARAMETER") disabled: Boolean) {
         if (!::etSearchQuery.isInitialized || !::llRailSearch.isInitialized) return
-        val targetAlpha = if (disabled) 0.35f else 1f
-        if (llRailSearch.alpha != targetAlpha) llRailSearch.alpha = targetAlpha
-        etSearchQuery.alpha = 1f
-        if (disabled) {
-            if (etSearchQuery.hasFocus() || etSearchQuery.isCursorVisible) {
-                deactivateSearchCursor()
-                etSearchQuery.clearFocus()
-            }
-            etSearchQuery.isEnabled = false
-            etSearchQuery.isFocusable = false
-            etSearchQuery.isFocusableInTouchMode = false
-            etSearchQuery.isCursorVisible = false
-            llRailSearch.isClickable = false
-            btnClearSearch.visibility = View.GONE
-        } else {
-            etSearchQuery.isEnabled = true
-            etSearchQuery.isFocusable = true
-            llRailSearch.isClickable = true
-            btnClearSearch.visibility = if (currentSearchQuery.isNotEmpty()) View.VISIBLE else View.GONE
-        }
+        if (llRailSearch.alpha != 1f) llRailSearch.alpha = 1f
+        if (etSearchQuery.alpha != 1f) etSearchQuery.alpha = 1f
+        etSearchQuery.isEnabled = true
+        etSearchQuery.isFocusable = true
+        llRailSearch.isClickable = true
+        btnClearSearch.visibility = if (currentSearchQuery.isNotEmpty()) View.VISIBLE else View.GONE
     }
 
     private fun updateMobileChromeForTab(
@@ -1727,7 +1719,7 @@ class MainActivity : FragmentActivity() {
     ) {
         val inStalkerSections = isInStalkerSectionsMenu()
         if (MobileScreenHelper.isTelevisionDevice(this)) {
-            applyRailSearchAvailability(inStalkerSections)
+            applyRailSearchAvailability(false)
             return
         }
         val cfg = latestConfig ?: resources.configuration
@@ -2087,7 +2079,7 @@ class MainActivity : FragmentActivity() {
             btnAddPlaylist.alpha = 1f
             btnAddPlaylist.isClickable = true
             llRailSearch.visibility = View.VISIBLE
-            applyRailSearchAvailability(inStalkerSections)
+            applyRailSearchAvailability(false)
         }
     }
 
@@ -3309,7 +3301,10 @@ class MainActivity : FragmentActivity() {
                 ZenMotion.animateDrillWhenReady(rvFavorites, isTvNow, forward = false)
             },
             onFavoritesDirty = { invalidateFavoriteMemoryCaches() },
-            onStateChanged = { persistNavigationState(awaitingPlayer = awaitingPlayerReturn) },
+            onStateChanged = {
+                persistNavigationState(awaitingPlayer = awaitingPlayerReturn)
+                updateMobileChromeForTab(currentTab, animate = false)
+            },
             unifiedHomeMode = true,
             onExitPortalToRoot = { exitPortalId ->
                 resetSearchQuerySilently()
@@ -3823,15 +3818,15 @@ class MainActivity : FragmentActivity() {
         etSearchQuery.showSoftInputOnFocus = false
 
         val activateSearchInput = {
-            if (!isInStalkerSectionsMenu()) {
-                startupFocusGuardPending = false
-                etSearchQuery.showSoftInputOnFocus = true
-                etSearchQuery.isFocusableInTouchMode = true
-                etSearchQuery.isCursorVisible = true
-                etSearchQuery.requestFocus()
-                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-                imm?.showSoftInput(etSearchQuery, InputMethodManager.SHOW_IMPLICIT)
-            }
+            startupFocusGuardPending = false
+            etSearchQuery.isEnabled = true
+            etSearchQuery.isFocusable = true
+            etSearchQuery.showSoftInputOnFocus = true
+            etSearchQuery.isFocusableInTouchMode = true
+            etSearchQuery.isCursorVisible = true
+            etSearchQuery.requestFocus()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.showSoftInput(etSearchQuery, InputMethodManager.SHOW_IMPLICIT)
         }
 
         btnMobileSearchToggle.setOnClickListener {
@@ -3881,10 +3876,6 @@ class MainActivity : FragmentActivity() {
         etSearchQuery.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                if (isInStalkerSectionsMenu()) {
-                    btnClearSearch.visibility = View.GONE
-                    return
-                }
                 val query = s?.toString()?.trim() ?: ""
                 val isMobilePortraitExpanded = !MobileScreenHelper.isTelevisionDevice(this@MainActivity) &&
                     MobileScreenHelper.isPortrait(this@MainActivity, latestConfig ?: resources.configuration) &&
@@ -5875,7 +5866,7 @@ class MainActivity : FragmentActivity() {
         val inStalkerSectionsNow = isInStalkerSectionsMenu()
         if (inStalkerSectionsNow != lastInStalkerSectionsMenu) {
             lastInStalkerSectionsMenu = inStalkerSectionsNow
-            if (inStalkerSectionsNow) {
+            if (inStalkerSectionsNow && !isTv && isPortrait) {
                 searchJob?.cancel()
                 deactivateSearchCursor()
                 if (etSearchQuery.hasFocus()) etSearchQuery.clearFocus()
@@ -5883,7 +5874,7 @@ class MainActivity : FragmentActivity() {
             }
             updateMobileChromeForTab(currentTab, animate = false)
         } else if (isTv || !isPortrait) {
-            applyRailSearchAvailability(inStalkerSectionsNow)
+            applyRailSearchAvailability(false)
         }
         updateContentViewportInsets()
     }
@@ -7722,6 +7713,7 @@ class MainActivity : FragmentActivity() {
         lastPlayedMatchPos = position
         awaitingPlayerReturn = true
         persistNavigationState(awaitingPlayer = true)
+        beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
 
         val title = listOf(match.homeName, match.awayName)
             .filter { it.isNotBlank() }
@@ -7740,6 +7732,7 @@ class MainActivity : FragmentActivity() {
             Log.w("ZenTV", "Match launch failed: ${e.message}")
             awaitingPlayerReturn = false
             navPrefs.edit().putBoolean(KEY_AWAITING_PLAYER_RETURN, false).apply()
+            endContentFocusLock()
         }
     }
 
@@ -7808,6 +7801,7 @@ class MainActivity : FragmentActivity() {
                             lastPlayedMatchPos = position
                             awaitingPlayerReturn = true
                             persistNavigationState(awaitingPlayer = true)
+                            beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
                             startActivity(intent)
                         } else {
                             launchDefaultMatch(match, position)
@@ -7879,6 +7873,7 @@ class MainActivity : FragmentActivity() {
                             lastPlayedMatchPos = position
                             awaitingPlayerReturn = true
                             persistNavigationState(awaitingPlayer = true)
+                            beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
                             startActivity(intent)
                         } else {
                             launchDefaultMatch(match, position)
@@ -8186,6 +8181,7 @@ class MainActivity : FragmentActivity() {
         lastPlayedChannelOrder = channel.sortOrder
         awaitingPlayerReturn = true
         persistNavigationState(awaitingPlayer = true)
+        beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
 
         try {
             startActivity(intent)
@@ -8193,6 +8189,7 @@ class MainActivity : FragmentActivity() {
             Log.w("ZenTV", "Could not open channel stream ${channel.name}: ${e.message}")
             awaitingPlayerReturn = false
             navPrefs.edit().putBoolean(KEY_AWAITING_PLAYER_RETURN, false).apply()
+            endContentFocusLock()
         }
     }
 
@@ -8235,6 +8232,7 @@ class MainActivity : FragmentActivity() {
         }
         awaitingPlayerReturn = true
         persistNavigationState(awaitingPlayer = true)
+        beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
 
         try {
             startActivity(intent)
@@ -8242,6 +8240,7 @@ class MainActivity : FragmentActivity() {
             Log.w("ZenTV", "Could not open stream $title: ${e.message}")
             awaitingPlayerReturn = false
             navPrefs.edit().putBoolean(KEY_AWAITING_PLAYER_RETURN, false).apply()
+            endContentFocusLock()
         }
     }
 
@@ -8617,7 +8616,7 @@ class MainActivity : FragmentActivity() {
                 }
                 else -> lastPlayedChannelPos
             }
-            if (pos >= 0) scrollToPositionAndFocus(rvFavorites, pos)
+            if (pos >= 0) scrollToPositionAndFocus(rvFavorites, pos) else endContentFocusLock()
         } else if (currentTab == TAB_HOME && homeMode == HomeMode.M3U && browseLevel == 2 && rvChannels.visibility == View.VISIBLE) {
             val pos = if (targetId != null) {
                 val found = if (rvChannels.adapter === cachedCategoryAdapter) {
@@ -8629,7 +8628,9 @@ class MainActivity : FragmentActivity() {
             } else {
                 lastPlayedChannelPos
             }
-            if (pos >= 0) scrollToPositionAndFocus(rvChannels, pos)
+            if (pos >= 0) scrollToPositionAndFocus(rvChannels, pos) else endContentFocusLock()
+        } else {
+            endContentFocusLock()
         }
     }
 
@@ -8638,6 +8639,17 @@ class MainActivity : FragmentActivity() {
         if (position !in 0 until count) {
             endContentFocusLock()
             return
+        }
+        val existingView = rv.findViewHolderForAdapterPosition(position)?.itemView
+        if (existingView != null && rv.isAttachedToWindow && existingView.isFocusable) {
+            if (existingView.hasFocus() || existingView.requestFocus()) {
+                rv.post {
+                    if (!isFinishing && !isDestroyed) {
+                        endContentFocusLock()
+                    }
+                }
+                return
+            }
         }
         rv.scrollToPosition(position)
         rv.post {
