@@ -368,6 +368,7 @@ class MainActivity : FragmentActivity() {
     private val deletingSourceIds = HashSet<String>()
     private var lastHeaderNavDepth = 0
     private var lastHeaderNavKey: String? = null
+    private var lastInStalkerSectionsMenu: Boolean = false
     private var lastMainTitleSizeSp = -1f
     private var homeSourcesVersion = 0
     private var lastRenderedHomeKey: String? = null
@@ -1677,17 +1678,51 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun isInStalkerSectionsMenu(): Boolean =
+        currentTab == TAB_HOME &&
+            homeMode == HomeMode.STALKER &&
+            ::stalkerController.isInitialized &&
+            stalkerController.level == 1
+
+    private fun applyRailSearchAvailability(disabled: Boolean) {
+        if (!::etSearchQuery.isInitialized || !::llRailSearch.isInitialized) return
+        val targetAlpha = if (disabled) 0.35f else 1f
+        if (llRailSearch.alpha != targetAlpha) llRailSearch.alpha = targetAlpha
+        etSearchQuery.alpha = 1f
+        if (disabled) {
+            if (etSearchQuery.hasFocus() || etSearchQuery.isCursorVisible) {
+                deactivateSearchCursor()
+                etSearchQuery.clearFocus()
+            }
+            etSearchQuery.isEnabled = false
+            etSearchQuery.isFocusable = false
+            etSearchQuery.isFocusableInTouchMode = false
+            etSearchQuery.isCursorVisible = false
+            llRailSearch.isClickable = false
+            btnClearSearch.visibility = View.GONE
+        } else {
+            etSearchQuery.isEnabled = true
+            etSearchQuery.isFocusable = true
+            llRailSearch.isClickable = true
+            btnClearSearch.visibility = if (currentSearchQuery.isNotEmpty()) View.VISIBLE else View.GONE
+        }
+    }
+
     private fun updateMobileChromeForTab(
         tabIndex: Int,
         animate: Boolean = false,
         onExpandComplete: (() -> Unit)? = null
     ) {
-        if (MobileScreenHelper.isTelevisionDevice(this)) return
+        val inStalkerSections = isInStalkerSectionsMenu()
+        if (MobileScreenHelper.isTelevisionDevice(this)) {
+            applyRailSearchAvailability(inStalkerSections)
+            return
+        }
         val cfg = latestConfig ?: resources.configuration
         val isPortrait = MobileScreenHelper.isPortrait(this, cfg)
 
         if (isPortrait) {
-            val searchAvailable = (tabIndex == TAB_HOME || tabIndex == TAB_FAVORITES)
+            val searchAvailable = (tabIndex == TAB_HOME || tabIndex == TAB_FAVORITES) && !inStalkerSections
             val expanded = searchAvailable &&
                 (isMobileSearchExpanded || currentSearchQuery.isNotEmpty())
             val showAddAtRest = !expanded && canShowPortraitHomeAdd()
@@ -1700,6 +1735,10 @@ class MainActivity : FragmentActivity() {
                 mobileSearchAnimator?.cancel()
                 mobileSearchAnimator = null
                 mobileSearchUiShowingExpanded = false
+                if (etSearchQuery.hasFocus() || etSearchQuery.isCursorVisible) {
+                    deactivateSearchCursor()
+                    etSearchQuery.clearFocus()
+                }
                 resetMobileSearchMorphVisuals(restoreBgRes = R.drawable.bg_mobile_search_pill)
                 // Keep INVISIBLE (not GONE) so the top header keeps consistent height & ZenTV stays left-anchored
                 flMobileSearchSlot.visibility = View.INVISIBLE
@@ -2036,9 +2075,7 @@ class MainActivity : FragmentActivity() {
             btnAddPlaylist.alpha = 1f
             btnAddPlaylist.isClickable = true
             llRailSearch.visibility = View.VISIBLE
-            llRailSearch.alpha = 1f
-            etSearchQuery.alpha = 1f
-            btnClearSearch.visibility = if (currentSearchQuery.isNotEmpty()) View.VISIBLE else View.GONE
+            applyRailSearchAvailability(inStalkerSections)
         }
     }
 
@@ -3774,16 +3811,19 @@ class MainActivity : FragmentActivity() {
         etSearchQuery.showSoftInputOnFocus = false
 
         val activateSearchInput = {
-            startupFocusGuardPending = false
-            etSearchQuery.showSoftInputOnFocus = true
-            etSearchQuery.isFocusableInTouchMode = true
-            etSearchQuery.isCursorVisible = true
-            etSearchQuery.requestFocus()
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(etSearchQuery, InputMethodManager.SHOW_IMPLICIT)
+            if (!isInStalkerSectionsMenu()) {
+                startupFocusGuardPending = false
+                etSearchQuery.showSoftInputOnFocus = true
+                etSearchQuery.isFocusableInTouchMode = true
+                etSearchQuery.isCursorVisible = true
+                etSearchQuery.requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(etSearchQuery, InputMethodManager.SHOW_IMPLICIT)
+            }
         }
 
         btnMobileSearchToggle.setOnClickListener {
+            if (isInStalkerSectionsMenu()) return@setOnClickListener
             isMobileSearchExpanded = true
             updateMobileChromeForTab(
                 tabIndex = if (currentTab >= 0) currentTab else TAB_FAVORITES,
@@ -3829,6 +3869,10 @@ class MainActivity : FragmentActivity() {
         etSearchQuery.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                if (isInStalkerSectionsMenu()) {
+                    btnClearSearch.visibility = View.GONE
+                    return
+                }
                 val query = s?.toString()?.trim() ?: ""
                 val isMobilePortraitExpanded = !MobileScreenHelper.isTelevisionDevice(this@MainActivity) &&
                     MobileScreenHelper.isPortrait(this@MainActivity, latestConfig ?: resources.configuration) &&
@@ -3996,6 +4040,7 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleSearchQueryChanged(forceFocusGrid: Boolean = false) {
+        if (isInStalkerSectionsMenu()) return
         val searchFocused = !forceFocusGrid && (etSearchQuery.hasFocus() || etSearchQuery.isCursorVisible)
         val focusGrid = !searchFocused
 
@@ -5793,6 +5838,19 @@ class MainActivity : FragmentActivity() {
                 }
             }
         }
+        val inStalkerSectionsNow = isInStalkerSectionsMenu()
+        if (inStalkerSectionsNow != lastInStalkerSectionsMenu) {
+            lastInStalkerSectionsMenu = inStalkerSectionsNow
+            if (inStalkerSectionsNow) {
+                searchJob?.cancel()
+                deactivateSearchCursor()
+                if (etSearchQuery.hasFocus()) etSearchQuery.clearFocus()
+                isMobileSearchExpanded = false
+            }
+            updateMobileChromeForTab(currentTab, animate = false)
+        } else if (isTv || !isPortrait) {
+            applyRailSearchAvailability(inStalkerSectionsNow)
+        }
         updateContentViewportInsets()
     }
 
@@ -6803,7 +6861,7 @@ class MainActivity : FragmentActivity() {
         com.example.ui.FavoriteMenuDialogs.showOptionsMenu(
             activity = this,
             title = channel.name,
-            subtitle = channel.playlistName,
+            subtitle = "",
             isCategory = false,
             onChangeImage = {
                 com.example.ui.FavoriteMenuDialogs.showChangeImageDialog(
@@ -6855,11 +6913,10 @@ class MainActivity : FragmentActivity() {
                 db.getFavoriteCategoryDestinations(favCat.id, getString(R.string.category_all))
             }
             if (isFinishing || isDestroyed) return@launch
-            val subtitle = favCat.effectiveName(getString(R.string.category_all))
             com.example.ui.FavoriteMenuDialogs.showOptionsMenu(
                 activity = this@MainActivity,
                 title = channel.name,
-                subtitle = subtitle,
+                subtitle = "",
                 isCategory = false,
                 onChangeImage = {
                     com.example.ui.FavoriteMenuDialogs.showChangeImageDialog(
@@ -7039,7 +7096,7 @@ class MainActivity : FragmentActivity() {
         com.example.ui.FavoriteMenuDialogs.showOptionsMenu(
             activity = this,
             title = currentDisplay,
-            subtitle = favCat.playlistName,
+            subtitle = "",
             isCategory = true,
             onRename = {
                 com.example.ui.FavoriteMenuDialogs.showRenameDialog(
@@ -7086,7 +7143,7 @@ class MainActivity : FragmentActivity() {
         com.example.ui.FavoriteMenuDialogs.showOptionsMenu(
             activity = this,
             title = fav.name,
-            subtitle = fav.portalName,
+            subtitle = "",
             isCategory = isCategoryOrFolder,
             onChangeImage = if (isCategoryOrFolder) null else {
                 {
@@ -7275,11 +7332,10 @@ class MainActivity : FragmentActivity() {
                 db.isChannelFavorite(channel.id)
             }
             if (isFinishing || isDestroyed) return@launch
-            val subtitle = channel.groupTitle.ifBlank { channel.playlistName }
             com.example.ui.FavoriteMenuDialogs.showAddToFavoriteMenu(
                 activity = this@MainActivity,
                 itemTitle = channel.name,
-                itemSubtitle = subtitle,
+                itemSubtitle = "",
                 isAlreadyFavorite = isFavNow,
                 onToggleDirectFavorite = {
                     toggleChannelFavoritePaged(channel, position)

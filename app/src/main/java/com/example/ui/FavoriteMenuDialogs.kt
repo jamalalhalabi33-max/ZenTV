@@ -107,7 +107,7 @@ internal object FavoriteMenuDialogs {
 
         val pad = px(spec.paddingDp)
         view.setPadding(pad, pad, pad, pad)
-        tvTitle.textSize = spec.titleSizeSp
+        tvTitle.textSize = spec.formTitleSizeSp
         tvTitle.maxLines = 1
         tvTitle.ellipsize = android.text.TextUtils.TruncateAt.END
         tvTitle.letterSpacing = -0.02f
@@ -739,7 +739,7 @@ internal object FavoriteMenuDialogs {
         }
 
         val tvTitle = TextView(activity).apply {
-            textSize = spec.titleSizeSp
+            textSize = spec.formTitleSizeSp
             letterSpacing = -0.02f
             setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold))
             setTypeface(androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded), android.graphics.Typeface.BOLD)

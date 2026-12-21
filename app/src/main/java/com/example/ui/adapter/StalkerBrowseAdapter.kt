@@ -531,12 +531,19 @@ class StalkerBrowseAdapter(
             }
             if (lastBoundAll != cat.isAllCategory || lastBoundMediaType != cat.mediaType) {
                 lastBoundMediaType = cat.mediaType
+                val textContainerLp = (tvName.parent as? ViewGroup)?.layoutParams as? ViewGroup.MarginLayoutParams
+                val density = itemView.resources.displayMetrics.density
                 if (cat.isAllCategory) {
-                    ivIcon.setImageResource(R.drawable.ic_star_filled)
-                    tvCount.text = "ALL"
-                    tvCount.setBackgroundResource(R.drawable.bg_badge_gold)
-                    tvCount.setTextColor(0xFF121212.toInt())
+                    ivIcon.visibility = View.GONE
+                    tvCount.visibility = View.GONE
+                    textContainerLp?.marginStart = 0
+                    textContainerLp?.marginEnd = 0
+                    tvName.gravity = android.view.Gravity.CENTER
+                    tvName.textAlignment = View.TEXT_ALIGNMENT_CENTER
+                    tvName.textSize = 15.5f
+                    tvName.setTextColor(0xFFFFE58F.toInt())
                 } else {
+                    ivIcon.visibility = View.VISIBLE
                     ivIcon.setImageResource(
                         when (cat.mediaType) {
                             StalkerMediaType.ITV -> R.drawable.ic_stalker_live
@@ -544,9 +551,16 @@ class StalkerBrowseAdapter(
                             StalkerMediaType.SERIES -> R.drawable.ic_stalker_shows
                         }
                     )
+                    tvCount.visibility = View.VISIBLE
                     tvCount.text = cat.mediaType.label.uppercase()
                     tvCount.setBackgroundResource(R.drawable.bg_badge)
                     tvCount.setTextColor(ContextCompat.getColor(itemView.context, R.color.zen_gold))
+                    textContainerLp?.marginStart = (12f * density + 0.5f).toInt()
+                    textContainerLp?.marginEnd = (8f * density + 0.5f).toInt()
+                    tvName.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                    tvName.textAlignment = View.TEXT_ALIGNMENT_GRAVITY
+                    tvName.textSize = 14f
+                    tvName.setTextColor(ContextCompat.getColor(itemView.context, R.color.zen_text_primary))
                 }
             }
             bindFavorite(cat, animate = false)
@@ -566,7 +580,7 @@ class StalkerBrowseAdapter(
                         else -> R.drawable.bg_card_channel
                     }
                 )
-                if (cat.isFavorite && !hideStars) {
+                if (!cat.isAllCategory && cat.isFavorite && !hideStars) {
                     ivFavStar.visibility = View.VISIBLE
                     if (animate) FocusUtils.animateFavoriteStar(ivFavStar)
                 } else {

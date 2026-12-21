@@ -2025,9 +2025,18 @@ object ZenMotion {
     }
 
     private fun acquireTempTvHardwareLayer(view: View, isTv: Boolean): Boolean {
-        if (!isTv || !view.isAttachedToWindow || !view.isHardwareAccelerated) return false
+        if (!view.isAttachedToWindow || !view.isHardwareAccelerated) return false
+        if (isTv) {
+            val isLowRam = try {
+                (view.context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
+            } catch (_: Throwable) {
+                false
+            }
+            if (isLowRam) return false
+        }
         if (view.layerType != View.LAYER_TYPE_HARDWARE) {
             view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            runCatching { view.buildLayer() }
             return true
         }
         return false

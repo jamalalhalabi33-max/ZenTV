@@ -885,41 +885,29 @@ class StalkerController(
         val isBackToPortal = restoreSectionType != null
         prepareDrillTransition(forward = !isBackToPortal)
         onContentFocusLockStart?.invoke()
-        val displaySections = SearchMatcher.filterAndRank(sections, activeSearchQuery) {
-            "${it.mediaType.label} ${it.subtitle}"
-        }
-        if (displaySections.isEmpty()) {
-            pendingDrillForward = null
-            rvStalker.alpha = 1f
-            layoutEmpty.visibility = View.VISIBLE
-            rvStalker.visibility = View.GONE
-            adapter.submitList(emptyList())
-            ZenMotion.animateEmptyStateFadeIn(layoutEmpty)
-            onContentFocusReady?.invoke()
-        } else {
-            layoutEmpty.visibility = View.GONE
-            rvStalker.visibility = View.VISIBLE
-            adapter.submitList(displaySections) {
-                if (!activity.isFinishing && !activity.isDestroyed && rvStalker.isAttachedToWindow && activeSearchQuery.isEmpty()) {
-                    val targetPos = restoreSectionType?.let { adapter.findPositionBySection(it) } ?: 0
-                    val safePos = if (targetPos in displaySections.indices) targetPos else 0
-                    rvStalker.scrollToPosition(safePos)
-                    consumeDrillAnimation()
-                    rvStalker.post {
-                        if (!activity.isFinishing && !activity.isDestroyed && rvStalker.isAttachedToWindow) {
-                            rvStalker.findViewHolderForAdapterPosition(safePos)?.itemView?.requestFocus()
-                                ?: rvStalker.requestFocus()
-                        }
-                        onContentFocusReady?.invoke()
-                    }
-                } else {
-                    consumeDrillAnimation()
-                    onContentFocusReady?.invoke()
-                }
-            }
-        }
+        val displaySections = sections
+        layoutEmpty.visibility = View.GONE
+        rvStalker.visibility = View.VISIBLE
         onTopBarUpdate()
         onStateChanged?.invoke()
+        adapter.submitList(displaySections) {
+            if (!activity.isFinishing && !activity.isDestroyed && rvStalker.isAttachedToWindow) {
+                val targetPos = restoreSectionType?.let { adapter.findPositionBySection(it) } ?: 0
+                val safePos = if (targetPos in displaySections.indices) targetPos else 0
+                rvStalker.scrollToPosition(safePos)
+                consumeDrillAnimation()
+                rvStalker.post {
+                    if (!activity.isFinishing && !activity.isDestroyed && rvStalker.isAttachedToWindow) {
+                        rvStalker.findViewHolderForAdapterPosition(safePos)?.itemView?.requestFocus()
+                            ?: rvStalker.requestFocus()
+                    }
+                    onContentFocusReady?.invoke()
+                }
+            } else {
+                consumeDrillAnimation()
+                onContentFocusReady?.invoke()
+            }
+        }
     }
 
     private fun prepareDrillTransition(forward: Boolean) {
@@ -1977,26 +1965,10 @@ class StalkerController(
                 return
             }
             1 -> {
-                val snapshot = unfilteredSections.toList()
-                searchFilterJob = activity.lifecycleScope.launch {
-                    val filtered = withContext(Dispatchers.Default) {
-                        SearchMatcher.filterAndRank(snapshot, clean) { "${it.mediaType.label} ${it.subtitle}" }
-                    }
-                    if (expectedGen != loadGeneration || level != 1) return@launch
-                    if (filtered.isEmpty()) {
-                        layoutEmpty.visibility = View.VISIBLE
-                        rvStalker.visibility = View.GONE
-                        adapter.submitList(emptyList())
-                    } else {
-                        layoutEmpty.visibility = View.GONE
-                        rvStalker.visibility = View.VISIBLE
-                        adapter.submitList(filtered) {
-                            if (focusGrid && expectedGen == loadGeneration && !activity.isFinishing && !activity.isDestroyed && rvStalker.isAttachedToWindow) {
-                                rvStalker.scrollToPosition(0)
-                                rvStalker.requestFocus()
-                            }
-                        }
-                    }
+                if (unfilteredSections.isNotEmpty() && adapter.currentList.size != unfilteredSections.size) {
+                    layoutEmpty.visibility = View.GONE
+                    rvStalker.visibility = View.VISIBLE
+                    adapter.submitList(unfilteredSections.toList())
                 }
                 return
             }
@@ -3431,14 +3403,13 @@ class StalkerController(
                 db.isStalkerFavorite(portal.id, item.mediaType, item.kind, item.id)
             }
             if (activity.isFinishing || activity.isDestroyed) return@launch
-            val subtitle = activeCategory?.title ?: portal.name
             val canCopyLink = item.kind == StalkerItemKind.CHANNEL ||
                 item.kind == StalkerItemKind.MOVIE ||
                 item.kind == StalkerItemKind.EPISODE
             com.example.ui.FavoriteMenuDialogs.showAddToFavoriteMenu(
                 activity = activity,
                 itemTitle = item.name,
-                itemSubtitle = subtitle,
+                itemSubtitle = "",
                 isAlreadyFavorite = isFavNow,
                 onToggleDirectFavorite = {
                     performToggleMediaFavorite(portal, item, position)
@@ -3609,12 +3580,11 @@ class StalkerController(
                 db.getFavoriteCategoryDestinations(favCatId, activity.getString(R.string.category_all))
             }
             if (activity.isFinishing || activity.isDestroyed) return@launch
-            val subtitle = activeCategory?.title ?: portalSnapshot?.name.orEmpty()
             val itemKey = item.id
             com.example.ui.FavoriteMenuDialogs.showOptionsMenu(
                 activity = activity,
                 title = item.name,
-                subtitle = subtitle,
+                subtitle = "",
                 isCategory = false,
                 onChangeImage = {
                     com.example.ui.FavoriteMenuDialogs.showChangeImageDialog(

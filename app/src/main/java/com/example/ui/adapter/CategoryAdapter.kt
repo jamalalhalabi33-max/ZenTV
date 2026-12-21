@@ -173,10 +173,25 @@ class CategoryAdapter(
             }
             val isAllChannels = category.name == allChannelsLabel
             if (lastBoundAll != isAllChannels) {
+                val textContainerLp = (tvName.parent as? ViewGroup)?.layoutParams as? ViewGroup.MarginLayoutParams
+                val density = itemView.resources.displayMetrics.density
                 if (isAllChannels) {
-                    ivIcon.setImageResource(R.drawable.ic_star_filled)
+                    ivIcon.visibility = View.GONE
+                    textContainerLp?.marginStart = 0
+                    textContainerLp?.marginEnd = 0
+                    tvName.gravity = android.view.Gravity.CENTER
+                    tvName.textAlignment = View.TEXT_ALIGNMENT_CENTER
+                    tvName.textSize = 15.5f
+                    tvName.setTextColor(0xFFFFE58F.toInt())
                 } else {
+                    ivIcon.visibility = View.VISIBLE
                     ivIcon.setImageResource(R.drawable.ic_nav_playlists)
+                    textContainerLp?.marginStart = (12f * density + 0.5f).toInt()
+                    textContainerLp?.marginEnd = (8f * density + 0.5f).toInt()
+                    tvName.gravity = android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL
+                    tvName.textAlignment = View.TEXT_ALIGNMENT_GRAVITY
+                    tvName.textSize = 14f
+                    tvName.setTextColor(androidx.core.content.ContextCompat.getColor(itemView.context, R.color.zen_text_primary))
                 }
             }
 
@@ -197,7 +212,7 @@ class CategoryAdapter(
                 else -> itemView.setBackgroundResource(R.drawable.bg_card_channel)
             }
 
-            if (category.isFavorite) {
+            if (!isAllChannels && category.isFavorite) {
                 ivFavStar.visibility = View.VISIBLE
                 if (animate) {
                     FocusUtils.animateFavoriteStar(ivFavStar)
