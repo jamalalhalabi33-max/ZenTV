@@ -33,7 +33,7 @@ import com.example.ui.util.ZenMotion
 @OptIn(UnstableApi::class)
 class MatchPlayerUiController(
     private val activity: PlayerActivity,
-    private var playerView: PlayerView,
+    private var playerView: PlayerView?,
     private val controllerRoot: View,
     private val onServerSelected: (index: Int, server: MatchServer) -> Unit,
     private val onClosePlayer: () -> Unit
@@ -77,7 +77,7 @@ class MatchPlayerUiController(
         btnBack.nextFocusDownId = R.id.btn_match_back
         btnBack.nextFocusRightId = R.id.btn_match_back
 
-        playerView.setOnClickListener {
+        playerView?.setOnClickListener {
             if (isHudVisible) hideController() else showController(focusActiveServer = false)
         }
         controllerRoot.setOnClickListener(controllerRootClickListener)
@@ -133,6 +133,7 @@ class MatchPlayerUiController(
     fun setServers(newServers: List<MatchServer>, selectedIndex: Int = 0) {
         buildServerPills(newServers, selectedIndex)
         if (newServers.isNotEmpty()) {
+            if (isEmbedMode) setEmbedMode(false)
             showController(focusActiveServer = !MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))
         }
     }

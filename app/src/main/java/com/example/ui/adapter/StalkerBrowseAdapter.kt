@@ -60,7 +60,8 @@ class StalkerBrowseAdapter(
     private val onCategoryLongClick: (StalkerCategory, Int) -> Unit,
     private val onMediaClick: (StalkerMediaItem, Int) -> Unit,
     private val onMediaLongClick: (StalkerMediaItem, Int) -> Unit,
-    private val onNearEndReached: (() -> Unit)? = null
+    private val onNearEndReached: (() -> Unit)? = null,
+    private val onMediaFocused: ((Int) -> Unit)? = null
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private val items = ArrayList<StalkerListItem>()
@@ -568,6 +569,7 @@ class StalkerBrowseAdapter(
                     tvName.paint.style = android.graphics.Paint.Style.FILL
                     tvName.paint.strokeWidth = 0f
                 }
+                (tvName.parent as? View)?.requestLayout()
             }
             bindFavorite(cat, animate = false)
         }
@@ -791,6 +793,16 @@ class StalkerBrowseAdapter(
         init {
             FocusUtils.applyFocusHighlight(cardRoot, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(cardRoot)
+            val prevFocusListener = cardRoot.onFocusChangeListener
+            cardRoot.onFocusChangeListener = View.OnFocusChangeListener { v, hasFocus ->
+                prevFocusListener?.onFocusChange(v, hasFocus)
+                if (hasFocus) {
+                    val pos = bindingAdapterPosition
+                    if (pos != RecyclerView.NO_POSITION) {
+                        onMediaFocused?.invoke(pos)
+                    }
+                }
+            }
             cardRoot.isFocusable = true
             cardRoot.isClickable = true
             cardRoot.isLongClickable = true

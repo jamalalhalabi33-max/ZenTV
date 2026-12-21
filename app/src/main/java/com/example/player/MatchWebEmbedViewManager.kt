@@ -111,7 +111,12 @@ class MatchWebEmbedViewManager(
     private fun createConfiguredWebView(): WebView {
         val wv = WebView(context).apply {
             setBackgroundColor(Color.BLACK)
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            // Keep LAYER_TYPE_NONE so Android ViewRootImpl does not allocate a redundant 1080p FBO blit
+            // on top of Chromium's hardware compositor, allowing direct Video Surface/Overlay promotion.
+            setLayerType(View.LAYER_TYPE_NONE, null)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
             keepScreenOn = true
             isFocusable = true
             isFocusableInTouchMode = true
@@ -151,6 +156,9 @@ class MatchWebEmbedViewManager(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 safeBrowsingEnabled = false
             }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                isAlgorithmicDarkeningAllowed = false
+            }
             @Suppress("DEPRECATION")
             setRenderPriority(WebSettings.RenderPriority.HIGH)
         }
@@ -166,8 +174,9 @@ class MatchWebEmbedViewManager(
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
-                val host = request?.url?.host
-                if (isBlockedAdOrPromoHost(host)) {
+                val uri = request?.url
+                val host = uri?.host
+                if (isBlockedAdOrPromoHost(host) || isNonEssentialStaticAsset(uri)) {
                     return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
                 }
                 return super.shouldInterceptRequest(view, request)
@@ -381,7 +390,7 @@ class MatchWebEmbedViewManager(
     }
 
     companion object {
-        private const val REVEAL_FAILSAFE_MS = 1200L
+        private const val REVEAL_FAILSAFE_MS = 1000L
 
         private val BLOCKED_AD_AND_PROMO_HOSTS = setOf(
             "t.me",
@@ -396,18 +405,41 @@ class MatchWebEmbedViewManager(
             "google-analytics.com",
             "googletagmanager.com",
             "mc.yandex.ru",
+            "metrika.yandex.ru",
+            "yandex.ru",
             "histats.com",
             "popads.net",
             "popcash.net",
             "propellerads.com",
             "adsterra.com",
-            "exoclick.com"
+            "exoclick.com",
+            "facebook.net",
+            "connect.facebook.net",
+            "hotjar.com",
+            "clarity.ms",
+            "onesignal.com",
+            "taboola.com",
+            "outbrain.com",
+            "mgid.com",
+            "fonts.googleapis.com",
+            "fonts.gstatic.com",
+            "use.fontawesome.com",
+            "kit.fontawesome.com"
         )
 
         internal fun isBlockedAdOrPromoHost(host: String?): Boolean {
             if (host.isNullOrBlank()) return false
             val h = host.trim().lowercase(Locale.US)
             return BLOCKED_AD_AND_PROMO_HOSTS.any { h == it || h.endsWith(".$it") }
+        }
+
+        internal fun isNonEssentialStaticAsset(uri: Uri?): Boolean {
+            val path = uri?.path?.lowercase(Locale.US) ?: return false
+            return path == "/favicon.ico" ||
+                path.endsWith(".woff2") ||
+                path.endsWith(".woff") ||
+                path.endsWith(".ttf") ||
+                path.endsWith(".otf")
         }
 
         internal fun extractRegistrableDomain(host: String?): String? {
@@ -422,9 +454,11 @@ class MatchWebEmbedViewManager(
          * 1. Permanently eliminates every visible UI control (play/pause buttons, control bars,
          *    buffering spinners, progress bars, posters, server/share/embed buttons, Telegram promos)
          *    before rendering.
-         * 2. Expands `<video>` (or fallback player iframe) edge-to-edge on a GPU-promoted layer while
-         *    stripping costly CSS animations, transitions, shadows, and backdrop blurs.
-         * 3. Triggers playback immediately and tears down polling loops as soon as playback starts.
+         * 2. Expands `<video>` (or fallback player iframe) edge-to-edge while letting Chromium
+         *    promote `<video>` directly to Hardware Overlay (zero forced FBO/transform compositing)
+         *    and stripping costly CSS animations, transitions, shadows, and backdrop blurs.
+         * 3. Triggers playback immediately and tears down MutationObserver + timers completely once
+         *    playback stabilizes so ZERO JS DOM overhead runs during live playback.
          */
         internal val EMBED_UI_ENHANCER_JS: String = """
             (function() {
@@ -443,9 +477,9 @@ class MatchWebEmbedViewManager(
                   st.id = 'zen-embed-ui-style';
                   st.textContent = [
                     'html, body { margin:0!important; padding:0!important; overflow:hidden!important; background:#000!important; width:100vw!important; height:100vh!important; -webkit-tap-highlight-color:transparent!important; user-select:none!important; }',
-                    '*, *::before, *::after { animation:none!important; transition:none!important; box-shadow:none!important; backdrop-filter:none!important; -webkit-backdrop-filter:none!important; text-shadow:none!important; }',
-                    '.zen-fs-player { position:fixed!important; top:0!important; left:0!important; right:0!important; bottom:0!important; width:100vw!important; height:100vh!important; max-width:100vw!important; max-height:100vh!important; min-width:100vw!important; min-height:100vh!important; margin:0!important; padding:0!important; border:0!important; border-radius:0!important; z-index:2147483000!important; background:#000!important; pointer-events:none!important; }',
-                    '.zen-fs-player video { position:fixed!important; top:0!important; left:0!important; width:100vw!important; height:100vh!important; max-width:100vw!important; max-height:100vh!important; object-fit:contain!important; transform:translateZ(0)!important; will-change:transform!important; pointer-events:none!important; background:#000!important; }',
+                    '*, *::before, *::after { animation:none!important; transition:none!important; box-shadow:none!important; backdrop-filter:none!important; -webkit-backdrop-filter:none!important; text-shadow:none!important; outline:none!important; scroll-behavior:auto!important; }',
+                    '.zen-fs-player { position:fixed!important; top:0!important; left:0!important; right:0!important; bottom:0!important; width:100vw!important; height:100vh!important; max-width:100vw!important; max-height:100vh!important; min-width:100vw!important; min-height:100vh!important; margin:0!important; padding:0!important; border:0!important; border-radius:0!important; z-index:2147483000!important; background:#000!important; pointer-events:none!important; visibility:visible!important; opacity:1!important; }',
+                    '.zen-fs-player video { position:fixed!important; top:0!important; left:0!important; width:100vw!important; height:100vh!important; max-width:100vw!important; max-height:100vh!important; object-fit:contain!important; pointer-events:none!important; background:#000!important; visibility:visible!important; opacity:1!important; }',
                     '.zen-hidden-ui, .plyr__controls, .plyr__control, .plyr__control--overlaid, .plyr__poster, .plyr__progress, .plyr__tooltip, .vjs-control-bar, .vjs-big-play-button, .vjs-loading-spinner, .vjs-poster, .vjs-modal-dialog, .dplayer-controller, .dplayer-controller-mask, .dplayer-notice, .dplayer-bezel, .dplayer-loading-icon, .clappr-spinner, .media-control, [role="progressbar"], button, [role="button"], a[href*="t.me/"], a[href*="telegram.me/"], a[href*="telegram.org"], [class*="telegram" i], [id*="telegram" i], [class*="betting" i], [id*="betting" i] { display:none!important; visibility:hidden!important; opacity:0!important; pointer-events:none!important; width:0!important; height:0!important; }'
                   ].join('\n');
                   (document.head || document.documentElement).appendChild(st);
@@ -515,6 +549,30 @@ class MatchWebEmbedViewManager(
                   }
                 }
 
+                var obs = null;
+                var timer = 0;
+                var teardownScheduled = false;
+
+                function teardownWatchers() {
+                  if (timer) {
+                    clearInterval(timer);
+                    timer = 0;
+                  }
+                  if (obs) {
+                    try { obs.disconnect(); } catch (_) {}
+                    obs = null;
+                  }
+                }
+
+                function scheduleTeardownAfterPlay() {
+                  if (teardownScheduled) return;
+                  teardownScheduled = true;
+                  setTimeout(function() {
+                    applyFullscreenContainer();
+                    teardownWatchers();
+                  }, 2200);
+                }
+
                 function hookVideo(v) {
                   if (!v || v.__zenHookedVideo) return;
                   v.__zenHookedVideo = true;
@@ -525,11 +583,12 @@ class MatchWebEmbedViewManager(
                   v.autoplay = true;
                   v.addEventListener('playing', function() {
                     window.__zenHasPlayedOnce = true;
-                    hideNonVideoSiblings(v);
+                    applyFullscreenContainer();
                     if (window.__zenMutedFallback && v.muted) {
                       window.__zenMutedFallback = false;
                       try { v.muted = false; } catch (_) {}
                     }
+                    scheduleTeardownAfterPlay();
                   });
                 }
 
@@ -537,7 +596,10 @@ class MatchWebEmbedViewManager(
                   var v = getActiveVideo();
                   if (!v) return;
                   hookVideo(v);
-                  if (!v.paused && v.readyState >= 2) return;
+                  if (!v.paused && v.readyState >= 2) {
+                    if (window.__zenHasPlayedOnce) scheduleTeardownAfterPlay();
+                    return;
+                  }
 
                   var now = Date.now();
                   if (now - window.__zenLastPlayClickMs > 900) {
@@ -576,7 +638,7 @@ class MatchWebEmbedViewManager(
                 applyFullscreenContainer();
                 tryAutoPlay();
 
-                var obs = new MutationObserver(function(mutations) {
+                obs = new MutationObserver(function(mutations) {
                   var needSync = false;
                   for (var i = 0; i < mutations.length; i++) {
                     var added = mutations[i].addedNodes;
@@ -596,15 +658,22 @@ class MatchWebEmbedViewManager(
                 obs.observe(document.documentElement || document.body, { childList: true, subtree: true });
 
                 var tries = 0;
-                var timer = setInterval(function() {
+                timer = setInterval(function() {
                   tries++;
                   applyFullscreenContainer();
                   tryAutoPlay();
                   var v = getActiveVideo();
                   if (tries >= 50 || (v && !v.paused && v.readyState >= 2)) {
                     clearInterval(timer);
+                    timer = 0;
+                    if (v && !v.paused && v.readyState >= 2) {
+                      scheduleTeardownAfterPlay();
+                    }
                   }
                 }, 150);
+
+                // Absolute cap so no observer ever lingers indefinitely during playback
+                setTimeout(teardownWatchers, 15000);
               } catch (_) {}
             })();
         """.trimIndent()

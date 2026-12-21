@@ -71,7 +71,63 @@ object BeinArabicEpgRepository {
     @Volatile
     private var cachedSchedule: List<BeinChannelMatchEntry> = emptyList()
 
+    @Volatile
+    private var cachedPreparedIndex: Pair<List<BeinChannelMatchEntry>, PreparedScheduleIndex>? = null
+
+    private val inFlightFetchLock = Any()
+    @Volatile
+    private var inFlightFetchDeferred: CompletableDeferred<List<BeinChannelMatchEntry>>? = null
+
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val WHITESPACE_REGEX = Regex("""\s+""")
+    private val TOKEN_SPLIT_REGEX = Regex("""[\s\-_/]+""")
+    private val HTML_TAG_REGEX = Regex("<[^>]*>")
+    private val YK_TEAMA_IMG_REGEX =
+        Regex("""class="teams\s+teamA"[^>]*>.*?<img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>.*?<p>([^<]+)</p>""", RegexOption.DOT_MATCHES_ALL)
+    private val YK_TEAMB_IMG_REGEX =
+        Regex("""class="teams\s+teamB"[^>]*>.*?<img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>.*?<p>([^<]+)</p>""", RegexOption.DOT_MATCHES_ALL)
+    private val YK_SCORE_REGEX = Regex("""class="score">([^<]+)</span>""")
+    private val YK_MATCH_STATUS_REGEX = Regex("""class="matchStatus"[^>]*>\s*<span>([^<]+)</span>""")
+    private val BEIN_INLINE_CH_REGEX = Regex("""(?:bein|بي ان|بين)[^\d]*([1-9])(?![0-9])""")
+    private val ISOLATED_DIGIT_1_9_REGEX = Regex("""(?<!\d)([1-9])(?!\d)""")
+    private val WORD_4K_REGEX = Regex("""\b4k\b""", RegexOption.IGNORE_CASE)
+    private val XMLTV_BEIN_CH_REGEX = Regex(
+        """(?:bein(?:[_\s-]*sports)?(?:[_\s-]*(?:hd|uhd|4k))?[_\s-]*)([1-9])(?![0-9])""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TEAM_LIVE_PREFIX_REGEX = Regex(
+        """^(?:بث مباشر|مباشر|مباراة|match|live)\s*[:\-–—|]*\s*""",
+        RegexOption.IGNORE_CASE
+    )
+    private val TEAM_COLON_PREFIX_REGEX = Regex("""^[^:|\-–—]{2,48}[:|]\s*(.+)$""")
+    private val PAREN_CONTENT_REGEX = Regex("""\([^)]*\)""")
+    private val BEIN_WEB_ROW_REGEX =
+        Regex("""<tr[^>]*class=['"][^'"]*event[^'"]*['"][^>]*>(.*?)</tr>""", RegexOption.DOT_MATCHES_ALL)
+    private val BEIN_WEB_CH_REGEX = Regex("""bein[_\s-]*sports?[_\s-]*([1-9])""", RegexOption.IGNORE_CASE)
+    private val BEIN_WEB_TITLE_REGEX = Regex("""class=['"][^'"]*title[^'"]*['"][^>]*>([^<]+)""", RegexOption.IGNORE_CASE)
+
+    private val localClockFmt = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("HH:mm", Locale.US).apply {
+                timeZone = TimeZone.getDefault()
+            }
+    }
+
+    private val xmltvOffsetFmts = object : ThreadLocal<List<SimpleDateFormat>>() {
+        override fun initialValue(): List<SimpleDateFormat> = listOf(
+            SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US),
+            SimpleDateFormat("yyyyMMddHHmmssZ", Locale.US),
+            SimpleDateFormat("yyyyMMddHHmm Z", Locale.US)
+        )
+    }
+
+    private val xmltvNoOffsetFmt = object : ThreadLocal<SimpleDateFormat>() {
+        override fun initialValue(): SimpleDateFormat =
+            SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("GMT+03:00")
+            }
+    }
 
     data class BeinChannelMatchEntry(
         val homeName: String,
@@ -84,10 +140,8 @@ object BeinArabicEpgRepository {
     ) {
         fun toSportMatch(): SportMatch {
             val localTime = runCatching {
-                SimpleDateFormat("HH:mm", Locale.US).apply {
-                    timeZone = TimeZone.getDefault()
-                }.format(Date(startEpochMs))
-            }.getOrDefault("TBD")
+                localClockFmt.get()?.format(Date(startEpochMs))
+            }.getOrNull() ?: "TBD"
 
             return SportMatch(
                 id = "bein_ar_${channelNumber}_${startEpochMs}",
@@ -135,13 +189,29 @@ object BeinArabicEpgRepository {
         if (appContext == null) {
             appContext = context.applicationContext
         }
+        com.example.player.FastDns.prewarm("www.yallakora.com")
         repositoryScope.launch {
-            purgeExpiredCacheIfAny(System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            if (!purgeExpiredCacheIfAny(now) && cachedSchedule.isEmpty()) {
+                val diskEntries = readDiskScheduleCache()
+                if (diskEntries.isNotEmpty()) {
+                    cachedSchedule = diskEntries
+                    getOrBuildPreparedIndex(diskEntries)
+                }
+            }
+        }
+    }
+
+    fun prefetchAsync() {
+        com.example.player.FastDns.prewarm("www.yallakora.com")
+        repositoryScope.launch {
+            runCatching { ensureSchedule() }
         }
     }
 
     fun clearCachesForTest() {
         cachedSchedule = emptyList()
+        cachedPreparedIndex = null
         schedulePrefs()?.edit()?.clear()?.commit()
     }
 
@@ -209,6 +279,8 @@ object BeinArabicEpgRepository {
 
     /**
      * Ensures the beIN channel schedule is cached in memory and disk for today.
+     * Coalesces concurrent requests into a single shared fetch on [repositoryScope]
+     * so short caller timeouts never discard an almost-finished download.
      */
     suspend fun ensureSchedule(
         nowMs: Long = System.currentTimeMillis(),
@@ -225,24 +297,60 @@ object BeinArabicEpgRepository {
             val diskEntries = readDiskScheduleCache()
             if (diskEntries.isNotEmpty()) {
                 cachedSchedule = diskEntries
+                getOrBuildPreparedIndex(diskEntries)
                 return@withContext diskEntries
             }
         }
 
-        // Perform lightweight fetch (Yallakora, with XMLTV/web fallback)
-        val fetched = fetchBackendBeinSchedule(nowMs)
-        if (fetched.isNotEmpty()) {
-            cachedSchedule = fetched
-            writeDiskScheduleCache(nowMs, fetched)
-            return@withContext fetched
+        // Single-flight coalescing across concurrent callers (warmup, tab switch, match click)
+        val deferredToAwait: CompletableDeferred<List<BeinChannelMatchEntry>>
+        var shouldStart = false
+        synchronized(inFlightFetchLock) {
+            val existing = inFlightFetchDeferred
+            if (existing != null && !existing.isCompleted) {
+                deferredToAwait = existing
+            } else {
+                deferredToAwait = CompletableDeferred()
+                inFlightFetchDeferred = deferredToAwait
+                shouldStart = true
+            }
         }
 
-        // Return whatever is available
-        val fallback = readDiskScheduleCache()
-        if (fallback.isNotEmpty()) {
-            cachedSchedule = fallback
+        if (shouldStart) {
+            repositoryScope.launch {
+                try {
+                    val fetched = fetchBackendBeinSchedule(nowMs)
+                    if (fetched.isNotEmpty()) {
+                        cachedSchedule = fetched
+                        getOrBuildPreparedIndex(fetched)
+                        writeDiskScheduleCache(nowMs, fetched)
+                        deferredToAwait.complete(fetched)
+                    } else {
+                        val fallback = readDiskScheduleCache()
+                        if (fallback.isNotEmpty()) {
+                            cachedSchedule = fallback
+                            getOrBuildPreparedIndex(fallback)
+                        }
+                        deferredToAwait.complete(cachedSchedule)
+                    }
+                } catch (t: Throwable) {
+                    val fallback = readDiskScheduleCache()
+                    if (fallback.isNotEmpty()) {
+                        cachedSchedule = fallback
+                        getOrBuildPreparedIndex(fallback)
+                    }
+                    deferredToAwait.complete(cachedSchedule)
+                } finally {
+                    synchronized(inFlightFetchLock) {
+                        if (inFlightFetchDeferred === deferredToAwait) {
+                            inFlightFetchDeferred = null
+                        }
+                    }
+                }
+            }
         }
-        cachedSchedule
+
+        deferredToAwait.await()
     }
 
     /**
@@ -255,19 +363,13 @@ object BeinArabicEpgRepository {
     ): Int? = withContext(Dispatchers.IO) {
         val schedule = ensureSchedule(nowMs)
         if (schedule.isEmpty()) return@withContext null
-
-        var bestChannel: Int? = null
-        var bestScore = -1
-
-        for (entry in schedule) {
-            if (entry.channelNumber !in 1..9) continue
-            val score = computeMatchSimilarityScore(match, entry)
-            if (score > bestScore && score >= MIN_MATCH_SCORE) {
-                bestScore = score
-                bestChannel = entry.channelNumber
-            }
-        }
-        bestChannel
+        val index = getOrBuildPreparedIndex(schedule)
+        val keyCache = HashMap<String, PreparedTeamKey>(4)
+        index.findBestChannel(
+            match = match,
+            homeKey = keyCache.getOrPut(match.homeName) { prepareTeamKey(match.homeName) },
+            awayKey = keyCache.getOrPut(match.awayName) { prepareTeamKey(match.awayName) }
+        )
     }
 
     /**
@@ -280,21 +382,17 @@ object BeinArabicEpgRepository {
     ): List<SportMatch> = withContext(Dispatchers.IO) {
         if (defaultMatches.isEmpty()) return@withContext emptyList()
         val schedule = ensureSchedule(nowMs)
+        if (schedule.isEmpty()) return@withContext defaultMatches
 
+        val index = getOrBuildPreparedIndex(schedule)
+        if (index.entries.isEmpty()) return@withContext defaultMatches
+
+        val keyCache = HashMap<String, PreparedTeamKey>(defaultMatches.size * 2)
         val annotated = ArrayList<SportMatch>(defaultMatches.size)
         for (match in defaultMatches) {
-            var bestChannel: Int? = null
-            if (schedule.isNotEmpty()) {
-                var bestScore = -1
-                for (entry in schedule) {
-                    if (entry.channelNumber !in 1..9) continue
-                    val score = computeMatchSimilarityScore(match, entry)
-                    if (score > bestScore && score >= MIN_MATCH_SCORE) {
-                        bestScore = score
-                        bestChannel = entry.channelNumber
-                    }
-                }
-            }
+            val homeKey = keyCache.getOrPut(match.homeName) { prepareTeamKey(match.homeName) }
+            val awayKey = keyCache.getOrPut(match.awayName) { prepareTeamKey(match.awayName) }
+            val bestChannel = index.findBestChannel(match, homeKey, awayKey)
             if (bestChannel != null) {
                 annotated.add(
                     match.copy(
@@ -441,15 +539,229 @@ object BeinArabicEpgRepository {
         return false
     }
 
-    private fun extractSignificantTokens(normalized: String): List<String> {
-        val ignored = setOf(
-            "fc", "sc", "cf", "afc", "ac", "club", "team", "de", "del", "el", "al", "la", "le",
-            "نادي", "فريق", "سبورتينغ", "سبورتنج", "اتحاد", "اهلي", "اهلى", "مدينة", "سيتي", "يونايتد"
-        )
-        return normalized.split(Regex("""[\s\-_/]+"""))
-            .map { it.trim() }
-            .filter { it.length >= 3 && !ignored.contains(it) }
+    private class PreparedTeamKey(
+        val wikiHintLower: String,
+        val norm: String,
+        val noAl: String,
+        val alias: String,
+        val tokens: List<String>
+    ) {
+        val isEmpty: Boolean get() = norm.isEmpty() && wikiHintLower.isEmpty() && noAl.isEmpty()
     }
+
+    private class PreparedScheduleEntry(
+        val entry: BeinChannelMatchEntry,
+        val home: PreparedTeamKey,
+        val away: PreparedTeamKey,
+        val rawTitleNoAl: String
+    )
+
+    private class PreparedScheduleIndex(
+        val entries: List<PreparedScheduleEntry>,
+        private val byWikiHint: Map<String, List<PreparedScheduleEntry>>,
+        private val byNoAl: Map<String, List<PreparedScheduleEntry>>,
+        private val byAlias: Map<String, List<PreparedScheduleEntry>>,
+        private val byToken: Map<String, List<PreparedScheduleEntry>>
+    ) {
+        fun findBestChannel(
+            match: SportMatch,
+            homeKey: PreparedTeamKey,
+            awayKey: PreparedTeamKey
+        ): Int? {
+            // 1. O(1) inverted bucket lookup on exact hints / normalized names / aliases / tokens
+            val candidates = LinkedHashSet<PreparedScheduleEntry>(8)
+            fun addBucket(key: PreparedTeamKey) {
+                if (key.wikiHintLower.isNotEmpty()) byWikiHint[key.wikiHintLower]?.let { candidates.addAll(it) }
+                if (key.noAl.isNotEmpty()) byNoAl[key.noAl]?.let { candidates.addAll(it) }
+                if (key.alias.isNotEmpty()) byAlias[key.alias]?.let { candidates.addAll(it) }
+                for (tok in key.tokens) {
+                    byToken[tok]?.let { candidates.addAll(it) }
+                }
+            }
+            addBucket(homeKey)
+            addBucket(awayKey)
+
+            var bestChannel: Int? = null
+            var bestScore = -1
+            for (cand in candidates) {
+                val score = computePreparedScore(match, homeKey, awayKey, cand)
+                if (score > bestScore && score >= MIN_MATCH_SCORE) {
+                    bestScore = score
+                    bestChannel = cand.entry.channelNumber
+                }
+            }
+            if (bestScore >= 850) {
+                return bestChannel
+            }
+
+            // 2. Fuzzy/rawTitle fallback over precomputed keys (only skips entries already scored above)
+            for (cand in entries) {
+                if (candidates.contains(cand)) continue
+                val score = computePreparedScore(match, homeKey, awayKey, cand)
+                if (score > bestScore && score >= MIN_MATCH_SCORE) {
+                    bestScore = score
+                    bestChannel = cand.entry.channelNumber
+                }
+            }
+            return bestChannel
+        }
+    }
+
+    private fun prepareTeamKey(name: String): PreparedTeamKey {
+        if (name.isBlank()) return PreparedTeamKey("", "", "", "", emptyList())
+        val hintLower = FootballTeamLogoResolver.lookupWikipediaTitleHint(name)
+            ?.lowercase(Locale.US)
+            .orEmpty()
+        val norm = FootballTeamLogoResolver.normalizeTeamName(name)
+        val noAl = if (norm.isNotEmpty()) FootballTeamLogoResolver.stripArabicDefiniteArticle(norm) else ""
+        val alias = if (noAl.isNotEmpty()) lookupMultilingualAlias(noAl) else ""
+        val tokens = if (noAl.isNotEmpty()) extractSignificantTokens(noAl) else emptyList()
+        return PreparedTeamKey(hintLower, norm, noAl, alias, tokens)
+    }
+
+    private fun getOrBuildPreparedIndex(schedule: List<BeinChannelMatchEntry>): PreparedScheduleIndex {
+        cachedPreparedIndex?.let { (cachedList, idx) ->
+            if (cachedList === schedule) return idx
+        }
+        val keyCache = HashMap<String, PreparedTeamKey>(schedule.size * 2)
+        val prepared = ArrayList<PreparedScheduleEntry>(schedule.size)
+        val byWikiHint = HashMap<String, ArrayList<PreparedScheduleEntry>>()
+        val byNoAl = HashMap<String, ArrayList<PreparedScheduleEntry>>()
+        val byAlias = HashMap<String, ArrayList<PreparedScheduleEntry>>()
+        val byToken = HashMap<String, ArrayList<PreparedScheduleEntry>>()
+
+        fun indexKey(key: PreparedTeamKey, p: PreparedScheduleEntry) {
+            if (key.wikiHintLower.isNotEmpty()) {
+                byWikiHint.getOrPut(key.wikiHintLower) { ArrayList(2) }.add(p)
+            }
+            if (key.noAl.isNotEmpty()) {
+                byNoAl.getOrPut(key.noAl) { ArrayList(2) }.add(p)
+            }
+            if (key.alias.isNotEmpty()) {
+                byAlias.getOrPut(key.alias) { ArrayList(2) }.add(p)
+            }
+            for (tok in key.tokens) {
+                byToken.getOrPut(tok) { ArrayList(4) }.add(p)
+            }
+        }
+
+        for (e in schedule) {
+            if (e.channelNumber !in 1..9) continue
+            val h = keyCache.getOrPut(e.homeName) { prepareTeamKey(e.homeName) }
+            val a = keyCache.getOrPut(e.awayName) { prepareTeamKey(e.awayName) }
+            val rawNoAl = if (e.rawTitle.isNotBlank()) {
+                FootballTeamLogoResolver.stripArabicDefiniteArticle(
+                    FootballTeamLogoResolver.normalizeTeamName(e.rawTitle)
+                )
+            } else {
+                ""
+            }
+            val p = PreparedScheduleEntry(e, h, a, rawNoAl)
+            prepared.add(p)
+            indexKey(h, p)
+            indexKey(a, p)
+        }
+
+        val built = PreparedScheduleIndex(prepared, byWikiHint, byNoAl, byAlias, byToken)
+        cachedPreparedIndex = schedule to built
+        return built
+    }
+
+    private fun isSamePreparedTeam(a: PreparedTeamKey, b: PreparedTeamKey): Boolean {
+        if (a.isEmpty || b.isEmpty) return false
+        if (a.wikiHintLower.isNotEmpty() && a.wikiHintLower == b.wikiHintLower) return true
+        if (a.norm.isNotEmpty() && a.norm == b.norm) return true
+        if (a.noAl.isNotEmpty() && a.noAl == b.noAl) return true
+        if (a.alias.isNotEmpty() && a.alias == b.alias) return true
+
+        for (tA in a.tokens) {
+            for (tB in b.tokens) {
+                if (tA == tB) return true
+                if (tA.length >= 4 && tB.length >= 4) {
+                    if (tA.contains(tB) || tB.contains(tA)) return true
+                    if (jaroWinkler(tA, tB) >= 0.82) return true
+                }
+            }
+        }
+        if (a.noAl.length >= 4 && b.noAl.length >= 4 && jaroWinkler(a.noAl, b.noAl) >= 0.82) {
+            return true
+        }
+        return false
+    }
+
+    private fun isPreparedTeamInText(team: PreparedTeamKey, rawTitleNoAl: String): Boolean {
+        if (rawTitleNoAl.isEmpty() || team.isEmpty) return false
+        if (team.noAl.length >= 3 && rawTitleNoAl.contains(team.noAl)) return true
+        if (team.wikiHintLower.isNotEmpty()) {
+            val normHint = FootballTeamLogoResolver.normalizeTeamName(team.wikiHintLower)
+            if (normHint.length >= 4 && rawTitleNoAl.contains(normHint)) return true
+        }
+        return false
+    }
+
+    private fun computePreparedScore(
+        clicked: SportMatch,
+        homeA: PreparedTeamKey,
+        awayA: PreparedTeamKey,
+        candidate: PreparedScheduleEntry
+    ): Int {
+        val candEntry = candidate.entry
+        val hMatchesH = isSamePreparedTeam(homeA, candidate.home)
+        val aMatchesA = isSamePreparedTeam(awayA, candidate.away)
+        val hMatchesA = isSamePreparedTeam(homeA, candidate.away)
+        val aMatchesH = isSamePreparedTeam(awayA, candidate.home)
+
+        if ((hMatchesH && aMatchesA) || (hMatchesA && aMatchesH)) {
+            var score = 1000
+            if (clicked.startEpochMs > 0L && candEntry.startEpochMs > 0L) {
+                val diffMin = Math.abs(clicked.startEpochMs - candEntry.startEpochMs) / 60_000L
+                score -= diffMin.toInt().coerceAtMost(300)
+            }
+            return score
+        }
+
+        if (hMatchesH || aMatchesA || hMatchesA || aMatchesH) {
+            var score = 500
+            if (clicked.startEpochMs > 0L && candEntry.startEpochMs > 0L) {
+                val diffMin = Math.abs(clicked.startEpochMs - candEntry.startEpochMs) / 60_000L
+                if (diffMin <= 180L) {
+                    score -= diffMin.toInt().coerceAtMost(200)
+                    return score
+                }
+            } else {
+                return 400
+            }
+        }
+
+        if (candidate.rawTitleNoAl.isNotEmpty()) {
+            val titleHome = isPreparedTeamInText(homeA, candidate.rawTitleNoAl)
+            val titleAway = isPreparedTeamInText(awayA, candidate.rawTitleNoAl)
+            if (titleHome && titleAway) return 900
+            if (titleHome || titleAway) {
+                if (clicked.startEpochMs > 0L && candEntry.startEpochMs > 0L) {
+                    val diffMin = Math.abs(clicked.startEpochMs - candEntry.startEpochMs) / 60_000L
+                    if (diffMin <= 180L) return 450 - diffMin.toInt().coerceAtMost(200)
+                } else {
+                    return 350
+                }
+            }
+        }
+        return 0
+    }
+
+    internal fun extractSignificantTokens(normalized: String): List<String> {
+        val ignored = SIGNIFICANT_IGNORED_TOKENS
+        return normalized.split(TOKEN_SPLIT_REGEX)
+            .mapNotNull { raw ->
+                val t = raw.trim()
+                if (t.length >= 3 && !ignored.contains(t)) t else null
+            }
+    }
+
+    private val SIGNIFICANT_IGNORED_TOKENS = setOf(
+        "fc", "sc", "cf", "afc", "ac", "club", "team", "de", "del", "el", "al", "la", "le",
+        "نادي", "فريق", "سبورتينغ", "سبورتنج", "اتحاد", "اهلي", "اهلى", "مدينة", "سيتي", "يونايتد"
+    )
 
     private val MULTILINGUAL_ALIASES: Map<String, String> = buildMap {
         fun add(canonical: String, vararg names: String) {
@@ -694,16 +1006,18 @@ object BeinArabicEpgRepository {
             }
             if (divStart > pos) {
                 val preamble = html.substring(pos, divStart)
-                val headerMatch = YK_TOUR_HEADER_REGEX.findAll(preamble).lastOrNull()
-                if (headerMatch != null) {
-                    val cleanHeader = headerMatch.groupValues[1]
-                        .replace(Regex("<[^>]*>"), " ")
-                        .replace("&nbsp;", " ")
-                        .replace("&amp;", "&")
-                        .replace(Regex("""\s+"""), " ")
-                        .trim()
-                    if (cleanHeader.length in 2..80) {
-                        currentLeague = cleanHeader
+                if (preamble.contains("<h", ignoreCase = true)) {
+                    val headerMatch = YK_TOUR_HEADER_REGEX.findAll(preamble).lastOrNull()
+                    if (headerMatch != null) {
+                        val cleanHeader = headerMatch.groupValues[1]
+                            .replace(HTML_TAG_REGEX, " ")
+                            .replace("&nbsp;", " ")
+                            .replace("&amp;", "&")
+                            .replace(WHITESPACE_REGEX, " ")
+                            .trim()
+                        if (cleanHeader.length in 2..80) {
+                            currentLeague = cleanHeader
+                        }
                     }
                 }
             }
@@ -722,23 +1036,23 @@ object BeinArabicEpgRepository {
             val chRaw = chMatch.groupValues[1].trim()
             val chNum = extractBeinChannelNumber(chRaw) ?: continue
 
-            val teamAImg = Regex("""class="teams\s+teamA"[^>]*>.*?<img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>.*?<p>([^<]+)</p>""", RegexOption.DOT_MATCHES_ALL).find(block)
-            val teamBImg = Regex("""class="teams\s+teamB"[^>]*>.*?<img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>.*?<p>([^<]+)</p>""", RegexOption.DOT_MATCHES_ALL).find(block)
+            val teamAImg = YK_TEAMA_IMG_REGEX.find(block)
+            val teamBImg = YK_TEAMB_IMG_REGEX.find(block)
 
             val homeName = (teamAImg?.groupValues?.get(2) ?: YK_TEAMA_P_REGEX.find(block)?.groupValues?.get(1))
-                ?.replace("&nbsp;", " ")?.replace("&amp;", "&")?.replace(Regex("""\s+"""), " ")?.trim().orEmpty()
+                ?.replace("&nbsp;", " ")?.replace("&amp;", "&")?.replace(WHITESPACE_REGEX, " ")?.trim().orEmpty()
             val awayName = (teamBImg?.groupValues?.get(2) ?: YK_TEAMB_P_REGEX.find(block)?.groupValues?.get(1))
-                ?.replace("&nbsp;", " ")?.replace("&amp;", "&")?.replace(Regex("""\s+"""), " ")?.trim().orEmpty()
+                ?.replace("&nbsp;", " ")?.replace("&amp;", "&")?.replace(WHITESPACE_REGEX, " ")?.trim().orEmpty()
             if (homeName.length < 2 || awayName.length < 2) continue
 
             val homeLogo = teamAImg?.groupValues?.get(1)?.trim().orEmpty().replace('\\', '/')
             val awayLogo = teamBImg?.groupValues?.get(1)?.trim().orEmpty().replace('\\', '/')
 
-            val scores = Regex("""class="score">([^<]+)</span>""").findAll(block).map { it.groupValues[1].trim() }.toList()
+            val scores = YK_SCORE_REGEX.findAll(block).map { it.groupValues[1].trim() }.toList()
             val homeScore = scores.getOrNull(0)?.takeIf { it.all { c -> c.isDigit() } }
             val awayScore = scores.getOrNull(1)?.takeIf { it.all { c -> c.isDigit() } }
 
-            val statusRaw = Regex("""class="matchStatus"[^>]*>\s*<span>([^<]+)</span>""").find(block)?.groupValues?.get(1)?.trim().orEmpty()
+            val statusRaw = YK_MATCH_STATUS_REGEX.find(block)?.groupValues?.get(1)?.trim().orEmpty()
             val isLive = statusRaw.contains("مباشر") || statusRaw.contains("جاري") || statusRaw.contains("الشوط") || block.contains("class=\"item now liItem\"")
 
             val timeMatch = YK_TIME_REGEX.find(block)
@@ -785,11 +1099,11 @@ object BeinArabicEpgRepository {
         ) {
             return null
         }
-        val match = Regex("""(?:bein|بي ان|بين)[^\d]*([1-9])(?![0-9])""").find(normalized)
+        val match = BEIN_INLINE_CH_REGEX.find(normalized)
         val num = match?.groupValues?.get(1)?.toIntOrNull()
         if (num != null && num in 1..9) return num
 
-        val isolated = Regex("""(?<!\d)([1-9])(?!\d)""").find(normalized)
+        val isolated = ISOLATED_DIGIT_1_9_REGEX.find(normalized)
         return isolated?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..9 }
     }
 
@@ -1017,12 +1331,11 @@ object BeinArabicEpgRepository {
 
     private fun extractChannelNumber1To9(raw: String): Int? {
         if (raw.isBlank()) return null
-        val no4k = raw.replace(Regex("""\b4k\b""", RegexOption.IGNORE_CASE), " ")
-        Regex("""(?:bein(?:[_\s-]*sports)?(?:[_\s-]*(?:hd|uhd|4k))?[_\s-]*)([1-9])(?![0-9])""", RegexOption.IGNORE_CASE)
-            .find(no4k)?.groupValues?.get(1)?.toIntOrNull()?.let {
-                if (it in 1..9) return it
-            }
-        val allDigits = Regex("""(?<!\d)([1-9])(?![0-9])""").findAll(no4k).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+        val no4k = WORD_4K_REGEX.replace(raw, " ")
+        XMLTV_BEIN_CH_REGEX.find(no4k)?.groupValues?.get(1)?.toIntOrNull()?.let {
+            if (it in 1..9) return it
+        }
+        val allDigits = ISOLATED_DIGIT_1_9_REGEX.findAll(no4k).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
         return if (allDigits.size == 1 && allDigits[0] in 1..9) allDigits[0] else null
     }
 
@@ -1035,13 +1348,12 @@ object BeinArabicEpgRepository {
     internal fun extractTeams(title: String, subTitle: String, desc: String): Pair<String, String>? {
         val candidates = listOf(title, subTitle, desc).filter { it.isNotBlank() }
         for (raw in candidates) {
-            var cleaned = raw.trim()
-                .replace(Regex("""^(?:بث مباشر|مباشر|مباراة|match|live)\s*[:\-–—|]*\s*""", RegexOption.IGNORE_CASE), "")
-            val prefixed = Regex("""^[^:|\-–—]{2,48}[:|]\s*(.+)$""").find(cleaned)
+            var cleaned = TEAM_LIVE_PREFIX_REGEX.replace(raw.trim(), "")
+            val prefixed = TEAM_COLON_PREFIX_REGEX.find(cleaned)
             if (prefixed != null && TEAM_SPLIT_PATTERNS.any { it.containsMatchIn(prefixed.groupValues[1]) }) {
                 cleaned = prefixed.groupValues[1].trim()
             }
-            cleaned = cleaned.replace(Regex("""\([^)]*\)"""), " ").trim()
+            cleaned = PAREN_CONTENT_REGEX.replace(cleaned, " ").trim()
 
             for (regex in TEAM_SPLIT_PATTERNS) {
                 val parts = cleaned.split(regex, limit = 2)
@@ -1066,18 +1378,12 @@ object BeinArabicEpgRepository {
     private fun parseXmltvTimestamp(raw: String): Long {
         if (raw.isBlank()) return 0L
         val clean = raw.trim()
-        val offsetFmts = listOf(
-            SimpleDateFormat("yyyyMMddHHmmss Z", Locale.US),
-            SimpleDateFormat("yyyyMMddHHmmssZ", Locale.US),
-            SimpleDateFormat("yyyyMMddHHmm Z", Locale.US)
-        )
-        for (fmt in offsetFmts) {
+        val offsetList = xmltvOffsetFmts.get().orEmpty()
+        for (fmt in offsetList) {
             val parsed = runCatching { fmt.parse(clean)?.time }.getOrNull()
             if (parsed != null && parsed > 0L) return parsed
         }
-        val noOffsetFmt = SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("GMT+03:00")
-        }
+        val noOffsetFmt = xmltvNoOffsetFmt.get() ?: return 0L
         val digitsOnly = clean.take(14)
         return runCatching { noOffsetFmt.parse(digitsOnly)?.time }.getOrNull() ?: 0L
     }
@@ -1117,35 +1423,44 @@ object BeinArabicEpgRepository {
         ).map { it.toSportMatch() }
     }
 
-    private fun fetchBeinWebFallbackMatches(nowMs: Long, dayStartMs: Long, dayEndMs: Long): List<BeinChannelMatchEntry> {
+    private suspend fun fetchBeinWebFallbackMatches(nowMs: Long, dayStartMs: Long, dayEndMs: Long): List<BeinChannelMatchEntry> = coroutineScope {
         val urls = listOf("https://www.bein.com/ar/todays-schedule/", "https://www.bein.com/ar/epg/")
-        for (url in urls) {
-            val html = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
-                    .build()
-                epgClient.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+        val winner = CompletableDeferred<List<BeinChannelMatchEntry>>()
+        val jobs = urls.map { url ->
+            async(Dispatchers.IO) {
+                val html = runCatching {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+                        .build()
+                    epgClient.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                    }
+                }.getOrDefault("")
+                if (html.isNotBlank()) {
+                    val parsed = parseBeinArabicHtmlSchedule(html, nowMs, dayStartMs)
+                    if (parsed.isNotEmpty() && !winner.isCompleted) {
+                        winner.complete(parsed)
+                    }
                 }
-            }.getOrDefault("")
-            if (html.isNotBlank()) {
-                val parsed = parseBeinArabicHtmlSchedule(html, nowMs, dayStartMs)
-                if (parsed.isNotEmpty()) return parsed
             }
         }
-        return emptyList()
+        val watcher = launch {
+            jobs.awaitAll()
+            if (!winner.isCompleted) winner.complete(emptyList())
+        }
+        val result = winner.await()
+        jobs.forEach { it.cancel() }
+        watcher.cancel()
+        result
     }
 
     private fun parseBeinArabicHtmlSchedule(html: String, nowMs: Long, dayStartMs: Long): List<BeinChannelMatchEntry> {
         val entries = ArrayList<BeinChannelMatchEntry>()
-        val rowRegex = Regex("""<tr[^>]*class=['"][^'"]*event[^'"]*['"][^>]*>(.*?)</tr>""", RegexOption.DOT_MATCHES_ALL)
-        for (m in rowRegex.findAll(html)) {
+        for (m in BEIN_WEB_ROW_REGEX.findAll(html)) {
             val row = m.groupValues[1]
-            val chNum = Regex("""bein[_\s-]*sports?[_\s-]*([1-9])""", RegexOption.IGNORE_CASE)
-                .find(row)?.groupValues?.get(1)?.toIntOrNull() ?: continue
-            val title = Regex("""class=['"][^'"]*title[^'"]*['"][^>]*>([^<]+)""", RegexOption.IGNORE_CASE)
-                .find(row)?.groupValues?.get(1)?.trim().orEmpty()
+            val chNum = BEIN_WEB_CH_REGEX.find(row)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+            val title = BEIN_WEB_TITLE_REGEX.find(row)?.groupValues?.get(1)?.trim().orEmpty()
             val (home, away) = extractTeams(title, "", "") ?: (null to null)
             if (home != null && away != null) {
                 entries.add(

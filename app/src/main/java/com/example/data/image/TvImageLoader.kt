@@ -69,9 +69,20 @@ class TvImageLoader private constructor(context: Context) {
     private val recentPreloadUrls: LruCache<String, Boolean>
     private val permanentFileCache: LruCache<String, File>
     private val activePreloads = AtomicInteger(0)
+    private val maxConcurrentPreloads: Int
+    private val preloadQueueLock = Any()
+    private val pendingPosterPreloads = ArrayDeque<PendingPosterPreload>()
+
+    private data class PendingPosterPreload(
+        val url: String,
+        val headers: Map<String, String>,
+        val persistInStorage: Boolean
+    )
 
     @Volatile
     private var preloadsPaused: Boolean = false
+
+    fun arePreloadsPaused(): Boolean = preloadsPaused
 
     init {
         val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -87,6 +98,7 @@ class TvImageLoader private constructor(context: Context) {
         posterDecodeW = if (isLowRamDevice) LOW_RAM_POSTER_DECODE_W else POSTER_DECODE_W
         posterDecodeH = if (isLowRamDevice) LOW_RAM_POSTER_DECODE_H else POSTER_DECODE_H
         matchLogoDecodePx = if (isLowRamDevice) LOW_RAM_MATCH_LOGO_PX else MATCH_LOGO_DECODE_PX
+        maxConcurrentPreloads = if (isLowRamDevice) 14 else 28
         val memoryPercent = if (isLowRamDevice) 0.075 else 0.14
 
         val dispatcher = Dispatcher().apply {
@@ -633,6 +645,12 @@ class TvImageLoader private constructor(context: Context) {
     fun setPreloadsPaused(paused: Boolean) {
         preloadsPaused = paused
         if (paused) {
+            synchronized(preloadQueueLock) {
+                while (pendingPosterPreloads.isNotEmpty()) {
+                    val dropped = pendingPosterPreloads.removeFirst()
+                    recentPreloadUrls.remove(dropped.url)
+                }
+            }
             cancelPendingPreloads()
         }
     }
@@ -1093,14 +1111,39 @@ class TvImageLoader private constructor(context: Context) {
         if (isRecentlyFailed(validUrl)) return
         if (imageLoader.memoryCache?.get(MemoryCache.Key(validUrl)) != null) return
         if (recentPreloadUrls.get(validUrl) != null) return
-        if (activePreloads.get() >= MAX_CONCURRENT_PRELOADS) return
-        recentPreloadUrls.put(validUrl, true)
 
+        val appCtx = context.applicationContext
+        if (activePreloads.get() >= maxConcurrentPreloads) {
+            synchronized(preloadQueueLock) {
+                if (pendingPosterPreloads.size < 96 && recentPreloadUrls.get(validUrl) == null) {
+                    recentPreloadUrls.put(validUrl, true)
+                    pendingPosterPreloads.addLast(
+                        PendingPosterPreload(validUrl, headers, persistInStorage)
+                    )
+                }
+            }
+            return
+        }
+        dispatchPosterPreload(appCtx, validUrl, headers, persistInStorage)
+    }
+
+    private fun dispatchPosterPreload(
+        appCtx: Context,
+        validUrl: String,
+        headers: Map<String, String>,
+        persistInStorage: Boolean
+    ) {
+        if (preloadsPaused) return
+        if (imageLoader.memoryCache?.get(MemoryCache.Key(validUrl)) != null) {
+            drainPendingPosterPreloads(appCtx)
+            return
+        }
+        recentPreloadUrls.put(validUrl, true)
         try {
-            val permFile = if (persistInStorage) getExistingPermanentLogoFile(appContext, validUrl) else null
+            val permFile = if (persistInStorage) getExistingPermanentLogoFile(appCtx, validUrl) else null
             val builtHeaders = if (permFile == null) buildOkHttpHeaders(headers, validUrl) else null
             activePreloads.incrementAndGet()
-            val request = ImageRequest.Builder(context.applicationContext)
+            val request = ImageRequest.Builder(appCtx)
                 .data(permFile ?: validUrl)
                 .tag(PRELOAD_TAG)
                 .memoryCacheKey(validUrl)
@@ -1121,14 +1164,18 @@ class TvImageLoader private constructor(context: Context) {
                 .listener(
                     onCancel = {
                         activePreloads.decrementAndGet().coerceAtLeast(0)
+                        recentPreloadUrls.remove(validUrl)
+                        drainPendingPosterPreloads(appCtx)
                     },
                     onError = { _, _ ->
                         activePreloads.decrementAndGet().coerceAtLeast(0)
                         failedUrlTimestamps.put(validUrl, System.currentTimeMillis())
+                        drainPendingPosterPreloads(appCtx)
                     },
                     onSuccess = { _, _ ->
                         activePreloads.decrementAndGet().coerceAtLeast(0)
                         failedUrlTimestamps.remove(validUrl)
+                        drainPendingPosterPreloads(appCtx)
                     }
                 )
                 .build()
@@ -1136,6 +1183,17 @@ class TvImageLoader private constructor(context: Context) {
         } catch (_: Throwable) {
             activePreloads.decrementAndGet().coerceAtLeast(0)
             failedUrlTimestamps.put(validUrl, System.currentTimeMillis())
+            drainPendingPosterPreloads(appCtx)
+        }
+    }
+
+    private fun drainPendingPosterPreloads(appCtx: Context) {
+        if (preloadsPaused) return
+        while (activePreloads.get() < maxConcurrentPreloads && !preloadsPaused) {
+            val next = synchronized(preloadQueueLock) {
+                if (pendingPosterPreloads.isEmpty()) null else pendingPosterPreloads.removeFirst()
+            } ?: break
+            dispatchPosterPreload(appCtx, next.url, next.headers, next.persistInStorage)
         }
     }
 

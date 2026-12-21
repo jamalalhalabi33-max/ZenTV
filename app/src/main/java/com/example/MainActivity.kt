@@ -393,6 +393,9 @@ class MainActivity : FragmentActivity() {
         heldDpadResumePreloadPosted = false
         if (!isFinishing && !isDestroyed) {
             TvImageLoader.get(this).setPreloadsPaused(false)
+            if (::stalkerController.isInitialized) {
+                stalkerController.sweepPosterPreloadsIfVisible()
+            }
         }
     }
 
@@ -760,6 +763,8 @@ class MainActivity : FragmentActivity() {
             unfilteredHomeSources = combinedSources
             homeSourcesVersion++
             if (homeSourceAdapter.itemCount == 0 && combinedSources.isNotEmpty()) {
+                layoutPlaylistEmpty.visibility = View.GONE
+                rvPlaylists.visibility = View.VISIBLE
                 homeSourceAdapter.submitList(combinedSources)
             }
         }
@@ -773,12 +778,16 @@ class MainActivity : FragmentActivity() {
                     rawFav.headersByPortal
                 )
                 if (items.isNotEmpty()) {
+                    layoutFavoritesEmpty.visibility = View.GONE
+                    rvFavorites.visibility = View.VISIBLE
                     favoritesAdapter.submitList(items)
                 }
             }
         }
         runCatching {
             if (matchesAdapter.itemCount == 0 && unfilteredMatches.isNotEmpty()) {
+                layoutMatchesEmpty.visibility = View.GONE
+                rvMatches.visibility = View.VISIBLE
                 matchesAdapter.submitList(unfilteredMatches)
             }
         }
@@ -961,6 +970,9 @@ class MainActivity : FragmentActivity() {
             heldDpadResumePreloadPosted = false
         }
         TvImageLoader.get(this).setPreloadsPaused(false)
+        if (::stalkerController.isInitialized) {
+            stalkerController.sweepPosterPreloadsIfVisible()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -5034,6 +5046,23 @@ class MainActivity : FragmentActivity() {
         tabLoadDebounceJob = null
         stopAllSkeletons()
 
+        when (index) {
+            TAB_HOME -> if (homeMode == HomeMode.ROOT && browseLevel == 0 &&
+                (cachedPlaylists == null || cachedPortals == null) &&
+                homeSourceAdapter.itemCount == 0
+            ) {
+                layoutPlaylistEmpty.visibility = View.GONE
+            }
+            TAB_FAVORITES -> if ((!favoritesLoaded || favoritesDirty || unfilteredFavoritesData == null) &&
+                favoritesAdapter.itemCount == 0
+            ) {
+                layoutFavoritesEmpty.visibility = View.GONE
+            }
+            TAB_MATCHES -> if (unfilteredMatches.isEmpty() && matchesAdapter.itemCount == 0) {
+                layoutMatchesEmpty.visibility = View.GONE
+            }
+        }
+
         navTabHome.isSelected = (index == TAB_HOME)
         navTabFavorites.isSelected = (index == TAB_FAVORITES)
         navTabMatches.isSelected = (index == TAB_MATCHES)
@@ -7721,10 +7750,11 @@ class MainActivity : FragmentActivity() {
             return
         }
 
+        val preMappedChannel = match.beinChannelNumber.takeIf { it in 1..9 }
         progressLoading.visibility = View.VISIBLE
         lifecycleScope.launch {
             try {
-                val chNum = withContext(Dispatchers.IO) {
+                val chNum = preMappedChannel ?: withContext(Dispatchers.IO) {
                     BeinArabicEpgRepository.findBeinChannelForMatch(match)
                 }
 
@@ -8027,6 +8057,9 @@ class MainActivity : FragmentActivity() {
                     onSourceSaved = { chosenMode, chosenCat ->
                         activeSettingsDialog = null
                         settingsManager.setMatchSourceMode(chosenMode)
+                        if (chosenMode == MatchSourceMode.BEIN_SPORTS_AR) {
+                            BeinArabicEpgRepository.prefetchAsync()
+                        }
                         if (chosenCat != null) {
                             settingsManager.setBeinFavoriteCategory(chosenCat.id, chosenCat.displayTitle)
                         }

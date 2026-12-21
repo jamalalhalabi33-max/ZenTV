@@ -28,6 +28,8 @@
     <string name="stalker_section_series_sub">TV Series</string>
     <string name="stalker_portal_error_title">Couldn\'t reach portal</string>
     <string name="category_all">All Channels</string>
+    <string name="category_all_movies">All Movies</string>
+    <string name="category_all_shows">All Shows</string>
     <string name="search_hint">Search…</string>
     <string name="empty_channels">No channels here</string>
     <string name="empty_favorites_title">No favorites yet</string>

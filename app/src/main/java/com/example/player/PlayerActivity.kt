@@ -306,7 +306,6 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             val resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-
             val pv = if (useTextureView) {
                 PlayerView(this).apply {
                     id = R.id.vod_player_view
@@ -356,68 +355,78 @@ class PlayerActivity : AppCompatActivity() {
             controller.setEmbedMode(true)
             controller.updatePlayerView(pv)
 
-            val engine = MatchExoPlayerEngine(
-                context = this,
-                forceSoftwareVideo = forceSoftwareVideo,
-                forceSoftwareAudio = forceSoftwareAudio,
-                forceStereoPcm = forceStereoPcm,
-                recoveryTier = recoveryTier,
-                onStateUpdate = { isBuffering ->
-                    runOnUiThread {
-                        if (!isFinishing && !isDestroyed) {
-                            controller.setConnecting(isBuffering)
-                        }
-                    }
-                },
-                onCodecRecoveryNeeded = { swVideo, swAudio, stereoPcm ->
-                    if (!isFinishing && !isDestroyed && recoveryTier < 2) {
-                        startMatchPlayback(
-                            watchUrl = watchUrl,
-                            externalMatchId = externalMatchId,
-                            forceSoftwareVideo = swVideo,
-                            forceSoftwareAudio = swAudio,
-                            forceStereoPcm = stereoPcm,
-                            useTextureView = recoveryTier >= 1,
-                            recoveryTier = recoveryTier + 1
-                        )
-                    }
-                },
-                onPlaybackError = { msg ->
-                    Log.w(tag, "Match playback error: $msg")
-                    if (!isFinishing && !isDestroyed) {
-                        controller.setConnecting(false)
-                        android.widget.Toast.makeText(
-                            this,
-                            msg.ifBlank { "Unable to play this match server." },
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
-                    }
+            fun attachExoPlayerAndPlay(serversToPlay: List<com.example.data.matches.MatchServer>, indexToPlay: Int) {
+                if (pv.parent == null) {
+                    container.addView(pv, 0)
                 }
-            )
-            matchEngine = engine
-            val exo = engine.initPlayer()
-            pv.player = exo
+                vodPlayerView = pv
+                controller.updatePlayerView(pv)
 
-            exo.addListener(object : Player.Listener {
-                override fun onVideoSizeChanged(videoSize: VideoSize) {
-                    if (videoSize.width > 0 && videoSize.height > 0) {
-                        currentVideoWidth = videoSize.width
-                        currentVideoHeight = videoSize.height
-                        currentPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
-                        if (!MobileScreenHelper.isTelevisionDevice(this@PlayerActivity)) {
-                            vodPlayerView?.apply {
-                                setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
-                                requestLayout()
+                val engine = matchEngine ?: MatchExoPlayerEngine(
+                    context = this,
+                    forceSoftwareVideo = forceSoftwareVideo,
+                    forceSoftwareAudio = forceSoftwareAudio,
+                    forceStereoPcm = forceStereoPcm,
+                    recoveryTier = recoveryTier,
+                    onStateUpdate = { isBuffering ->
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                controller.setConnecting(isBuffering)
                             }
                         }
+                    },
+                    onCodecRecoveryNeeded = { swVideo, swAudio, stereoPcm ->
+                        if (!isFinishing && !isDestroyed && recoveryTier < 2) {
+                            startMatchPlayback(
+                                watchUrl = watchUrl,
+                                externalMatchId = externalMatchId,
+                                forceSoftwareVideo = swVideo,
+                                forceSoftwareAudio = swAudio,
+                                forceStereoPcm = stereoPcm,
+                                useTextureView = recoveryTier >= 1,
+                                recoveryTier = recoveryTier + 1
+                            )
+                        }
+                    },
+                    onPlaybackError = { msg ->
+                        Log.w(tag, "Match playback error: $msg")
+                        if (!isFinishing && !isDestroyed) {
+                            controller.setConnecting(false)
+                            android.widget.Toast.makeText(
+                                this,
+                                msg.ifBlank { "Unable to play this match server." },
+                                android.widget.Toast.LENGTH_LONG
+                            ).show()
+                        }
                     }
+                ).also { createdEngine ->
+                    matchEngine = createdEngine
+                    val exo = createdEngine.initPlayer()
+                    pv.player = exo
+                    exo.addListener(object : Player.Listener {
+                        override fun onVideoSizeChanged(videoSize: VideoSize) {
+                            if (videoSize.width > 0 && videoSize.height > 0) {
+                                currentVideoWidth = videoSize.width
+                                currentVideoHeight = videoSize.height
+                                currentPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+                                if (!MobileScreenHelper.isTelevisionDevice(this@PlayerActivity)) {
+                                    vodPlayerView?.apply {
+                                        setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                                        requestLayout()
+                                    }
+                                }
+                            }
+                        }
+                    })
                 }
-            })
+                controller.setEmbedMode(false)
+                controller.setServers(serversToPlay, indexToPlay)
+                engine.playServer(serversToPlay[indexToPlay])
+            }
 
             if (resolvedMatchServers.isNotEmpty()) {
                 val idx = activeMatchServerIdx.coerceIn(0, resolvedMatchServers.lastIndex)
-                controller.setServers(resolvedMatchServers, idx)
-                engine.playServer(resolvedMatchServers[idx])
+                attachExoPlayerAndPlay(resolvedMatchServers, idx)
                 return
             }
 
@@ -452,9 +461,7 @@ class PlayerActivity : AppCompatActivity() {
                     } else {
                         resolvedMatchServers = result.servers
                         activeMatchServerIdx = 0
-                        controller.setEmbedMode(false)
-                        controller.setServers(result.servers, 0)
-                        engine.playServer(result.servers[0])
+                        attachExoPlayerAndPlay(result.servers, 0)
                         // Probe HLS master playlists in the background (max 64KB each) to add "Server X HD" pills
                         // without delaying initial playback on low-end Android TV devices.
                         matchHdExpandJob?.cancel()

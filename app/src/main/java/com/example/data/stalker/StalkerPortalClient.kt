@@ -1994,7 +1994,9 @@ class StalkerPortalClient(
         fun buildRequestParams(
             catOrGenreValue: String,
             typeOverride: String = mediaType.apiType,
-            omitOptionalFilters: Boolean = false
+            omitOptionalFilters: Boolean = false,
+            sendCategory: Boolean = true,
+            sendGenre: Boolean = true
         ): LinkedHashMap<String, String> {
             val params = LinkedHashMap<String, String>()
             params["type"] = typeOverride
@@ -2016,8 +2018,12 @@ class StalkerPortalClient(
                     params["episode_id"] = episodeId.ifBlank { "0" }
                 } else {
                     if (catOrGenreValue.isNotEmpty() || !omitOptionalFilters) {
-                        params["category"] = catOrGenreValue
-                        params["genre"] = catOrGenreValue.ifEmpty { "*" }
+                        if (sendCategory) {
+                            params["category"] = catOrGenreValue
+                        }
+                        if (sendGenre) {
+                            params["genre"] = catOrGenreValue.ifEmpty { "*" }
+                        }
                     }
                     if (!omitOptionalFilters) {
                         params["sortby"] = "added"
@@ -2033,6 +2039,59 @@ class StalkerPortalClient(
             params["p"] = safePage.toString()
             params["JsHttpRequest"] = "1-xml"
             return params
+        }
+
+        fun strategyFromToken(token: String?): AllOrderedStrategy {
+            if (token.isNullOrBlank() || token == "all_channels") {
+                return AllOrderedStrategy(primaryId, sendCategory = true, sendGenre = true, omitOptional = false)
+            }
+            val omit = token.endsWith("_omit")
+            val withoutOmit = if (omit) token.removeSuffix("_omit") else token
+            val (sendCat, sendGenre, paramVal) = when {
+                withoutOmit.startsWith("ordered_co:") -> Triple(true, false, withoutOmit.removePrefix("ordered_co:"))
+                withoutOmit.startsWith("ordered_go:") -> Triple(false, true, withoutOmit.removePrefix("ordered_go:"))
+                else -> Triple(true, true, withoutOmit.removePrefix("ordered:"))
+            }
+            return AllOrderedStrategy(paramVal, sendCat, sendGenre, omit || paramVal.isEmpty())
+        }
+
+        fun tokenForStrategy(s: AllOrderedStrategy): String {
+            val prefix = when {
+                s.sendCategory && !s.sendGenre -> "ordered_co:"
+                !s.sendCategory && s.sendGenre -> "ordered_go:"
+                else -> "ordered:"
+            }
+            return if (s.omitOptional) "$prefix${s.param}_omit" else "$prefix${s.param}"
+        }
+
+        fun fallbackStrategies(initial: AllOrderedStrategy): List<AllOrderedStrategy> {
+            val list = ArrayList<AllOrderedStrategy>(10)
+            if (mediaType == StalkerMediaType.ITV) {
+                for (cand in listOf("*", "0", "")) {
+                    val omit = cand.isEmpty()
+                    val s = AllOrderedStrategy(cand, sendCategory = false, sendGenre = true, omitOptional = omit)
+                    if (s != initial) list.add(s)
+                }
+                val cleanStar = AllOrderedStrategy("*", sendCategory = false, sendGenre = true, omitOptional = true)
+                if (cleanStar != initial && !list.contains(cleanStar)) list.add(cleanStar)
+                return list
+            }
+            val candidates = listOf(
+                AllOrderedStrategy("*", sendCategory = true, sendGenre = false, omitOptional = false),
+                AllOrderedStrategy("0", sendCategory = true, sendGenre = false, omitOptional = false),
+                AllOrderedStrategy("*", sendCategory = false, sendGenre = true, omitOptional = false),
+                AllOrderedStrategy("*", sendCategory = true, sendGenre = true, omitOptional = false),
+                AllOrderedStrategy("0", sendCategory = true, sendGenre = true, omitOptional = false),
+                AllOrderedStrategy("*", sendCategory = true, sendGenre = false, omitOptional = true),
+                AllOrderedStrategy("0", sendCategory = true, sendGenre = false, omitOptional = true),
+                AllOrderedStrategy("", sendCategory = false, sendGenre = false, omitOptional = true),
+                AllOrderedStrategy("*", sendCategory = true, sendGenre = true, omitOptional = true),
+                AllOrderedStrategy("*", sendCategory = false, sendGenre = true, omitOptional = true)
+            )
+            for (c in candidates) {
+                if (c != initial) list.add(c)
+            }
+            return list
         }
 
         fun parseCandidate(p: StalkerPortal, rawBody: String): StalkerPageResult? {
@@ -2058,13 +2117,11 @@ class StalkerPortalClient(
         val strategyKey = "${portal.id}|${mediaType.apiType}"
         val cachedStrategy = if (isAllRequest) winningAllStrategyCache[strategyKey] else null
 
-        // Fast path for ITV "All" without search: get_all_channels returns EVERY channel in a single
-        // HTTP roundtrip, instead of fetching only page 1 (14 channels) from get_ordered_list.
         if (isAllRequest &&
             mediaType == StalkerMediaType.ITV &&
             safePage == 1 &&
             searchQuery.isBlank() &&
-            cachedStrategy?.startsWith("ordered:") != true
+            cachedStrategy?.startsWith("ordered") != true
         ) {
             val allParams = linkedMapOf(
                 "type" to "itv",
@@ -2080,24 +2137,21 @@ class StalkerPortalClient(
             }
         }
 
-        val initialParam = if (isAllRequest && cachedStrategy != null && cachedStrategy != "all_channels") {
-            cachedStrategy.removePrefix("ordered:").removeSuffix("_omit")
-        } else {
-            primaryId
-        }
-        val initialOmit = isAllRequest && cachedStrategy != null &&
-            (cachedStrategy.endsWith("_omit") || initialParam.isEmpty())
-
+        val initialStrategy = strategyFromToken(cachedStrategy)
         var (updated, body) = executeAuthenticated(
             currentPortal,
-            buildRequestParams(initialParam, omitOptionalFilters = initialOmit),
+            buildRequestParams(
+                catOrGenreValue = initialStrategy.param,
+                omitOptionalFilters = initialStrategy.omitOptional,
+                sendCategory = initialStrategy.sendCategory,
+                sendGenre = initialStrategy.sendGenre
+            ),
             onSessionUpdated
         )
         var parsed = parseCandidate(updated, body)
 
         if (isAllRequest && parsed != null && parsed.items.isNotEmpty() && cachedStrategy == null) {
-            val token = if (initialOmit) "ordered:${initialParam}_omit" else "ordered:$initialParam"
-            winningAllStrategyCache[strategyKey] = token
+            winningAllStrategyCache[strategyKey] = tokenForStrategy(initialStrategy)
         }
 
         // Fallback: portals frequently expect type=vod for Series seasons/episodes or type=series for VOD shows
@@ -2120,42 +2174,37 @@ class StalkerPortalClient(
 
         // Fallback for "All" across ITV / VOD / SERIES when primary "*" or "0" yields empty items
         if ((parsed == null || parsed.items.isEmpty()) && isAllRequest) {
-            val allCandidates = listOf("*", "0", "").filter { it != initialParam }
-            for (cand in allCandidates) {
-                val omit = cand.isEmpty()
+            for (cand in fallbackStrategies(initialStrategy)) {
                 val (candPortal, candBody) = executeAuthenticated(
                     updated,
-                    buildRequestParams(cand, omitOptionalFilters = omit),
+                    buildRequestParams(
+                        catOrGenreValue = cand.param,
+                        omitOptionalFilters = cand.omitOptional,
+                        sendCategory = cand.sendCategory,
+                        sendGenre = cand.sendGenre
+                    ),
                     onSessionUpdated
                 )
                 updated = candPortal
                 val candParsed = parseCandidate(candPortal, candBody)
                 if (candParsed != null && candParsed.items.isNotEmpty()) {
-                    winningAllStrategyCache[strategyKey] = if (omit) "ordered:${cand}_omit" else "ordered:$cand"
+                    winningAllStrategyCache[strategyKey] = tokenForStrategy(cand)
                     body = candBody
                     parsed = candParsed
                     break
-                }
-            }
-            // Some portals reject category="*" & genre="*" unless sortby/fav filters are omitted or all_channels is used
-            if ((parsed == null || parsed.items.isEmpty()) && !initialOmit) {
-                val (cleanPortal, cleanBody) = executeAuthenticated(
-                    updated,
-                    buildRequestParams("*", omitOptionalFilters = true),
-                    onSessionUpdated
-                )
-                updated = cleanPortal
-                val cleanParsed = parseCandidate(cleanPortal, cleanBody)
-                if (cleanParsed != null && cleanParsed.items.isNotEmpty()) {
-                    winningAllStrategyCache[strategyKey] = "ordered:*_omit"
-                    body = cleanBody
-                    parsed = cleanParsed
                 }
             }
         }
 
         return updated to body
     }
+
+    private data class AllOrderedStrategy(
+        val param: String,
+        val sendCategory: Boolean,
+        val sendGenre: Boolean,
+        val omitOptional: Boolean
+    )
 
     /**
      * Streams a Stalker ordered list / `get_all_channels` HTTP JSON payload straight from the socket
@@ -2189,7 +2238,9 @@ class StalkerPortalClient(
         fun buildRequestParams(
             catOrGenreValue: String,
             typeOverride: String = mediaType.apiType,
-            omitOptionalFilters: Boolean = false
+            omitOptionalFilters: Boolean = false,
+            sendCategory: Boolean = true,
+            sendGenre: Boolean = true
         ): LinkedHashMap<String, String> {
             val params = LinkedHashMap<String, String>()
             params["type"] = typeOverride
@@ -2211,8 +2262,12 @@ class StalkerPortalClient(
                     params["episode_id"] = episodeId.ifBlank { "0" }
                 } else {
                     if (catOrGenreValue.isNotEmpty() || !omitOptionalFilters) {
-                        params["category"] = catOrGenreValue
-                        params["genre"] = catOrGenreValue.ifEmpty { "*" }
+                        if (sendCategory) {
+                            params["category"] = catOrGenreValue
+                        }
+                        if (sendGenre) {
+                            params["genre"] = catOrGenreValue.ifEmpty { "*" }
+                        }
                     }
                     if (!omitOptionalFilters) {
                         params["sortby"] = "added"
@@ -2228,6 +2283,59 @@ class StalkerPortalClient(
             params["p"] = safePage.toString()
             params["JsHttpRequest"] = "1-xml"
             return params
+        }
+
+        fun strategyFromToken(token: String?): AllOrderedStrategy {
+            if (token.isNullOrBlank() || token == "all_channels") {
+                return AllOrderedStrategy(primaryId, sendCategory = true, sendGenre = true, omitOptional = false)
+            }
+            val omit = token.endsWith("_omit")
+            val withoutOmit = if (omit) token.removeSuffix("_omit") else token
+            val (sendCat, sendGenre, paramVal) = when {
+                withoutOmit.startsWith("ordered_co:") -> Triple(true, false, withoutOmit.removePrefix("ordered_co:"))
+                withoutOmit.startsWith("ordered_go:") -> Triple(false, true, withoutOmit.removePrefix("ordered_go:"))
+                else -> Triple(true, true, withoutOmit.removePrefix("ordered:"))
+            }
+            return AllOrderedStrategy(paramVal, sendCat, sendGenre, omit || paramVal.isEmpty())
+        }
+
+        fun tokenForStrategy(s: AllOrderedStrategy): String {
+            val prefix = when {
+                s.sendCategory && !s.sendGenre -> "ordered_co:"
+                !s.sendCategory && s.sendGenre -> "ordered_go:"
+                else -> "ordered:"
+            }
+            return if (s.omitOptional) "$prefix${s.param}_omit" else "$prefix${s.param}"
+        }
+
+        fun fallbackStrategies(initial: AllOrderedStrategy): List<AllOrderedStrategy> {
+            val list = ArrayList<AllOrderedStrategy>(10)
+            if (mediaType == StalkerMediaType.ITV) {
+                for (cand in listOf("*", "0", "")) {
+                    val omit = cand.isEmpty()
+                    val s = AllOrderedStrategy(cand, sendCategory = false, sendGenre = true, omitOptional = omit)
+                    if (s != initial) list.add(s)
+                }
+                val cleanStar = AllOrderedStrategy("*", sendCategory = false, sendGenre = true, omitOptional = true)
+                if (cleanStar != initial && !list.contains(cleanStar)) list.add(cleanStar)
+                return list
+            }
+            val candidates = listOf(
+                AllOrderedStrategy("*", sendCategory = true, sendGenre = false, omitOptional = false),
+                AllOrderedStrategy("0", sendCategory = true, sendGenre = false, omitOptional = false),
+                AllOrderedStrategy("*", sendCategory = false, sendGenre = true, omitOptional = false),
+                AllOrderedStrategy("*", sendCategory = true, sendGenre = true, omitOptional = false),
+                AllOrderedStrategy("0", sendCategory = true, sendGenre = true, omitOptional = false),
+                AllOrderedStrategy("*", sendCategory = true, sendGenre = false, omitOptional = true),
+                AllOrderedStrategy("0", sendCategory = true, sendGenre = false, omitOptional = true),
+                AllOrderedStrategy("", sendCategory = false, sendGenre = false, omitOptional = true),
+                AllOrderedStrategy("*", sendCategory = true, sendGenre = true, omitOptional = true),
+                AllOrderedStrategy("*", sendCategory = false, sendGenre = true, omitOptional = true)
+            )
+            for (c in candidates) {
+                if (c != initial) list.add(c)
+            }
+            return list
         }
 
         fun tryStreamRequest(
@@ -2278,7 +2386,7 @@ class StalkerPortalClient(
                             return@use null
                         }
                         val headStr = String(headBuf, 0, headRead)
-                        val headTrimmed = headStr.trimStart()
+                        val headTrimmed = headStr.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
                         val looksSmallAuthError = headRead < 512 && isAuthErrorResponse(headTrimmed)
                         val containsExplicitAuthErr = !headTrimmed.startsWith("{") && !headTrimmed.startsWith("[")
                         if (looksSmallAuthError || containsExplicitAuthErr ||
@@ -2338,7 +2446,7 @@ class StalkerPortalClient(
             mediaType == StalkerMediaType.ITV &&
             safePage == 1 &&
             searchQuery.isBlank() &&
-            cachedStrategy?.startsWith("ordered:") != true
+            cachedStrategy?.startsWith("ordered") != true
         ) {
             val allParams = linkedMapOf(
                 "type" to "itv",
@@ -2362,47 +2470,36 @@ class StalkerPortalClient(
             }
         }
 
-        val initialParam = if (isAllRequest && cachedStrategy != null && cachedStrategy != "all_channels") {
-            cachedStrategy.removePrefix("ordered:").removeSuffix("_omit")
-        } else {
-            primaryId
-        }
-        val initialOmit = isAllRequest && cachedStrategy != null &&
-            (cachedStrategy.endsWith("_omit") || initialParam.isEmpty())
-
+        val initialStrategy = strategyFromToken(cachedStrategy)
         var (updated, streamedRes) = tryStreamRequest(
             currentPortal,
-            buildRequestParams(initialParam, omitOptionalFilters = initialOmit)
+            buildRequestParams(
+                catOrGenreValue = initialStrategy.param,
+                omitOptionalFilters = initialStrategy.omitOptional,
+                sendCategory = initialStrategy.sendCategory,
+                sendGenre = initialStrategy.sendGenre
+            )
         )
         if (isAllRequest && streamedRes != null && streamedRes.totalItems > 0 && cachedStrategy == null) {
-            winningAllStrategyCache[strategyKey] =
-                if (initialOmit) "ordered:${initialParam}_omit" else "ordered:$initialParam"
+            winningAllStrategyCache[strategyKey] = tokenForStrategy(initialStrategy)
         }
 
         if ((streamedRes == null || streamedRes.totalItems <= 0) && isAllRequest) {
-            val allCandidates = listOf("*", "0", "").filter { it != initialParam }
-            for (cand in allCandidates) {
-                val omit = cand.isEmpty()
+            for (cand in fallbackStrategies(initialStrategy)) {
                 val (candPortal, candRes) = tryStreamRequest(
                     updated,
-                    buildRequestParams(cand, omitOptionalFilters = omit)
+                    buildRequestParams(
+                        catOrGenreValue = cand.param,
+                        omitOptionalFilters = cand.omitOptional,
+                        sendCategory = cand.sendCategory,
+                        sendGenre = cand.sendGenre
+                    )
                 )
                 updated = candPortal
                 if (candRes != null && candRes.totalItems > 0) {
-                    winningAllStrategyCache[strategyKey] = if (omit) "ordered:${cand}_omit" else "ordered:$cand"
+                    winningAllStrategyCache[strategyKey] = tokenForStrategy(cand)
                     streamedRes = candRes
                     break
-                }
-            }
-            if ((streamedRes == null || streamedRes.totalItems <= 0) && !initialOmit) {
-                val (cleanPortal, cleanRes) = tryStreamRequest(
-                    updated,
-                    buildRequestParams("*", omitOptionalFilters = true)
-                )
-                updated = cleanPortal
-                if (cleanRes != null && cleanRes.totalItems > 0) {
-                    winningAllStrategyCache[strategyKey] = "ordered:*_omit"
-                    streamedRes = cleanRes
                 }
             }
         }

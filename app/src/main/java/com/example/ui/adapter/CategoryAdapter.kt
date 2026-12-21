@@ -199,6 +199,7 @@ class CategoryAdapter(
                     tvName.paint.style = android.graphics.Paint.Style.FILL
                     tvName.paint.strokeWidth = 0f
                 }
+                (tvName.parent as? View)?.requestLayout()
             }
 
             bindFavoriteState(category, animate = false)

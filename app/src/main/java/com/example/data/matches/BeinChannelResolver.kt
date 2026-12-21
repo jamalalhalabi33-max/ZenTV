@@ -51,6 +51,18 @@ object BeinChannelResolver {
     private val EXPLICIT_NUMBER_REGEX = Regex("""(?<!\d)([1-9][0-9]?)(?!\d)""")
     private val EXCLUDED_LANG_WORD_REGEX = Regex("""\b(?:en|fr|tr)\b""")
 
+    private class CachedCategoryTargets(
+        val signature: String,
+        val byChannelNumber: Map<Int, BeinChannelTarget>
+    )
+
+    private val categoryTargetCache = java.util.concurrent.ConcurrentHashMap<String, CachedCategoryTargets>()
+
+    private fun <T> buildListSignature(items: List<T>, idProvider: (T) -> String): String {
+        if (items.isEmpty()) return "0"
+        return "${items.size}|${idProvider(items.first())}|${idProvider(items.last())}"
+    }
+
     fun loadFavoriteCategoryOptions(db: ZenDatabaseHelper): List<BeinFavoriteCategoryOption> {
         val options = ArrayList<BeinFavoriteCategoryOption>()
         val m3uCats: List<FavoriteCategory> = db.getFavoriteCategories()
@@ -111,21 +123,30 @@ object BeinChannelResolver {
                     val catFilter = if (favCat.isAllChannels) null else favCat.categoryName
                     channels = db.getChannels(favCat.playlistId, catFilter, null)
                 }
-                val picked = pickChannelForNumber(channels, channelNumber) { it.name }
-                if (picked != null) {
-                    if (picked.id.startsWith(ZenDatabaseHelper.ENC_STK_ROW_PREFIX)) {
-                        val resolvedStalker = db.getCachedFavoriteCategoryStalkerItemByRowId(picked.id)
-                        if (resolvedStalker != null) {
-                            val (portalId, stkItem) = resolvedStalker
-                            val stkPortal = db.getStalkerPortalById(portalId)
-                            if (stkPortal != null) {
-                                return@withContext BeinChannelTarget.StalkerChannelTarget(stkPortal, stkItem)
+                val sig = "m3u:${buildListSignature(channels) { "${it.id}:${it.name}" }}"
+                val cached = categoryTargetCache[selectedCategoryId]
+                val resolvedMap = if (cached != null && cached.signature == sig) {
+                    cached.byChannelNumber
+                } else {
+                    val built = HashMap<Int, BeinChannelTarget>(9)
+                    for (n in 1..9) {
+                        val picked = pickChannelForNumber(channels, n) { it.name } ?: continue
+                        val target = if (picked.id.startsWith(ZenDatabaseHelper.ENC_STK_ROW_PREFIX)) {
+                            val resolvedStalker = db.getCachedFavoriteCategoryStalkerItemByRowId(picked.id)
+                            resolvedStalker?.let { (portalId, stkItem) ->
+                                db.getStalkerPortalById(portalId)?.let { stkPortal ->
+                                    BeinChannelTarget.StalkerChannelTarget(stkPortal, stkItem)
+                                }
                             }
+                        } else {
+                            BeinChannelTarget.M3uChannelTarget(picked)
                         }
-                    } else {
-                        return@withContext BeinChannelTarget.M3uChannelTarget(picked)
+                        if (target != null) built[n] = target
                     }
+                    categoryTargetCache[selectedCategoryId] = CachedCategoryTargets(sig, built)
+                    built
                 }
+                resolvedMap[channelNumber]?.let { return@withContext it }
             }
         }
 
@@ -141,27 +162,39 @@ object BeinChannelResolver {
                     val fetched = fetchAndCacheStalkerCategory(db, defaultPortal, stalkerFav)
                     items = fetched.filter { it.kind == StalkerItemKind.CHANNEL }
                 }
-                val picked = pickChannelForNumber(items, channelNumber) { it.name }
-                if (picked != null) {
-                    if (picked.portalId.startsWith(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)) {
-                        val playlistId = picked.portalId.removePrefix(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)
-                        val m3uChannel = Channel(
-                            id = picked.id,
-                            playlistId = playlistId,
-                            playlistName = "",
-                            name = picked.name,
-                            logoUrl = picked.logoUrl,
-                            groupTitle = picked.categoryId,
-                            streamUrl = picked.cmd,
-                            isFavorite = true
-                        )
-                        return@withContext BeinChannelTarget.M3uChannelTarget(m3uChannel)
+                val sig = "stk:${buildListSignature(items) { "${it.id}:${it.name}" }}"
+                val cached = categoryTargetCache[selectedCategoryId]
+                val resolvedMap = if (cached != null && cached.signature == sig) {
+                    cached.byChannelNumber
+                } else {
+                    val built = HashMap<Int, BeinChannelTarget>(9)
+                    for (n in 1..9) {
+                        val picked = pickChannelForNumber(items, n) { it.name } ?: continue
+                        val target: BeinChannelTarget? = if (picked.portalId.startsWith(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)) {
+                            val playlistId = picked.portalId.removePrefix(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)
+                            BeinChannelTarget.M3uChannelTarget(
+                                Channel(
+                                    id = picked.id,
+                                    playlistId = playlistId,
+                                    playlistName = "",
+                                    name = picked.name,
+                                    logoUrl = picked.logoUrl,
+                                    groupTitle = picked.categoryId,
+                                    streamUrl = picked.cmd,
+                                    isFavorite = true
+                                )
+                            )
+                        } else {
+                            (db.getStalkerPortalById(picked.portalId) ?: defaultPortal)?.let { targetPortal ->
+                                BeinChannelTarget.StalkerChannelTarget(targetPortal, picked)
+                            }
+                        }
+                        if (target != null) built[n] = target
                     }
-                    val targetPortal = db.getStalkerPortalById(picked.portalId) ?: defaultPortal
-                    if (targetPortal != null) {
-                        return@withContext BeinChannelTarget.StalkerChannelTarget(targetPortal, picked)
-                    }
+                    categoryTargetCache[selectedCategoryId] = CachedCategoryTargets(sig, built)
+                    built
                 }
+                resolvedMap[channelNumber]?.let { return@withContext it }
             }
         }
 

@@ -190,13 +190,13 @@ class StalkerController(
 
         val portalSem = Semaphore(if (isLowRamDevice) 2 else 3)
         val sectionTypes = arrayOf(StalkerMediaType.ITV, StalkerMediaType.VOD, StalkerMediaType.SERIES)
-        val allCategoryLabel = runCatching { activity.getString(R.string.category_all) }.getOrDefault("All")
 
         val sectionJobs = portals.flatMap { portal ->
             sectionTypes.map { mediaType ->
                 async(Dispatchers.IO) {
                     portalSem.withPermit {
                         runCatching {
+                            val allCategoryLabel = getAllCategoryTitle(mediaType)
                             val cacheKey = "cat_v2:${portal.id}:${mediaType.apiType}"
                             val favIds = db.getStalkerFavoriteIds(portal.id)
                             var rawJson = db.playlistCache.getStalkerCache(cacheKey)
@@ -230,7 +230,8 @@ class StalkerController(
                                 }
                                 for (cat in rawCats) {
                                     val favId = db.buildStalkerFavoriteId(portal.id, mediaType, StalkerItemKind.CATEGORY, cat.id)
-                                    combined.add(cat.copy(isFavorite = favIds.contains(favId)))
+                                    val displayTitle = if (cat.isAllCategory) allCategoryLabel else cat.title
+                                    combined.add(cat.copy(title = displayTitle, isFavorite = favIds.contains(favId)))
                                 }
                                 withContext(Dispatchers.Main) {
                                     if (!activity.isFinishing && !activity.isDestroyed) {
@@ -303,12 +304,12 @@ class StalkerController(
     private val spanByViewType = IntArray(6) { 6 }
     internal var posterColumnsCount: Int = 2
         private set
-    private var preloadedFrontierRow: Int = -1
+    private var preloadedFrontierItemIdx: Int = -1
     private var currentImageHeaders: Map<String, String> = emptyMap()
 
     companion object {
-        const val INITIAL_PRELOAD_ROWS = 7
-        const val LOOKAHEAD_ROWS_FROM_LAST_VISIBLE = 4
+        const val INITIAL_PRELOAD_ROWS = 9
+        const val LOOKAHEAD_ROWS_FROM_LAST_VISIBLE = 6
         const val DISPLAY_WINDOW_SIZE = 120
         const val APPEND_WINDOW_SIZE = 80
         private const val BG_MAX_PAGES = 200
@@ -352,6 +353,18 @@ class StalkerController(
             if (level >= 3 && hasMore && !loadingMore && showingCachedFavCategoryId == null) {
                 loadNextPage()
             }
+        },
+        onMediaFocused = { pos ->
+            if (level >= 3 && activeMediaType != StalkerMediaType.ITV) {
+                val safeCols = posterColumnsCount.coerceAtLeast(1)
+                val focusedTargetRow = pos / safeCols + LOOKAHEAD_ROWS_FROM_LAST_VISIBLE
+                val lastVisible = (rvStalker.layoutManager as? GridLayoutManager)
+                    ?.findLastVisibleItemPosition()
+                    ?.takeIf { it != RecyclerView.NO_POSITION }
+                    ?: pos
+                val visibleTargetRow = computeTargetFrontierRow(lastVisible, safeCols, isInitial = false)
+                preloadPosterRowsUpTo(maxOf(focusedTargetRow, visibleTargetRow))
+            }
         }
     )
 
@@ -388,13 +401,7 @@ class StalkerController(
                     level >= 3 &&
                     activeMediaType != StalkerMediaType.ITV
                 ) {
-                    val lastVisible = gridLm.findLastVisibleItemPosition()
-                    if (lastVisible != RecyclerView.NO_POSITION) {
-                        val targetRow = computeTargetFrontierRow(lastVisible, posterColumnsCount, isInitial = false)
-                        if (targetRow > preloadedFrontierRow) {
-                            preloadPosterRowsUpTo(targetRow)
-                        }
-                    }
+                    sweepPosterPreloadsIfVisible()
                 }
             }
 
@@ -406,9 +413,7 @@ class StalkerController(
                         recyclerView.scrollState != RecyclerView.SCROLL_STATE_SETTLING
                     ) {
                         val targetRow = computeTargetFrontierRow(lastVisible, posterColumnsCount, isInitial = false)
-                        if (targetRow > preloadedFrontierRow) {
-                            preloadPosterRowsUpTo(targetRow)
-                        }
+                        preloadPosterRowsUpTo(targetRow)
                     }
                     if (level >= 3 && hasMore && !loadingMore && showingCachedFavCategoryId == null &&
                         lastVisible >= adapter.itemCount - 8
@@ -470,23 +475,46 @@ class StalkerController(
     }
 
     private fun resetAndTriggerInitialPosterPreload() {
-        preloadedFrontierRow = -1
+        preloadedFrontierItemIdx = -1
         if (level >= 3 && activeMediaType != StalkerMediaType.ITV) {
-            preloadPosterRowsUpTo(computeTargetFrontierRow(0, posterColumnsCount, isInitial = true))
+            val lastVisible = (rvStalker.layoutManager as? GridLayoutManager)
+                ?.findLastVisibleItemPosition()
+                ?.takeIf { it != RecyclerView.NO_POSITION }
+                ?: -1
+            val targetRow = if (lastVisible > 0) {
+                computeTargetFrontierRow(lastVisible, posterColumnsCount, isInitial = false)
+            } else {
+                computeTargetFrontierRow(0, posterColumnsCount, isInitial = true)
+            }
+            preloadPosterRowsUpTo(targetRow)
         }
     }
 
+    fun sweepPosterPreloadsIfVisible() {
+        if (level < 3 || activeMediaType == StalkerMediaType.ITV) return
+        if (rvStalker.visibility != View.VISIBLE || adapter.itemCount == 0) return
+        val lastVisible = (rvStalker.layoutManager as? GridLayoutManager)
+            ?.findLastVisibleItemPosition()
+            ?.takeIf { it != RecyclerView.NO_POSITION }
+            ?: 0
+        val focusedChildPos = rvStalker.focusedChild?.let { child ->
+            rvStalker.getChildAdapterPosition(child).takeIf { it != RecyclerView.NO_POSITION }
+        } ?: -1
+        val anchorPos = maxOf(lastVisible, focusedChildPos)
+        val targetRow = computeTargetFrontierRow(anchorPos, posterColumnsCount, isInitial = anchorPos == 0)
+        preloadPosterRowsUpTo(targetRow)
+    }
+
     private fun preloadPosterRowsUpTo(targetRow: Int) {
-        if (targetRow <= preloadedFrontierRow) return
-        val rows = adapter.currentList
-        if (rows.isEmpty()) return
-        val cols = posterColumnsCount.coerceAtLeast(1)
-        val startRow = preloadedFrontierRow + 1
-        val startIdx = (startRow * cols).coerceAtLeast(0)
-        val endIdx = ((targetRow + 1) * cols - 1).coerceAtMost(rows.lastIndex)
-        preloadedFrontierRow = targetRow
-        if (startIdx > endIdx) return
         val loader = TvImageLoader.get(activity)
+        if (loader.arePreloadsPaused()) return
+        val rows = adapter.currentList
+        if (rows.isEmpty() || targetRow < 0) return
+        val cols = posterColumnsCount.coerceAtLeast(1)
+        val endIdx = ((targetRow + 1) * cols - 1).coerceAtMost(rows.lastIndex)
+        if (endIdx <= preloadedFrontierItemIdx) return
+        val startIdx = (preloadedFrontierItemIdx + 1).coerceAtLeast(0)
+        preloadedFrontierItemIdx = endIdx
         for (idx in startIdx..endIdx) {
             val row = rows[idx] as? StalkerListItem.MediaRow ?: continue
             if (row.item.kind == StalkerItemKind.CHANNEL) continue
@@ -499,13 +527,31 @@ class StalkerController(
         }
     }
 
+    private fun getAllCategoryTitle(mediaType: StalkerMediaType = activeMediaType): String {
+        return when (mediaType) {
+            StalkerMediaType.ITV -> runCatching { activity.getString(R.string.category_all) }.getOrDefault("All Channels")
+            StalkerMediaType.VOD -> runCatching { activity.getString(R.string.category_all_movies) }.getOrDefault("All Movies")
+            StalkerMediaType.SERIES -> runCatching { activity.getString(R.string.category_all_shows) }.getOrDefault("All Shows")
+        }
+    }
+
+    private fun normalizeAllCategoryTitle(cat: StalkerCategory): StalkerCategory {
+        if (!cat.isAllCategory && !StalkerPortalClient.isAllCategoryId(cat.id)) return cat
+        val targetTitle = getAllCategoryTitle(cat.mediaType)
+        return if (cat.title == targetTitle && cat.isAllCategory) {
+            cat
+        } else {
+            cat.copy(title = targetTitle, isAllCategory = true)
+        }
+    }
+
     fun getTopBarTitle(): String {
         val portalName = activePortal?.name ?: ""
         return when (level) {
             0 -> activity.getString(if (unifiedHomeMode) R.string.nav_home else R.string.nav_stalker)
             1 -> portalName
             2 -> ""
-            3 -> activeCategory?.title ?: activity.getString(R.string.category_all)
+            3 -> activeCategory?.let { normalizeAllCategoryTitle(it).title } ?: getAllCategoryTitle()
             4 -> activeShow?.name ?: portalName
             else -> activeSeason?.name ?: activeShow?.name ?: portalName
         }
@@ -974,15 +1020,23 @@ class StalkerController(
         if (ramCached != null) {
             hideProgressLoading()
             val favSet = portalFavoriteIdsCache[portal.id]
-            val synced = if (favSet != null) {
-                ramCached.map { cat ->
+            val allLabel = getAllCategoryTitle(mediaType)
+            var changed = false
+            val synced = ramCached.map { cat ->
+                val targetTitle = if (cat.isAllCategory) allLabel else cat.title
+                val isFavNow = if (favSet != null) {
                     val favId = db.buildStalkerFavoriteId(portal.id, mediaType, StalkerItemKind.CATEGORY, cat.id)
-                    val isFavNow = favSet.contains(favId)
-                    if (cat.isFavorite == isFavNow) cat else cat.copy(isFavorite = isFavNow)
-                }.also { cachedSectionCategories.put(cacheKey, it) }
-            } else {
-                ramCached
-            }
+                    favSet.contains(favId)
+                } else {
+                    cat.isFavorite
+                }
+                if (cat.isFavorite == isFavNow && cat.title == targetTitle) {
+                    cat
+                } else {
+                    changed = true
+                    cat.copy(title = targetTitle, isFavorite = isFavNow)
+                }
+            }.also { if (changed) cachedSectionCategories.put(cacheKey, it) }
             renderSectionCategories(
                 parsed = synced,
                 latestPortal = portal,
@@ -1018,6 +1072,7 @@ class StalkerController(
                 }
 
                 val parsed = withContext(Dispatchers.IO) {
+                    val allLabel = getAllCategoryTitle(mediaType)
                     val rawCats = StalkerPortalClient.parseCategoriesJson(rawJson, mediaType)
                     val favIds = db.getStalkerFavoriteIds(portal.id)
                     portalFavoriteIdsCache[portal.id] = HashSet(favIds)
@@ -1027,7 +1082,7 @@ class StalkerController(
                         combined.add(
                             StalkerCategory(
                                 id = "*",
-                                title = activity.getString(R.string.category_all),
+                                title = allLabel,
                                 mediaType = mediaType,
                                 isAllCategory = true,
                                 isFavorite = favIds.contains(allCatId)
@@ -1036,7 +1091,8 @@ class StalkerController(
                     }
                     for (cat in rawCats) {
                         val favId = db.buildStalkerFavoriteId(portal.id, mediaType, StalkerItemKind.CATEGORY, cat.id)
-                        combined.add(cat.copy(isFavorite = favIds.contains(favId)))
+                        val displayTitle = if (cat.isAllCategory) allLabel else cat.title
+                        combined.add(cat.copy(title = displayTitle, isFavorite = favIds.contains(favId)))
                     }
                     combined
                 }
@@ -1149,9 +1205,11 @@ class StalkerController(
             showingCachedFavCategoryId = knownFavId
             adapter.showCachedChannelLogos = (category.mediaType == StalkerMediaType.ITV)
             adapter.hideFavoriteStars = true
-            activeCategory = if (category.isFavorite) category else category.copy(isFavorite = true)
+            val normalizedCat = normalizeAllCategoryTitle(category)
+            activeCategory = if (normalizedCat.isFavorite) normalizedCat else normalizedCat.copy(isFavorite = true)
             activeShow = null
             activeSeason = null
+            preloadedFrontierItemIdx = -1
             level = 3
             unfilteredLevel3Items.clear()
             unfilteredLevel3HasMore = false
@@ -1184,9 +1242,11 @@ class StalkerController(
             showingCachedFavCategoryId = if (useCachedCategoryMode) favId else null
             adapter.showCachedChannelLogos = useCachedCategoryMode && category.mediaType == StalkerMediaType.ITV
             adapter.hideFavoriteStars = useCachedCategoryMode
-            activeCategory = if (category.isFavorite == isFav) category else category.copy(isFavorite = isFav)
+            val normalizedCat = normalizeAllCategoryTitle(category)
+            activeCategory = if (normalizedCat.isFavorite == isFav) normalizedCat else normalizedCat.copy(isFavorite = isFav)
             activeShow = null
             activeSeason = null
+            preloadedFrontierItemIdx = -1
             level = 3
             unfilteredLevel3Items.clear()
             unfilteredLevel3HasMore = false
@@ -1384,7 +1444,8 @@ class StalkerController(
                             startPage = meta.maxPage + 1,
                             initialCachedCount = meta.cachedCount,
                             knownTotal = meta.totalItems,
-                            expectedGen = expectedGen
+                            expectedGen = expectedGen,
+                            appendFirstBatchToUi = windowItems.size < DISPLAY_WINDOW_SIZE
                         )
                     } else if (!meta.isComplete && initialQuery.length >= 2) {
                         triggerHybridPortalSearchMerge(portal, catId, catCtxKey, initialQuery, expectedGen, focusGrid)
@@ -1693,13 +1754,13 @@ class StalkerController(
                 var totalCached = initialCachedCount
                 var maxTotal = knownTotal
                 var reachedEnd = false
-                var didInitialGridFill = !appendFirstBatchToUi
-                val sem = Semaphore(2)
+                val sem = Semaphore(if (isLowRamDevice) 3 else 4)
 
                 while (page <= BG_MAX_PAGES && totalCached < BG_MAX_ITEMS && !reachedEnd) {
                     if (level != 3 || catalogContextKey != catCtxKey) break
 
-                    val batchEnd = minOf(page + 1, BG_MAX_PAGES)
+                    val batchSize = if (totalCached < DISPLAY_WINDOW_SIZE) 4 else 2
+                    val batchEnd = minOf(page + batchSize - 1, BG_MAX_PAGES)
                     val batchPages = (page..batchEnd).toList()
                     val results = batchPages.map { pg ->
                         async {
@@ -1729,7 +1790,7 @@ class StalkerController(
                     }.awaitAll().filterNotNull().sortedBy { it.first }
 
                     if (results.isEmpty()) break
-                    val batchItems = ArrayList<StalkerMediaItem>(32)
+                    val batchItems = ArrayList<StalkerMediaItem>(batchPages.size * 16)
                     var highestPageDone = page - 1
                     for ((pg, up, parsed) in results) {
                         currentPortal = up
@@ -1771,8 +1832,12 @@ class StalkerController(
                         replaceExisting = false
                     )
 
-                    if (!didInitialGridFill && activeSearchQuery.isBlank() && level == 3 && catalogContextKey == catCtxKey) {
-                        didInitialGridFill = true
+                    if (appendFirstBatchToUi &&
+                        loadedItems.size < DISPLAY_WINDOW_SIZE &&
+                        activeSearchQuery.isBlank() &&
+                        level == 3 &&
+                        catalogContextKey == catCtxKey
+                    ) {
                         val favIds = portalFavoriteIdsCache[portal.id] ?: db.getStalkerFavoriteIds(portal.id)
                         val insideFav = activeCategory?.isFavorite == true
                         val toAppend = ArrayList<StalkerMediaItem>()
@@ -1791,8 +1856,12 @@ class StalkerController(
                                 }
                                 if (toAppend.isNotEmpty()) {
                                     catalogWindowOffset += toAppend.size
-                                    catalogHasMoreLocal = true
+                                    catalogHasMoreLocal = totalCached > catalogWindowOffset
+                                    catalogNextServerPage = highestPageDone + 1
+                                    catalogServerHasMore = !complete
+                                    hasMore = catalogHasMoreLocal || catalogServerHasMore
                                     adapter.appendRows(toAppend.map { StalkerListItem.MediaRow(it) })
+                                    sweepPosterPreloadsIfVisible()
                                 }
                             }
                         }
@@ -1808,7 +1877,9 @@ class StalkerController(
                     }
 
                     page = highestPageDone + 1
-                    kotlinx.coroutines.delay(25)
+                    if (totalCached >= DISPLAY_WINDOW_SIZE) {
+                        kotlinx.coroutines.delay(20)
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2392,6 +2463,7 @@ class StalkerController(
                     rvStalker.visibility = View.VISIBLE
                     if (append) {
                         adapter.appendRows(newlyAdded.map { StalkerListItem.MediaRow(it) })
+                        sweepPosterPreloadsIfVisible()
                     } else {
                         val rows = loadedItems.map { StalkerListItem.MediaRow(it) }
                         (rvStalker.layoutManager as? GridLayoutManager)?.spanSizeLookup?.invalidateSpanIndexCache()
@@ -2501,6 +2573,7 @@ class StalkerController(
                             hasMore = moreLocal || (query.isBlank() && moreServer)
                             if (toAppend.isNotEmpty()) {
                                 adapter.appendRows(toAppend.map { StalkerListItem.MediaRow(it) })
+                                sweepPosterPreloadsIfVisible()
                             }
                             return@launch
                         }
@@ -2617,6 +2690,7 @@ class StalkerController(
                     hasMore = (moreLocal || (query.isBlank() && moreServer)) && nextRows.isNotEmpty()
                     if (toAppend.isNotEmpty()) {
                         adapter.appendRows(toAppend.map { StalkerListItem.MediaRow(it) })
+                        sweepPosterPreloadsIfVisible()
                     }
                 } catch (e: Throwable) {
                     if (e is CancellationException) throw e
@@ -4046,15 +4120,19 @@ class StalkerController(
         val savedScrollPos = obj.optInt("scrollPos", RecyclerView.NO_POSITION)
         val catObj = obj.optJSONObject("category")
         val restoredCategory = catObj?.let {
+            val catMediaType = runCatching {
+                StalkerMediaType.valueOf(it.optString("mediaType", mediaType.name))
+            }.getOrDefault(mediaType)
+            val rawId = it.optString("id", "*")
+            val isAll = it.optBoolean("isAllCategory", false) || StalkerPortalClient.isAllCategoryId(rawId)
+            val rawTitle = it.optString("title", getAllCategoryTitle(catMediaType))
             StalkerCategory(
-                id = it.optString("id", "*"),
-                title = it.optString("title", activity.getString(R.string.category_all)),
+                id = rawId,
+                title = if (isAll) getAllCategoryTitle(catMediaType) else rawTitle,
                 alias = it.optString("alias", ""),
                 censored = it.optBoolean("censored", false),
-                mediaType = runCatching {
-                    StalkerMediaType.valueOf(it.optString("mediaType", mediaType.name))
-                }.getOrDefault(mediaType),
-                isAllCategory = it.optBoolean("isAllCategory", false),
+                mediaType = catMediaType,
+                isAllCategory = isAll,
                 isFavorite = it.optBoolean("isFavorite", false)
             )
         }
