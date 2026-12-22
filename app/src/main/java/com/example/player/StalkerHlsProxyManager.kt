@@ -205,6 +205,11 @@ object StalkerHlsProxyManager {
             }
         }
 
+        // Stop previous session BEFORE starting the new probe so single-connection portals don't emit HTTP 509
+        if (prev != null && prev != nextSessionId) {
+            stopSession(prev)
+        }
+
         // Pure-Kotlin localhost Stalkerhek HLS proxy fallback
         val pUrl = kotlinFallbackServer.registerSession(
             sessionId = nextSessionId,
@@ -214,9 +219,6 @@ object StalkerHlsProxyManager {
             preferHls = preferHls
         ) ?: return null
 
-        if (prev != null && prev != nextSessionId) {
-            stopSession(prev)
-        }
         activeSessionId = nextSessionId
         return ProxiedStream(
             sessionId = nextSessionId,
@@ -390,6 +392,9 @@ object StalkerHlsProxyManager {
             var staleReplayCount = 0
             var initialProbedPlaylist: Pair<String, String>? = null
             val refreshLock = Any()
+            @Volatile var lastRefreshAttemptMs: Long = 0L
+            @Volatile var authOrThrottleCooldownUntilMs: Long = 0L
+            val consecutiveThrottleHits = AtomicInteger(0)
             @Volatile var watchdogFuture: ScheduledFuture<*>? = null
 
             fun touch() {
@@ -735,12 +740,21 @@ object StalkerHlsProxyManager {
                 LinkType.RAW_TS -> serveTsPlaylist(sess, host, out)
                 LinkType.UPSTREAM_HLS -> serveUpstreamPlaylist(sess, null, host, out)
                 LinkType.UNKNOWN -> {
+                    val now = System.currentTimeMillis()
+                    if (now < sess.authOrThrottleCooldownUntilMs) {
+                        val retrySec = ((sess.authOrThrottleCooldownUntilMs - now) / 1000L).coerceIn(1L, 5L)
+                        writeSimpleStatus(out, 503, "Retry-After: $retrySec\r\n")
+                        return
+                    }
                     refreshStalkerUpstream(sess, forceRefresh = true)
                     ensureProbed(sess)
                     when (sess.linkType) {
                         LinkType.RAW_TS -> serveTsPlaylist(sess, host, out)
                         LinkType.UPSTREAM_HLS -> serveUpstreamPlaylist(sess, null, host, out)
-                        LinkType.UNKNOWN -> writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
+                        LinkType.UNKNOWN -> {
+                            val retrySec = if (System.currentTimeMillis() < sess.authOrThrottleCooldownUntilMs) 3 else 1
+                            writeSimpleStatus(out, 503, "Retry-After: $retrySec\r\n")
+                        }
                     }
                 }
             }
@@ -768,9 +782,17 @@ object StalkerHlsProxyManager {
             val encoded = extractQueryParam(query, "u") ?: return writeSimpleStatus(out, 400)
             val targetUrl = decodeBase64Url(encoded) ?: return writeSimpleStatus(out, 400)
             for (attempt in 0..1) {
-                val opened = runCatching {
+                val opened = try {
                     openUpstreamWithRedirects(sess, targetUrl, client = streamPumpClient, trackAsPumpCall = false)
-                }.getOrNull()
+                } catch (t: Throwable) {
+                    if (isProxyAuth407(t)) {
+                        val waitMs = markThrottleOrAuthHit(sess, 407)
+                        executeSafely { refreshStalkerUpstream(sess, forceRefresh = true) }
+                        writeSimpleStatus(out, 503, "Retry-After: ${(waitMs / 1000L).coerceIn(2L, 5L)}\r\n")
+                        return
+                    }
+                    null
+                }
                 if (opened == null) {
                     if (attempt == 0) Thread.sleep(100)
                     continue
@@ -778,6 +800,12 @@ object StalkerHlsProxyManager {
                 val (resp, _) = opened
                 resp.use { r ->
                     if (!r.isSuccessful) {
+                        if (isHardThrottleOrAuthStatus(r.code)) {
+                            val waitMs = markThrottleOrAuthHit(sess, r.code)
+                            executeSafely { refreshStalkerUpstream(sess, forceRefresh = true) }
+                            writeSimpleStatus(out, 503, "Retry-After: ${(waitMs / 1000L).coerceIn(2L, 5L)}\r\n")
+                            return
+                        }
                         if (r.code in setOf(401, 403, 410, 458)) {
                             executeSafely { refreshStalkerUpstream(sess, forceRefresh = true) }
                             writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
@@ -790,6 +818,7 @@ object StalkerHlsProxyManager {
                         writeSimpleStatus(out, r.code)
                         return
                     }
+                    clearThrottleState(sess)
                     val ct = r.header("Content-Type")?.takeIf { it.isNotBlank() } ?: "video/mp2t"
                     val bodyStream = r.body?.byteStream() ?: return writeSimpleStatus(out, 502)
                     val len = r.body?.contentLength() ?: -1L
@@ -819,18 +848,33 @@ object StalkerHlsProxyManager {
         private fun probeSessionLocked(sess: SessionState) {
             val url = sess.currentUrl
             if (url.isBlank() || sess.stopped) return
+            if (System.currentTimeMillis() < sess.authOrThrottleCooldownUntilMs) return
             val myGen = sess.upstreamGeneration.get()
             // Open with streamPumpClient so raw TS can hand off directly on the single socket
-            val opened = runCatching {
+            val opened = try {
                 openUpstreamWithRedirects(sess, url, client = streamPumpClient, trackAsPumpCall = true)
-            }.getOrNull() ?: return
+            } catch (t: Throwable) {
+                if (isProxyAuth407(t)) {
+                    markThrottleOrAuthHit(sess, 407)
+                    com.example.diagnostics.ZenLogRecorder.warn(
+                        com.example.diagnostics.ZenLogRecorder.LogCategory.PROXY,
+                        TAG,
+                        "Proxy probe received HTTP 407 (cooling down before retry)"
+                    )
+                }
+                return
+            }
             val (resp, finalUrl) = opened
             val trackedCall = sess.activePumpCall.get()
             var handoffTaken = false
             try {
                 if (!resp.isSuccessful || sess.stopped || myGen != sess.upstreamGeneration.get()) {
+                    if (!resp.isSuccessful && isHardThrottleOrAuthStatus(resp.code)) {
+                        markThrottleOrAuthHit(sess, resp.code)
+                    }
                     return
                 }
+                clearThrottleState(sess)
                 val ct = resp.header("Content-Type").orEmpty().lowercase(Locale.US)
                 val body = resp.body ?: return
                 val stream = body.byteStream()
@@ -1010,12 +1054,17 @@ object StalkerHlsProxyManager {
                         sess.activePumpCall.set(handed.call)
                     } else {
                         myGen = sess.upstreamGeneration.get()
+                        if (!sleepForCooldown(sess, myGen)) continue
                         if (sess.isLinkExpired()) {
                             refreshStalkerUpstream(sess, forceRefresh = false)
                         }
-                        val opened = runCatching {
+                        var hit407 = false
+                        val opened = try {
                             openUpstreamWithRedirects(sess, sess.currentUrl, client = streamPumpClient, trackAsPumpCall = true)
-                        }.getOrNull()
+                        } catch (t: Throwable) {
+                            hit407 = isProxyAuth407(t)
+                            null
+                        }
                         if (sess.stopped || myGen != sess.upstreamGeneration.get() || sess.linkType != LinkType.RAW_TS) {
                             opened?.first?.let { runCatching { it.close() } }
                             assembler.markDiscontinuity()
@@ -1023,8 +1072,14 @@ object StalkerHlsProxyManager {
                         }
                         if (opened == null) {
                             failures++
-                            refreshStalkerUpstream(sess, forceRefresh = failures >= 2)
-                            Thread.sleep((200L * failures.coerceAtMost(5)))
+                            if (hit407) {
+                                markThrottleOrAuthHit(sess, 407)
+                                refreshStalkerUpstream(sess, forceRefresh = true)
+                                sleepForCooldown(sess, myGen)
+                            } else {
+                                refreshStalkerUpstream(sess, forceRefresh = failures >= 2)
+                                Thread.sleep((200L * failures.coerceAtMost(5)))
+                            }
                             continue
                         }
                         resp = opened.first
@@ -1036,10 +1091,16 @@ object StalkerHlsProxyManager {
                     resp.use { r ->
                         if (!r.isSuccessful) {
                             failures++
+                            if (isHardThrottleOrAuthStatus(r.code)) {
+                                markThrottleOrAuthHit(sess, r.code)
+                                refreshStalkerUpstream(sess, forceRefresh = true)
+                                return@use
+                            }
                             refreshStalkerUpstream(sess, r.code in setOf(401, 403, 410, 458) || failures >= 2)
                             Thread.sleep((200L * failures.coerceAtMost(5)))
                             return@use
                         }
+                        clearThrottleState(sess)
                         val ct = r.header("Content-Type").orEmpty().lowercase(Locale.US)
                         if (handed == null && (ct.contains("mpegurl") || ct.contains("x-mpegurl"))) {
                             sess.currentUrl = finalUrl
@@ -1230,10 +1291,22 @@ object StalkerHlsProxyManager {
                     writeSimpleStatus(out, 410)
                     return
                 }
-                val opened = runCatching {
+                var hit407 = false
+                val opened = try {
                     openUpstreamWithRedirects(sess, target, client = playlistHttpClient, trackAsPumpCall = false)
-                }.getOrNull()
+                } catch (t: Throwable) {
+                    hit407 = isProxyAuth407(t)
+                    null
+                }
                 if (opened == null) {
+                    if (hit407) {
+                        markThrottleOrAuthHit(sess, 407)
+                        if (refreshStalkerUpstream(sess, forceRefresh = true) && explicitUrl == null) {
+                            target = sess.currentUrl
+                            continue
+                        }
+                        break
+                    }
                     if (refreshStalkerUpstream(sess, attempt >= 1) && explicitUrl == null) {
                         target = sess.currentUrl
                     }
@@ -1241,8 +1314,10 @@ object StalkerHlsProxyManager {
                     continue
                 }
                 val (resp, finalUrl) = opened
+                var stopLoop = false
                 resp.use { r ->
                     if (r.isSuccessful) {
+                        clearThrottleState(sess)
                         val bytes = runCatching { r.body?.bytes() }.getOrNull()
                         if (bytes != null && bytes.isNotEmpty()) {
                             val text = String(bytes, Charsets.UTF_8)
@@ -1271,13 +1346,21 @@ object StalkerHlsProxyManager {
                             }
                         }
                     }
-                    if (r.code in setOf(401, 403, 404, 410, 458) || r.code >= 500) {
+                    if (isHardThrottleOrAuthStatus(r.code)) {
+                        markThrottleOrAuthHit(sess, r.code)
+                        if (refreshStalkerUpstream(sess, forceRefresh = true) && explicitUrl == null) {
+                            target = sess.currentUrl
+                        } else {
+                            stopLoop = true
+                        }
+                    } else if (r.code in setOf(401, 403, 404, 410, 458) || r.code >= 500) {
                         if (refreshStalkerUpstream(sess, r.code in setOf(401, 403, 458) || attempt >= 1) && explicitUrl == null) {
                             target = sess.currentUrl
                         }
                         Thread.sleep(120)
                     }
                 }
+                if (stopLoop) break
             }
             // Cap cached stale fallback to at most 1 replay so ExoPlayer never hits PlaylistStuckException
             val cached = synchronized(sess.ringLock) {
@@ -1414,8 +1497,41 @@ object StalkerHlsProxyManager {
             throw IllegalStateException("Too many redirects")
         }
 
+        private fun markThrottleOrAuthHit(sess: SessionState, codeOr407: Int): Long {
+            val hits = sess.consecutiveThrottleHits.incrementAndGet()
+            val waitMs = computeThrottleBackoffMs(codeOr407, hits)
+            val until = System.currentTimeMillis() + waitMs
+            if (until > sess.authOrThrottleCooldownUntilMs) {
+                sess.authOrThrottleCooldownUntilMs = until
+            }
+            return waitMs
+        }
+
+        private fun clearThrottleState(sess: SessionState) {
+            if (sess.consecutiveThrottleHits.get() != 0) {
+                sess.consecutiveThrottleHits.set(0)
+            }
+            if (sess.authOrThrottleCooldownUntilMs != 0L) {
+                sess.authOrThrottleCooldownUntilMs = 0L
+            }
+        }
+
+        private fun sleepForCooldown(sess: SessionState, myGen: Int): Boolean {
+            while (!sess.stopped && myGen == sess.upstreamGeneration.get() && sess.linkType == LinkType.RAW_TS) {
+                val remaining = sess.authOrThrottleCooldownUntilMs - System.currentTimeMillis()
+                if (remaining <= 0L) return true
+                Thread.sleep(remaining.coerceAtMost(200L))
+            }
+            return false
+        }
+
         private fun refreshStalkerUpstream(sess: SessionState, forceRefresh: Boolean): Boolean {
             synchronized(sess.refreshLock) {
+                val now = System.currentTimeMillis()
+                if (sess.lastRefreshAttemptMs > 0L && now - sess.lastRefreshAttemptMs < REFRESH_COOLDOWN_MS) {
+                    return false
+                }
+                sess.lastRefreshAttemptMs = now
                 val ctx = sess.playbackCtx
                 val portal = ctx.toPortal()
                 val item = ctx.toMediaItem()
@@ -1458,6 +1574,7 @@ object StalkerHlsProxyManager {
                         includeLiveSessionAuth = true
                     )
                 }
+                val prevUrl = sess.currentUrl
                 sess.playbackCtx = ctx.copy(
                     endpointUrl = updatedPortal.endpointUrl,
                     lastToken = updatedPortal.lastToken,
@@ -1466,6 +1583,9 @@ object StalkerHlsProxyManager {
                 sess.headers = freshHeaders
                 sess.currentUrl = effectiveUrl
                 sess.lastLinkResolvedMs = System.currentTimeMillis()
+                if (effectiveUrl != prevUrl) {
+                    clearThrottleState(sess)
+                }
                 return true
             }
         }
@@ -2098,6 +2218,39 @@ object StalkerHlsProxyManager {
             private const val HLS_LINK_TTL_MS = 180_000L
             private const val MEDIA_LINK_TTL_MS = 45_000L
             private const val IDLE_SESSION_TIMEOUT_MS = 120_000L
+            private const val REFRESH_COOLDOWN_MS = 2_500L
+            private const val AUTH_407_COOLDOWN_MS = 3_000L
+            private const val THROTTLE_509_BASE_MS = 1_500L
+
+            internal fun isProxyAuth407(t: Throwable?): Boolean {
+                var cur = t
+                var depth = 0
+                while (cur != null && depth < 8) {
+                    val msg = cur.message.orEmpty()
+                    if (cur is java.net.ProtocolException &&
+                        (msg.contains("HTTP_PROXY_AUTH", ignoreCase = true) || msg.contains("407"))
+                    ) {
+                        return true
+                    }
+                    if (msg.contains("HTTP_PROXY_AUTH", ignoreCase = true)) {
+                        return true
+                    }
+                    cur = cur.cause
+                    depth++
+                }
+                return false
+            }
+
+            internal fun isHardThrottleOrAuthStatus(code: Int): Boolean =
+                code == 407 || code == 429 || code == 509
+
+            internal fun computeThrottleBackoffMs(codeOr407: Int, consecutiveHits: Int): Long {
+                return if (codeOr407 == 407) {
+                    AUTH_407_COOLDOWN_MS
+                } else {
+                    THROTTLE_509_BASE_MS * consecutiveHits.coerceIn(1, 3)
+                }
+            }
 
             fun rewritePlaylistRaw(
                 content: String,

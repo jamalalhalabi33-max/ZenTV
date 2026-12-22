@@ -89,6 +89,30 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
         const val ENC_STK_ROW_PREFIX = "__STK_ROW__:"
         const val ENC_M3U_PORTAL_PREFIX = "__M3U_SRC__:"
+        const val CUSTOM_STREAM_URL_PREFIX = "__ZEN_URL__:"
+
+        fun encodeCustomStreamUrl(url: String): String = "$CUSTOM_STREAM_URL_PREFIX${url.trim()}"
+
+        fun decodeCustomStreamUrl(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            if (!raw.startsWith(CUSTOM_STREAM_URL_PREFIX)) return null
+            return raw.removePrefix(CUSTOM_STREAM_URL_PREFIX).trim().takeIf { it.isNotEmpty() }
+        }
+
+        fun isPlayableStreamUrl(raw: String?): Boolean {
+            val cleaned = com.example.data.stalker.StalkerPortalClient
+                .cleanCommandPrefix(raw.orEmpty())
+                .trim()
+            return cleaned.isNotBlank() && (
+                cleaned.startsWith("http://", ignoreCase = true) ||
+                    cleaned.startsWith("https://", ignoreCase = true) ||
+                    cleaned.startsWith("rtsp://", ignoreCase = true) ||
+                    cleaned.startsWith("rtmp://", ignoreCase = true) ||
+                    cleaned.startsWith("udp://", ignoreCase = true) ||
+                    cleaned.startsWith("rtp://", ignoreCase = true) ||
+                    cleaned.startsWith("mms://", ignoreCase = true)
+                )
+        }
 
         private const val PREF_FAV_CAT_META = "zentv_fav_cat_meta"
 
@@ -1050,6 +1074,14 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         return db.update(TABLE_FAVORITE_CHANNELS, cv, "$COL_C_ID = ?", arrayOf(channelId)) > 0
     }
 
+    fun updateFavoriteChannelStreamUrl(channelId: String, newUrl: String): Boolean {
+        val clean = newUrl.trim()
+        if (!isPlayableStreamUrl(clean)) return false
+        val db = writableDatabase
+        val cv = ContentValues().apply { put(COL_C_STREAM_URL, clean) }
+        return db.update(TABLE_FAVORITE_CHANNELS, cv, "$COL_C_ID = ?", arrayOf(channelId)) > 0
+    }
+
     fun renameStalkerFavorite(favoriteId: String, newName: String): Boolean {
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return false
@@ -1081,6 +1113,14 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 put("ai_logo_status", LOGO_STATUS_UNCHECKED)
             }
         }
+        return db.update(TABLE_STALKER_FAVORITES, cv, "id = ?", arrayOf(favoriteId)) > 0
+    }
+
+    fun updateStalkerFavoriteStreamUrl(favoriteId: String, newUrl: String): Boolean {
+        val clean = newUrl.trim()
+        if (!isPlayableStreamUrl(clean)) return false
+        val db = writableDatabase
+        val cv = ContentValues().apply { put("cmd", encodeCustomStreamUrl(clean)) }
         return db.update(TABLE_STALKER_FAVORITES, cv, "id = ?", arrayOf(favoriteId)) > 0
     }
 
@@ -1934,6 +1974,47 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         val updated = db.update(TABLE_CACHED_FAV_CAT_ITEMS, cv, whereTail, arrayOf(favCategoryId, *tailArgs))
         val cleanId = itemKey.removePrefix(ENC_STK_ROW_PREFIX)
         updateFavoriteChannelLogo(cleanId, clean)
+        return updated > 0
+    }
+
+    fun updateCachedFavoriteCategoryItemStreamUrl(
+        favCategoryId: String,
+        itemKey: String,
+        newUrl: String
+    ): Boolean {
+        val clean = newUrl.trim()
+        if (!isPlayableStreamUrl(clean)) return false
+        val db = writableDatabase
+        val (whereTail, tailArgs) = resolveCachedItemWhereClause(itemKey)
+        var sourceType = "M3U"
+        db.query(
+            TABLE_CACHED_FAV_CAT_ITEMS,
+            arrayOf("source_type"),
+            whereTail,
+            arrayOf(favCategoryId, *tailArgs),
+            null,
+            null,
+            null,
+            "1"
+        ).use { c ->
+            if (c.moveToFirst()) {
+                sourceType = c.getString(0).orEmpty()
+            }
+        }
+        val cmdValue = if (sourceType.equals("STALKER", ignoreCase = true)) {
+            encodeCustomStreamUrl(clean)
+        } else {
+            clean
+        }
+        val cv = ContentValues().apply {
+            put("stream_url", clean)
+            put("cmd", cmdValue)
+        }
+        val updated = db.update(TABLE_CACHED_FAV_CAT_ITEMS, cv, whereTail, arrayOf(favCategoryId, *tailArgs))
+        if (!sourceType.equals("STALKER", ignoreCase = true)) {
+            val cleanId = itemKey.removePrefix(ENC_STK_ROW_PREFIX)
+            updateFavoriteChannelStreamUrl(cleanId, clean)
+        }
         return updated > 0
     }
 

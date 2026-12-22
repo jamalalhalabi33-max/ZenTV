@@ -7033,6 +7033,28 @@ class MainActivity : FragmentActivity() {
                     com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(this, channel.streamUrl)
                 }
             },
+            onChangeUrl = {
+                com.example.ui.FavoriteMenuDialogs.showChangeStreamUrlDialog(
+                    activity = this,
+                    channelName = channel.name,
+                    currentStreamUrl = channel.streamUrl
+                ) { newUrl ->
+                    lifecycleScope.launch {
+                        val updated = withContext(Dispatchers.IO) {
+                            db.updateFavoriteChannelStreamUrl(channel.id, newUrl)
+                        }
+                        if (updated) {
+                            favoritesDirty = true
+                            Toast.makeText(this@MainActivity, R.string.fav_url_updated_toast, Toast.LENGTH_SHORT).show()
+                            loadFavorites(
+                                focusGrid = true,
+                                restorePosition = position,
+                                restoreChannelId = channel.id
+                            )
+                        }
+                    }
+                }
+            },
             onRemove = {
                 toggleFavoriteInFavoritesTab(channel, position)
             }
@@ -7116,37 +7138,58 @@ class MainActivity : FragmentActivity() {
                         copyCachedFavoriteChannelLink(channel)
                     }
                 },
-                onMove = if (destinations.isEmpty()) null else {
-                    {
-                        com.example.ui.FavoriteMenuDialogs.showMoveToCategoryDialog(
-                            activity = this@MainActivity,
-                            channelName = channel.name,
-                            destinations = destinations
-                        ) { target ->
-                            lifecycleScope.launch {
-                                withContext(Dispatchers.IO) {
-                                    db.moveCachedFavoriteCategoryItem(favCat.id, target.favCategoryId, channel.id)
-                                }
+                onChangeUrl = {
+                    com.example.ui.FavoriteMenuDialogs.showChangeStreamUrlDialog(
+                        activity = this@MainActivity,
+                        channelName = channel.name,
+                        currentStreamUrl = channel.streamUrl
+                    ) { newUrl ->
+                        lifecycleScope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                db.updateCachedFavoriteCategoryItemStreamUrl(favCat.id, channel.id, newUrl)
+                            }
+                            if (updated) {
                                 invalidateFavoriteMemoryCaches(favCat.id)
-                                cachedM3uFavChannelsByCatId.remove(target.favCategoryId)
-                                stalkerController.invalidateMemoryCaches(favCatId = target.favCategoryId)
+                                Toast.makeText(this@MainActivity, R.string.fav_url_updated_toast, Toast.LENGTH_SHORT).show()
                                 displayCachedM3uFavoriteCategory(
                                     favCat = favCat,
                                     focusGrid = true,
-                                    restorePosition = position
+                                    restorePosition = position,
+                                    restoreChannelId = channel.id
                                 )
                             }
                         }
                     }
                 },
-                onMoveOut = {
-                    lifecycleScope.launch {
-                        val moved = withContext(Dispatchers.IO) {
-                            db.moveCachedFavoriteCategoryItemOutToFavorites(favCat.id, channel.id)
+                onMove = {
+                    com.example.ui.FavoriteMenuDialogs.showMoveToCategoryDialog(
+                        activity = this@MainActivity,
+                        channelName = channel.name,
+                        destinations = destinations,
+                        onMoveOut = {
+                            lifecycleScope.launch {
+                                val moved = withContext(Dispatchers.IO) {
+                                    db.moveCachedFavoriteCategoryItemOutToFavorites(favCat.id, channel.id)
+                                }
+                                if (moved) {
+                                    invalidateFavoriteMemoryCaches(favCat.id)
+                                    Toast.makeText(this@MainActivity, R.string.fav_moved_out_toast, Toast.LENGTH_SHORT).show()
+                                    displayCachedM3uFavoriteCategory(
+                                        favCat = favCat,
+                                        focusGrid = true,
+                                        restorePosition = position
+                                    )
+                                }
+                            }
                         }
-                        if (moved) {
+                    ) { target ->
+                        lifecycleScope.launch {
+                            withContext(Dispatchers.IO) {
+                                db.moveCachedFavoriteCategoryItem(favCat.id, target.favCategoryId, channel.id)
+                            }
                             invalidateFavoriteMemoryCaches(favCat.id)
-                            Toast.makeText(this@MainActivity, R.string.fav_moved_out_toast, Toast.LENGTH_SHORT).show()
+                            cachedM3uFavChannelsByCatId.remove(target.favCategoryId)
+                            stalkerController.invalidateMemoryCaches(favCatId = target.favCategoryId)
                             displayCachedM3uFavoriteCategory(
                                 favCat = favCat,
                                 focusGrid = true,
@@ -7187,7 +7230,10 @@ class MainActivity : FragmentActivity() {
                 val resolved = db.getCachedFavoriteCategoryStalkerItemByRowId(channel.id)
                 val portal = resolved?.first?.let { db.getStalkerPortalById(it) }
                 val item = resolved?.second
-                if (portal != null && item != null) {
+                val customUrl = ZenDatabaseHelper.decodeCustomStreamUrl(item?.cmd)
+                if (customUrl != null) {
+                    customUrl
+                } else if (portal != null && item != null) {
                     val (updatedPortal, url) = StalkerPortalClient().resolvePlaybackUrl(
                         portal = portal,
                         item = item,
@@ -7323,6 +7369,30 @@ class MainActivity : FragmentActivity() {
                     copyStalkerFavoriteLink(fav)
                 }
             },
+            onChangeUrl = if (isCategoryOrFolder) null else {
+                {
+                    com.example.ui.FavoriteMenuDialogs.showChangeStreamUrlDialog(
+                        activity = this,
+                        channelName = fav.name,
+                        currentStreamUrl = fav.cmd
+                    ) { newUrl ->
+                        lifecycleScope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                db.updateStalkerFavoriteStreamUrl(fav.id, newUrl)
+                            }
+                            if (updated) {
+                                invalidateFavoriteMemoryCaches()
+                                Toast.makeText(this@MainActivity, R.string.fav_url_updated_toast, Toast.LENGTH_SHORT).show()
+                                loadFavorites(
+                                    focusGrid = true,
+                                    restorePosition = position,
+                                    restoreChannelId = fav.id
+                                )
+                            }
+                        }
+                    }
+                }
+            },
             onColor = if (!isCategoryOrFolder) null else {
                 {
                     com.example.ui.FavoriteMenuDialogs.showCategoryColorDialog(
@@ -7358,6 +7428,8 @@ class MainActivity : FragmentActivity() {
     private fun copyStalkerFavoriteLink(fav: StalkerFavorite) {
         lifecycleScope.launch {
             val resolvedUrl = withContext(Dispatchers.IO) {
+                val customUrl = ZenDatabaseHelper.decodeCustomStreamUrl(fav.cmd)
+                if (customUrl != null) return@withContext customUrl
                 val portal = db.getStalkerPortalById(fav.portalId)
                 val item = com.example.data.stalker.StalkerMediaItem(
                     id = fav.itemId,

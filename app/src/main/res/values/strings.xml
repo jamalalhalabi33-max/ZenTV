@@ -63,7 +63,13 @@
     <string name="vod_no_text_subs_error">No text subtitles found for this video.</string>
     <string name="fav_opt_change_image">Change channel image</string>
     <string name="fav_opt_rename_channel">Rename channel</string>
-    <string name="fav_opt_move_category">Move to another favorites category</string>
+    <string name="fav_opt_move_category">Move to another category</string>
+    <string name="fav_opt_change_url">Change stream URL</string>
+    <string name="fav_url_dialog_title">Change Stream URL</string>
+    <string name="fav_url_dialog_label">Stream URL</string>
+    <string name="fav_url_dialog_hint">Paste a stream URL (http://, https://, rtsp://)…</string>
+    <string name="fav_url_invalid">Enter a valid stream URL (http, https, rtsp, rtmp, udp, rtp).</string>
+    <string name="fav_url_updated_toast">Stream URL updated</string>
     <string name="fav_opt_remove_channel">Remove channel from favorites</string>
     <string name="fav_opt_remove_from_category">Remove from this category</string>
     <string name="fav_opt_rename_category">Rename category</string>
@@ -71,7 +77,7 @@
     <string name="fav_color_dialog_title">Choose Category Color</string>
     <string name="fav_color_default">Default Gold</string>
     <string name="fav_opt_remove_category">Remove from favorites</string>
-    <string name="fav_move_dialog_title">Move to Favorites Category</string>
+    <string name="fav_move_dialog_title">Move to Category</string>
     <string name="fav_move_no_other_categories">Add another favorite category first</string>
     <string name="fav_image_dialog_title">Change Channel Image</string>
     <string name="fav_image_dialog_label">Image URL</string>

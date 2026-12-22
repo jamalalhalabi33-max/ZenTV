@@ -2120,6 +2120,67 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `VodExoPlayerEngine prioritizes time over size and detects stuck buffering runtime errors`() {
+        assertTrue(com.example.player.VodExoPlayerEngine.VOD_PRIORITIZE_TIME_OVER_SIZE)
+        assertTrue(com.example.player.VodExoPlayerEngine.LOW_RAM_MIN_BUFFER_MS in 10_000..16_000)
+
+        val stuckEx = androidx.media3.common.PlaybackException(
+            "Unexpected runtime error",
+            IllegalStateException("Playback stuck buffering and not loading"),
+            androidx.media3.common.PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK
+        )
+        assertTrue(com.example.player.VodExoPlayerEngine.isStuckBufferingRuntimeError(stuckEx))
+
+        val otherRuntimeEx = androidx.media3.common.PlaybackException(
+            "Unexpected runtime error",
+            IllegalStateException("Some other internal error"),
+            androidx.media3.common.PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK
+        )
+        assertFalse(com.example.player.VodExoPlayerEngine.isStuckBufferingRuntimeError(otherRuntimeEx))
+
+        val ioEx = androidx.media3.common.PlaybackException(
+            "IO error",
+            IllegalStateException("Playback stuck buffering and not loading"),
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED
+        )
+        assertFalse(com.example.player.VodExoPlayerEngine.isStuckBufferingRuntimeError(ioEx))
+    }
+
+    @Test
+    fun `StalkerHlsProxyManager detects HTTP 407 ProtocolException and backs off on 509`() {
+        val proto407 = java.net.ProtocolException("Received HTTP_PROXY_AUTH (407) code while not using proxy")
+        assertTrue(com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.isProxyAuth407(proto407))
+        assertTrue(
+            com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.isProxyAuth407(
+                RuntimeException("wrapped", proto407)
+            )
+        )
+        assertFalse(
+            com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.isProxyAuth407(
+                java.io.IOException("timeout")
+            )
+        )
+
+        assertTrue(com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.isHardThrottleOrAuthStatus(407))
+        assertTrue(com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.isHardThrottleOrAuthStatus(509))
+        assertTrue(com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.isHardThrottleOrAuthStatus(429))
+        assertFalse(com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.isHardThrottleOrAuthStatus(502))
+
+        assertEquals(
+            3_000L,
+            com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.computeThrottleBackoffMs(407, 1)
+        )
+        assertEquals(
+            1_500L,
+            com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.computeThrottleBackoffMs(509, 1)
+        )
+        assertEquals(
+            4_500L,
+            com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.computeThrottleBackoffMs(509, 5)
+        )
+    }
+
+    @Test
     fun `MatchHtmlParser parses today matches without filters and determines LIVE NOW dynamically`() {
         val html = """
             <div class="AY_Match live" id="m1" data-start="2026-11-30 16:30+01:00">
@@ -7440,8 +7501,8 @@ class ExampleRobolectricTest {
                 onChangeImage = {},
                 onRename = {},
                 onCopyLink = {},
+                onChangeUrl = {},
                 onMove = {},
-                onMoveOut = {},
                 onRemove = {}
             )
             val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestDialog()
@@ -7450,7 +7511,8 @@ class ExampleRobolectricTest {
             val sv = dialog.findViewById<android.widget.ScrollView>(R.id.sv_fav_options_list)
             assertNotNull("Options rows must live inside ScrollView so landscape phones never clip actions", sv)
             assertEquals(android.view.View.VISIBLE, dialog.findViewById<android.view.View>(R.id.btn_fav_opt_copy_link).visibility)
-            assertEquals(android.view.View.VISIBLE, dialog.findViewById<android.view.View>(R.id.btn_fav_opt_move_out).visibility)
+            assertEquals(android.view.View.VISIBLE, dialog.findViewById<android.view.View>(R.id.btn_fav_opt_change_url).visibility)
+            assertEquals("Move to another category", activity.getString(R.string.fav_opt_move_category))
             val dm = activity.resources.displayMetrics
             val winH = dialog.window?.attributes?.height ?: 0
             assertTrue(
@@ -7458,6 +7520,40 @@ class ExampleRobolectricTest {
                 winH == android.view.ViewGroup.LayoutParams.WRAP_CONTENT || winH <= (dm.heightPixels * 0.90f).toInt()
             )
             dialog.dismiss()
+
+            // 4. Redesigned Move to Category dialog opens with Move out action inside and respects ZenDialogSpec bounds
+            var movedOutCalled = false
+            com.example.ui.FavoriteMenuDialogs.showMoveToCategoryDialog(
+                activity = activity,
+                channelName = "Sports HD",
+                destinations = listOf(
+                    com.example.data.db.FavoriteCategoryDestination(
+                        favCategoryId = "dest_1",
+                        title = "Movies",
+                        subtitle = "12 channels",
+                        sourceType = "M3U"
+                    )
+                ),
+                onMoveOut = { movedOutCalled = true },
+                onSelect = {}
+            )
+            val moveDialog = org.robolectric.shadows.ShadowAlertDialog.getLatestDialog()
+            assertNotNull(moveDialog)
+            assertTrue(moveDialog!!.isShowing)
+            val moveWinH = moveDialog.window?.attributes?.height ?: 0
+            assertTrue(
+                "Landscape Move dialog height ($moveWinH) must never exceed 90% of screen height (${dm.heightPixels})",
+                moveWinH == android.view.ViewGroup.LayoutParams.WRAP_CONTENT || moveWinH <= (dm.heightPixels * 0.90f).toInt()
+            )
+            moveDialog.dismiss()
+            assertFalse(movedOutCalled)
+
+            // 5. Custom stream URL helpers safely wrap/unwrap direct favorite overrides
+            val encodedUrl = ZenDatabaseHelper.encodeCustomStreamUrl("https://example.com/live/stream.m3u8")
+            assertEquals("https://example.com/live/stream.m3u8", ZenDatabaseHelper.decodeCustomStreamUrl(encodedUrl))
+            assertNull(ZenDatabaseHelper.decodeCustomStreamUrl("ffmpeg http://portal/ch/1"))
+            assertTrue(ZenDatabaseHelper.isPlayableStreamUrl("https://example.com/live/stream.m3u8"))
+            assertFalse(ZenDatabaseHelper.isPlayableStreamUrl("not a url"))
         } finally {
             controller.pause().stop().destroy()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()

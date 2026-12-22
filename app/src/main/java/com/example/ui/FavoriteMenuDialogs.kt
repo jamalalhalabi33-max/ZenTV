@@ -57,9 +57,9 @@ internal object FavoriteMenuDialogs {
         onChangeImage: (() -> Unit)? = null,
         onRename: () -> Unit,
         onCopyLink: (() -> Unit)? = null,
+        onChangeUrl: (() -> Unit)? = null,
         onColor: (() -> Unit)? = null,
         onMove: (() -> Unit)? = null,
-        onMoveOut: (() -> Unit)? = null,
         onRemove4k8k: (() -> Unit)? = null,
         removeLabelRes: Int? = null,
         onRemove: () -> Unit
@@ -71,9 +71,9 @@ internal object FavoriteMenuDialogs {
         val btnRename = view.findViewById<View>(R.id.btn_fav_opt_rename)
         val tvRenameLabel = view.findViewById<TextView>(R.id.tv_fav_opt_rename_label)
         val btnCopyLink = view.findViewById<View>(R.id.btn_fav_opt_copy_link)
+        val btnChangeUrl = view.findViewById<View>(R.id.btn_fav_opt_change_url)
         val btnColor = view.findViewById<View>(R.id.btn_fav_opt_color)
         val btnMove = view.findViewById<View>(R.id.btn_fav_opt_move)
-        val btnMoveOut = view.findViewById<View>(R.id.btn_fav_opt_move_out)
         val btnRemove4k8k = view.findViewById<View>(R.id.btn_fav_opt_remove_4k_8k)
         val btnRemove = view.findViewById<View>(R.id.btn_fav_opt_remove)
         val tvRemoveLabel = view.findViewById<TextView>(R.id.tv_fav_opt_remove_label)
@@ -94,14 +94,14 @@ internal object FavoriteMenuDialogs {
         }
 
         btnCopyLink?.visibility = if (!isCategory && onCopyLink != null) View.VISIBLE else View.GONE
+        btnChangeUrl?.visibility = if (!isCategory && onChangeUrl != null) View.VISIBLE else View.GONE
         btnColor.visibility = if (isCategory && onColor != null) View.VISIBLE else View.GONE
         btnMove.visibility = if (!isCategory && onMove != null) View.VISIBLE else View.GONE
-        btnMoveOut?.visibility = if (!isCategory && onMoveOut != null) View.VISIBLE else View.GONE
         btnRemove4k8k?.visibility = if (isCategory && onRemove4k8k != null) View.VISIBLE else View.GONE
 
         val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
         val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
-        val orderedRows = listOfNotNull(btnImage, btnRename, btnCopyLink, btnColor, btnMove, btnMoveOut, btnRemove4k8k, btnRemove)
+        val orderedRows = listOfNotNull(btnImage, btnRename, btnCopyLink, btnChangeUrl, btnColor, btnMove, btnRemove4k8k, btnRemove)
         val visibleRows = orderedRows.filter { it.visibility == View.VISIBLE }
         val rowsHost = view.findViewById<android.widget.LinearLayout>(R.id.ll_fav_options_rows)
 
@@ -121,11 +121,11 @@ internal object FavoriteMenuDialogs {
 
         val iconResByRow = mapOf(
             btnImage to R.drawable.ic_image_edit,
-            btnRename to R.drawable.ic_edit,
+            btnRename to R.drawable.ic_fav_rename,
             btnCopyLink to R.drawable.ic_copy_link,
+            btnChangeUrl to R.drawable.ic_change_url,
             btnColor to R.drawable.ic_palette,
-            btnMove to R.drawable.ic_nav_playlists,
-            btnMoveOut to R.drawable.ic_nav_favorites,
+            btnMove to R.drawable.ic_move_category,
             btnRemove4k8k to R.drawable.ic_delete,
             btnRemove to R.drawable.ic_delete
         )
@@ -244,6 +244,10 @@ internal object FavoriteMenuDialogs {
             dialog.dismiss()
             onCopyLink?.invoke()
         }
+        btnChangeUrl?.setOnClickListener {
+            dialog.dismiss()
+            onChangeUrl?.invoke()
+        }
         btnColor.setOnClickListener {
             dialog.dismiss()
             onColor?.invoke()
@@ -251,10 +255,6 @@ internal object FavoriteMenuDialogs {
         btnMove.setOnClickListener {
             dialog.dismiss()
             onMove?.invoke()
-        }
-        btnMoveOut?.setOnClickListener {
-            dialog.dismiss()
-            onMoveOut?.invoke()
         }
         btnRemove4k8k?.setOnClickListener {
             dialog.dismiss()
@@ -1016,9 +1016,10 @@ internal object FavoriteMenuDialogs {
         activity: Activity,
         channelName: String,
         destinations: List<com.example.data.db.FavoriteCategoryDestination>,
+        onMoveOut: (() -> Unit)? = null,
         onSelect: (com.example.data.db.FavoriteCategoryDestination) -> Unit
     ) {
-        if (destinations.isEmpty()) {
+        if (destinations.isEmpty() && onMoveOut == null) {
             Toast.makeText(activity, R.string.fav_move_no_other_categories, Toast.LENGTH_SHORT).show()
             return
         }
@@ -1027,6 +1028,7 @@ internal object FavoriteMenuDialogs {
             dialogTitle = activity.getString(R.string.fav_move_dialog_title),
             channelName = channelName,
             destinations = destinations,
+            onMoveOut = onMoveOut,
             onSelect = onSelect
         )
     }
@@ -1036,117 +1038,474 @@ internal object FavoriteMenuDialogs {
         dialogTitle: String,
         channelName: String,
         destinations: List<com.example.data.db.FavoriteCategoryDestination>,
+        onMoveOut: (() -> Unit)? = null,
         onSelect: (com.example.data.db.FavoriteCategoryDestination) -> Unit
     ) {
-        val density = activity.resources.displayMetrics.density
-        val dp = { v: Int -> (v * density).toInt() }
+        if (activity.isFinishing || activity.isDestroyed) return
+        val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
+        val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
+        val pad = px(spec.paddingDp)
+        val rowH = px(spec.controlHeightDp)
+        val chipSize = px(spec.iconChipSizeDp)
+        val chipInset = px(spec.iconChipInsetDp)
+        val chipPad = px(spec.iconChipPadDp)
+        val gutter = px(spec.gutterDp)
+        val halfGutter = gutter / 2
+
+        val grotesk = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk)
+        val unbounded = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded)
+        val goldColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold)
+        val primaryColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary)
+        val secondaryColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary)
 
         val root = android.widget.LinearLayout(activity).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_dialog)
-            setPadding(dp(20), dp(18), dp(20), dp(16))
+            setPadding(pad, pad, pad, pad)
         }
 
         val tvTitle = TextView(activity).apply {
             text = dialogTitle
-            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold))
-            textSize = 16f
-            setTypeface(androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded), android.graphics.Typeface.BOLD)
+            setTextColor(goldColor)
+            textSize = spec.formTitleSizeSp
+            letterSpacing = -0.02f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTypeface(unbounded, android.graphics.Typeface.BOLD)
         }
         val tvSub = TextView(activity).apply {
-            text = channelName
-            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary))
-            textSize = 12f
-            setPadding(0, dp(3), 0, dp(12))
-            setTypeface(androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk))
+            textSize = spec.subtitleSizeSp
+            setTextColor(secondaryColor)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTypeface(grotesk)
+            com.example.ui.util.ArabicTypography.setText(this, channelName, bold = false)
+            visibility = if (channelName.isBlank()) View.GONE else View.VISIBLE
         }
-        root.addView(tvTitle)
-        root.addView(tvSub)
 
-        val scroll = android.widget.ScrollView(activity).apply {
-            isFocusable = false
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+        if (spec.useTwoColumnMenu) {
+            val headerRow = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            tvTitle.layoutParams = android.widget.LinearLayout.LayoutParams(
+                0,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 1f
             )
+            tvSub.layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginStart = px(12f)
+            }
+            tvSub.maxWidth = px(200f)
+            headerRow.addView(tvTitle)
+            headerRow.addView(tvSub)
+            root.addView(headerRow)
+        } else {
+            root.addView(tvTitle)
+            if (channelName.isNotBlank()) {
+                tvSub.setPadding(0, px(2f), 0, 0)
+                root.addView(tvSub)
+            }
         }
-        val listContainer = android.widget.LinearLayout(activity).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-        }
-        scroll.addView(listContainer)
-        root.addView(scroll)
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(root)
             .create()
 
-        var firstRow: View? = null
-        val grotesk = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk)
-        val primaryColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary)
-        val secondaryColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary)
-
-        for ((idx, dest) in destinations.withIndex()) {
+        fun buildPickerRow(
+            iconRes: Int,
+            titleText: String,
+            metaText: String? = null,
+            onClick: () -> Unit
+        ): View {
             val row = android.widget.LinearLayout(activity).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
                 setBackgroundResource(R.drawable.bg_settings_row)
                 isFocusable = true
                 isClickable = true
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                layoutParams = android.widget.LinearLayout.LayoutParams(
+                minimumHeight = rowH
+                setPadding(chipInset, chipInset, px(if (spec.useTwoColumnMenu) 10f else 12f), chipInset)
+            }
+            com.example.ui.util.FocusUtils.applyFocusHighlight(row, scale = 1.0f, elevationDp = 0f)
+            com.example.ui.util.FocusUtils.applyPressFeedback(row, pressScale = 0.97f)
+            com.example.ui.util.FocusUtils.applyDpadPressFeedback(row, pressFactor = 0.97f)
+
+            val iconBox = android.widget.FrameLayout(activity).apply {
+                setBackgroundResource(R.drawable.bg_settings_icon_box)
+                setPadding(chipPad, chipPad, chipPad, chipPad)
+                layoutParams = android.widget.LinearLayout.LayoutParams(chipSize, chipSize)
+            }
+            val optScale = com.example.ui.dialog.ZenDialogSpec.opticalIconScale(iconRes)
+            val ivIcon = ImageView(activity).apply {
+                setImageResource(iconRes)
+                contentDescription = null
+                scaleX = optScale
+                scaleY = optScale
+                layoutParams = android.widget.FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            iconBox.addView(ivIcon)
+            row.addView(iconBox)
+
+            val labelWrap = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
                 ).apply {
-                    if (idx > 0) topMargin = dp(8)
+                    marginStart = px(if (spec.isMobileLandscape) 9f else 11f)
+                    marginEnd = px(if (spec.useTwoColumnMenu) 4f else 8f)
                 }
             }
             val rowTitle = TextView(activity).apply {
                 setTextColor(primaryColor)
-                textSize = 14.5f
+                textSize = spec.rowLabelSizeSp
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                includeFontPadding = false
                 setTypeface(grotesk, android.graphics.Typeface.BOLD)
-                com.example.ui.util.ArabicTypography.setText(this, dest.title, bold = true)
+                com.example.ui.util.ArabicTypography.setText(this, titleText, bold = true)
             }
-            row.addView(rowTitle)
-            if (dest.subtitle.isNotBlank()) {
+            labelWrap.addView(rowTitle)
+
+            if (!spec.useTwoColumnMenu && !metaText.isNullOrBlank()) {
                 val rowSub = TextView(activity).apply {
-                    text = "${dest.sourceType} • ${dest.subtitle}"
+                    text = metaText
                     setTextColor(secondaryColor)
-                    textSize = 11.5f
+                    textSize = 11f
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    includeFontPadding = false
                     setTypeface(grotesk)
+                    setPadding(0, px(1f), 0, 0)
                 }
-                row.addView(rowSub)
+                labelWrap.addView(rowSub)
             }
+            row.addView(labelWrap)
+
+            if (spec.useTwoColumnMenu && !metaText.isNullOrBlank()) {
+                val badge = TextView(activity).apply {
+                    text = metaText
+                    setTextColor(secondaryColor)
+                    textSize = 10.5f
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    includeFontPadding = false
+                    setTypeface(grotesk)
+                    maxWidth = px(72f)
+                }
+                row.addView(badge)
+            } else {
+                val chevron = ImageView(activity).apply {
+                    setImageResource(R.drawable.ic_chevron_right)
+                    contentDescription = null
+                    layoutParams = android.widget.LinearLayout.LayoutParams(px(16f), px(16f))
+                }
+                row.addView(chevron)
+            }
+
             row.setOnClickListener {
                 dialog.dismiss()
-                onSelect(dest)
+                onClick()
             }
-            if (firstRow == null) firstRow = row
-            listContainer.addView(row)
+            return row
         }
 
+        val listContainer = android.widget.LinearLayout(activity).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        var firstRow: View? = null
+
+        val actionRows = ArrayList<View>(destinations.size + 1)
+        if (onMoveOut != null) {
+            val moveOutRow = buildPickerRow(
+                iconRes = R.drawable.ic_move_out,
+                titleText = activity.getString(R.string.fav_opt_move_out),
+                metaText = null,
+                onClick = onMoveOut
+            )
+            actionRows.add(moveOutRow)
+        }
+
+        for (dest in destinations) {
+            val meta = if (spec.useTwoColumnMenu) {
+                dest.sourceType.takeIf { it.isNotBlank() }
+            } else {
+                listOf(dest.sourceType, dest.subtitle).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { null }
+            }
+            val destRow = buildPickerRow(
+                iconRes = R.drawable.ic_move_category,
+                titleText = dest.title,
+                metaText = meta,
+                onClick = { onSelect(dest) }
+            )
+            actionRows.add(destRow)
+        }
+
+        if (actionRows.isNotEmpty()) {
+            firstRow = actionRows.first()
+        }
+
+        if (spec.useTwoColumnMenu && actionRows.size >= 2) {
+            var idx = 0
+            while (idx < actionRows.size) {
+                val first = actionRows[idx]
+                val second = if (idx + 1 < actionRows.size) actionRows[idx + 1] else null
+                val pairLine = android.widget.LinearLayout(activity).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = if (idx == 0) 0 else gutter }
+                }
+                if (second != null) {
+                    first.layoutParams = android.widget.LinearLayout.LayoutParams(0, rowH, 1f).apply {
+                        marginEnd = halfGutter
+                    }
+                    second.layoutParams = android.widget.LinearLayout.LayoutParams(0, rowH, 1f).apply {
+                        marginStart = halfGutter
+                    }
+                    pairLine.addView(first)
+                    pairLine.addView(second)
+                } else {
+                    first.layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        rowH
+                    )
+                    pairLine.addView(first)
+                }
+                listContainer.addView(pairLine)
+                idx += 2
+            }
+        } else {
+            val singleRowHeight = if (!spec.useTwoColumnMenu && destinations.any { it.subtitle.isNotBlank() }) {
+                maxOf(rowH, px(48f))
+            } else {
+                rowH
+            }
+            for ((idx, row) in actionRows.withIndex()) {
+                val h = if (onMoveOut != null && idx == 0) rowH else singleRowHeight
+                row.layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    h
+                ).apply {
+                    if (idx > 0) topMargin = gutter
+                }
+                listContainer.addView(row)
+            }
+        }
+
+        val scroll = android.widget.ScrollView(activity).apply {
+            isFocusable = false
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                1f
+            ).apply {
+                topMargin = px(spec.headerToContentDp)
+            }
+            addView(listContainer)
+        }
+        root.addView(scroll)
+
+        dialog.show()
+        styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), contentView = root)
+        firstRow?.requestFocus()
+    }
+
+    fun showChangeStreamUrlDialog(
+        activity: Activity,
+        channelName: String,
+        currentStreamUrl: String?,
+        onSaveStreamUrl: (String) -> Unit
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
+        val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
+        val pad = px(spec.paddingDp)
+        val controlH = px(spec.controlHeightDp)
+        val gutterPx = px(spec.gutterDp)
+        val grotesk = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk)
+        val unbounded = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded)
+        val decodedInitial = com.example.data.db.ZenDatabaseHelper.decodeCustomStreamUrl(currentStreamUrl)
+            ?: com.example.data.stalker.StalkerPortalClient.cleanCommandPrefix(currentStreamUrl.orEmpty()).trim()
+        val initialText = if (com.example.data.db.ZenDatabaseHelper.isPlayableStreamUrl(decodedInitial)) {
+            decodedInitial
+        } else {
+            ""
+        }
+
+        val root = android.widget.LinearLayout(activity).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setBackgroundResource(R.drawable.bg_dialog)
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val tvTitle = TextView(activity).apply {
+            text = activity.getString(R.string.fav_url_dialog_title)
+            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold))
+            textSize = spec.formTitleSizeSp
+            letterSpacing = -0.02f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTypeface(unbounded, android.graphics.Typeface.BOLD)
+        }
+        root.addView(tvTitle)
+
+        if (channelName.isNotBlank()) {
+            val tvSub = TextView(activity).apply {
+                textSize = spec.subtitleSizeSp
+                setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary))
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTypeface(grotesk)
+                setPadding(0, px(2f), 0, 0)
+                com.example.ui.util.ArabicTypography.setText(this, channelName, bold = false)
+            }
+            root.addView(tvSub)
+        }
+
+        val tvLabel = TextView(activity).apply {
+            text = activity.getString(R.string.fav_url_dialog_label)
+            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary))
+            textSize = spec.labelSizeSp
+            setTypeface(grotesk, android.graphics.Typeface.BOLD)
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = px(spec.headerToContentDp)
+                bottomMargin = px(spec.labelToFieldDp)
+            }
+        }
+        root.addView(tvLabel)
+
+        val etUrl = EditText(activity).apply {
+            setText(initialText)
+            setSelection(initialText.length)
+            hint = activity.getString(R.string.fav_url_dialog_hint)
+            setHintTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_muted))
+            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary))
+            textSize = spec.rowLabelSizeSp
+            setTypeface(grotesk)
+            setBackgroundResource(R.drawable.bg_dialog_field)
+            setPadding(px(14f), 0, px(14f), 0)
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                controlH
+            )
+        }
+        root.addView(etUrl)
+
+        val btnMinW = px(spec.footerBtnMinWidthDp)
         val btnRow = android.widget.LinearLayout(activity).apply {
             gravity = android.view.Gravity.END
-            setPadding(0, dp(14), 0, 0)
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = px(spec.footerTopGapDp)
+            }
         }
         val btnCancel = Button(activity).apply {
             text = activity.getString(R.string.gemini_btn_cancel)
             setBackgroundResource(R.drawable.bg_button_secondary)
-            setTextColor(secondaryColor)
-            textSize = 12.5f
+            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary))
+            textSize = spec.buttonTextSizeSp
             isAllCaps = false
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
             isFocusable = true
-            setPadding(dp(16), 0, dp(16), 0)
-            minHeight = dp(44)
-            setOnClickListener { dialog.dismiss() }
+            minimumWidth = btnMinW
+            minWidth = btnMinW
+            setPadding(px(16f), 0, px(16f), 0)
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                controlH
+            )
+            com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
+        }
+        val btnSave = Button(activity).apply {
+            text = activity.getString(R.string.action_save)
+            setBackgroundResource(R.drawable.bg_button)
+            setTextColor(0xFF121212.toInt())
+            textSize = spec.buttonTextSizeSp
+            isAllCaps = false
+            setTypeface(grotesk, android.graphics.Typeface.BOLD)
+            isFocusable = true
+            minimumWidth = btnMinW
+            minWidth = btnMinW
+            setPadding(px(16f), 0, px(16f), 0)
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                controlH
+            ).apply {
+                marginStart = gutterPx
+            }
+            com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
         }
         btnRow.addView(btnCancel)
+        btnRow.addView(btnSave)
         root.addView(btnRow)
 
+        val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
+            .setView(root)
+            .create()
+
+        val submit = {
+            val cleaned = com.example.data.stalker.StalkerPortalClient
+                .cleanCommandPrefix(etUrl.text.toString())
+                .trim()
+            if (!com.example.data.db.ZenDatabaseHelper.isPlayableStreamUrl(cleaned)) {
+                Toast.makeText(activity, R.string.fav_url_invalid, Toast.LENGTH_SHORT).show()
+            } else {
+                dialog.dismiss()
+                onSaveStreamUrl(cleaned)
+            }
+        }
+        etUrl.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                submit()
+                true
+            } else {
+                false
+            }
+        }
+        etUrl.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+                btnSave.requestFocus()
+                true
+            } else {
+                false
+            }
+        }
+        btnCancel.setOnClickListener { dialog.dismiss() }
+        btnSave.setOnClickListener { submit() }
+
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 460, contentView = root)
-        firstRow?.requestFocus()
+        styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), adjustResize = true, contentView = root)
+        etUrl.requestFocus()
     }
 
     fun showRenameDialog(

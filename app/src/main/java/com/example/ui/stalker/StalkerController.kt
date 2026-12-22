@@ -3140,6 +3140,21 @@ class StalkerController(
             )
             return
         }
+        val customDirectUrl = ZenDatabaseHelper.decodeCustomStreamUrl(item.cmd)
+        if (customDirectUrl != null) {
+            onLaunchPlayback(
+                customDirectUrl,
+                emptyMap(),
+                item.name,
+                item.id,
+                position,
+                fromFavorites,
+                false,
+                item.subtitleUrl,
+                null
+            )
+            return
+        }
         val portal = portalOverride ?: activePortal ?: return
         catalogBgJob?.cancel()
         progressLoading.visibility = View.VISIBLE
@@ -3808,6 +3823,11 @@ class StalkerController(
             com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(activity, item.cmd)
             return
         }
+        val customDirectUrl = ZenDatabaseHelper.decodeCustomStreamUrl(item.cmd)
+        if (customDirectUrl != null) {
+            com.example.ui.FavoriteMenuDialogs.copyLinkToClipboard(activity, customDirectUrl)
+            return
+        }
         val portal = portalOverride ?: activePortal ?: db.getStalkerPortalById(item.portalId)
         activity.lifecycleScope.launch {
             val resolvedUrl = withContext(Dispatchers.IO) {
@@ -4026,42 +4046,72 @@ class StalkerController(
                 } else {
                     null
                 },
-                onMove = if (destinations.isEmpty()) null else {
+                onChangeUrl = if (item.kind == StalkerItemKind.CHANNEL || item.kind == StalkerItemKind.MOVIE || item.kind == StalkerItemKind.EPISODE) {
                     {
-                        com.example.ui.FavoriteMenuDialogs.showMoveToCategoryDialog(
+                        com.example.ui.FavoriteMenuDialogs.showChangeStreamUrlDialog(
                             activity = activity,
                             channelName = item.name,
-                            destinations = destinations
-                        ) { target ->
+                            currentStreamUrl = item.cmd
+                        ) { newUrl ->
                             activity.lifecycleScope.launch {
-                                withContext(Dispatchers.IO) {
-                                    db.moveCachedFavoriteCategoryItem(favCatId, target.favCategoryId, itemKey)
+                                val updated = withContext(Dispatchers.IO) {
+                                    db.updateCachedFavoriteCategoryItemStreamUrl(favCatId, itemKey, newUrl)
                                 }
-                                invalidateMemoryCaches(favCatId = favCatId)
-                                invalidateMemoryCaches(favCatId = target.favCategoryId)
-                                onFavoritesDirty()
-                                displayCachedFavoriteCategory(
-                                    favCatId = favCatId,
-                                    focusGrid = true,
-                                    restoreScrollPos = position
-                                )
+                                if (updated) {
+                                    invalidateMemoryCaches(favCatId = favCatId)
+                                    onFavoritesDirty()
+                                    android.widget.Toast.makeText(
+                                        activity,
+                                        R.string.fav_url_updated_toast,
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                    displayCachedFavoriteCategory(
+                                        favCatId = favCatId,
+                                        focusGrid = true,
+                                        restoreId = item.id,
+                                        restoreScrollPos = position
+                                    )
+                                }
                             }
                         }
                     }
+                } else {
+                    null
                 },
-                onMoveOut = {
-                    activity.lifecycleScope.launch {
-                        val moved = withContext(Dispatchers.IO) {
-                            db.moveCachedFavoriteCategoryItemOutToFavorites(favCatId, itemKey)
+                onMove = {
+                    com.example.ui.FavoriteMenuDialogs.showMoveToCategoryDialog(
+                        activity = activity,
+                        channelName = item.name,
+                        destinations = destinations,
+                        onMoveOut = {
+                            activity.lifecycleScope.launch {
+                                val moved = withContext(Dispatchers.IO) {
+                                    db.moveCachedFavoriteCategoryItemOutToFavorites(favCatId, itemKey)
+                                }
+                                if (moved) {
+                                    invalidateMemoryCaches(favCatId = favCatId)
+                                    onFavoritesDirty()
+                                    android.widget.Toast.makeText(
+                                        activity,
+                                        R.string.fav_moved_out_toast,
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
+                                    displayCachedFavoriteCategory(
+                                        favCatId = favCatId,
+                                        focusGrid = true,
+                                        restoreScrollPos = position
+                                    )
+                                }
+                            }
                         }
-                        if (moved) {
+                    ) { target ->
+                        activity.lifecycleScope.launch {
+                            withContext(Dispatchers.IO) {
+                                db.moveCachedFavoriteCategoryItem(favCatId, target.favCategoryId, itemKey)
+                            }
                             invalidateMemoryCaches(favCatId = favCatId)
+                            invalidateMemoryCaches(favCatId = target.favCategoryId)
                             onFavoritesDirty()
-                            android.widget.Toast.makeText(
-                                activity,
-                                R.string.fav_moved_out_toast,
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
                             displayCachedFavoriteCategory(
                                 favCatId = favCatId,
                                 focusGrid = true,

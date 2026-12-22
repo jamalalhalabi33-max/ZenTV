@@ -123,7 +123,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
                         android:contentDescription="@null"
-                        android:src="@drawable/ic_edit" />
+                        android:src="@drawable/ic_fav_rename" />
                 </FrameLayout>
 
                 <TextView
@@ -279,7 +279,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
                         android:contentDescription="@null"
-                        android:src="@drawable/ic_nav_playlists" />
+                        android:src="@drawable/ic_move_category" />
                 </FrameLayout>
 
                 <TextView
@@ -302,9 +302,9 @@
                     android:src="@drawable/ic_chevron_right" />
             </LinearLayout>
 
-            <!-- MOVE OUT TO FAVORITES (Cached category channels only) -->
+            <!-- CHANGE STREAM URL (Favorites channels only) -->
             <LinearLayout
-                android:id="@+id/btn_fav_opt_move_out"
+                android:id="@+id/btn_fav_opt_change_url"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
@@ -331,18 +331,18 @@
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
                         android:contentDescription="@null"
-                        android:src="@drawable/ic_nav_favorites" />
+                        android:src="@drawable/ic_change_url" />
                 </FrameLayout>
 
                 <TextView
-                    android:id="@+id/tv_fav_opt_move_out_label"
+                    android:id="@+id/tv_fav_opt_change_url_label"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:layout_marginEnd="10dp"
                     android:layout_weight="1"
                     android:fontFamily="@font/space_grotesk"
-                    android:text="@string/fav_opt_move_out"
+                    android:text="@string/fav_opt_change_url"
                     android:textColor="@color/zen_text_primary"
                     android:textSize="14.5sp"
                     android:textStyle="bold" />

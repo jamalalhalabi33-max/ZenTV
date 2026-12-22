@@ -121,6 +121,7 @@ class VodExoPlayerEngine(
     private var lastValidPosMs: Long = 0L
     private var recoveryTriggered = false
     private var ioRetryCount = 0
+    private var runtimeCheckRetryCount = 0
     private var hwVideoRetryDone = false
     private val usePortalHeaders: Boolean = useOriginalHeaders
     private var portalHeaderFallbackTried: Boolean = useOriginalHeaders
@@ -313,6 +314,7 @@ class VodExoPlayerEngine(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     ioRetryCount = 0
+                    runtimeCheckRetryCount = 0
                     val now = System.currentTimeMillis()
                     if (lastReadyAtMs == 0L) {
                         lastReadyAtMs = now
@@ -377,10 +379,12 @@ class VodExoPlayerEngine(
             .setTargetBufferBytes(
                 if (useCompact) LOW_RAM_TARGET_BUFFER_BYTES else VOD_TARGET_BUFFER_BYTES
             )
-            .setPrioritizeTimeOverSizeThresholds(false)
+            // Prioritize time over byte cap so DefaultLoadControl never stops loading
+            // while STATE_BUFFERING on high-bitrate MKVs or post-seek interleave gaps.
+            .setPrioritizeTimeOverSizeThresholds(VOD_PRIORITIZE_TIME_OVER_SIZE)
             .setBackBuffer(
-                if (useCompact) LOW_RAM_BACK_BUFFER_MS else VOD_BACK_BUFFER_MS,
-                true
+                if (useCompact) 0 else VOD_BACK_BUFFER_MS,
+                false
             )
             .build()
     }
@@ -542,6 +546,48 @@ class VodExoPlayerEngine(
             return
         }
 
+        if (error.errorCode == PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK) {
+            val stuckItem = currentMediaItem
+            val isStuckBuffering = isStuckBufferingRuntimeError(error)
+            if (isStuckBuffering && stuckItem != null && runtimeCheckRetryCount < MAX_RUNTIME_CHECK_RETRIES) {
+                runtimeCheckRetryCount++
+                Log.w(tag, "Recovering VOD from stuck-buffering runtime error (#$runtimeCheckRetryCount) at ${resumePos}ms")
+                handler.postDelayed({
+                    if (player == exo && !isReleased) {
+                        runCatching {
+                            if (resumePos > 0L) {
+                                exo.setMediaItem(stuckItem, resumePos)
+                            } else {
+                                exo.setMediaItem(stuckItem)
+                            }
+                            exo.prepare()
+                            exo.playWhenReady = true
+                        }.onFailure { t ->
+                            onPlaybackError?.invoke(t.localizedMessage ?: buildFriendlyErrorMessage(error))
+                        }
+                    }
+                }, (150L * runtimeCheckRetryCount).coerceAtMost(500L))
+                return
+            }
+            if (!recoveryTriggered && recoveryTier < MAX_RECOVERY_TIERS && onCodecRecoveryNeeded != null) {
+                recoveryTriggered = true
+                Log.w(tag, "Rebuilding VOD player after runtime check failure at ${resumePos}ms (tier=${recoveryTier + 1})")
+                val rebuildReq = VodRecoveryRequest(
+                    resumePosMs = resumePos,
+                    forceSoftwareVideo = forceSoftwareVideo,
+                    forceSoftwareAudio = forceSoftwareAudio,
+                    forceStereoPcm = forceStereoPcm,
+                    useTextureView = false,
+                    nextTier = recoveryTier + 1,
+                    useOriginalHeaders = usePortalHeaders
+                )
+                handler.post {
+                    onCodecRecoveryNeeded.invoke(rebuildReq)
+                }
+                return
+            }
+        }
+
         val isTransientIo = !isExpiredOrDeniedHttp &&
             (error.errorCode in 2000..2999 || error.errorCode in 3001..3004)
         val item = currentMediaItem
@@ -665,6 +711,7 @@ class VodExoPlayerEngine(
         lastValidPosMs = startPositionMs.coerceAtLeast(0L)
         recoveryTriggered = false
         ioRetryCount = 0
+        runtimeCheckRetryCount = 0
         lastReadyAtMs = 0L
         try {
             if (startPositionMs > 0L) {
@@ -979,10 +1026,11 @@ class VodExoPlayerEngine(
         const val VOD_MAX_BUFFER_MS = 60_000
         const val VOD_PLAYBACK_START_BUFFER_MS = 1_500
         const val VOD_PLAYBACK_REBUFFER_MS = 2_500
-        const val VOD_TARGET_BUFFER_BYTES = 32 * 1024 * 1024
+        const val VOD_TARGET_BUFFER_BYTES = 48 * 1024 * 1024
         const val VOD_BACK_BUFFER_MS = 10_000
+        const val VOD_PRIORITIZE_TIME_OVER_SIZE = true
 
-        const val LOW_RAM_MIN_BUFFER_MS = 30_000
+        const val LOW_RAM_MIN_BUFFER_MS = 12_000
         const val LOW_RAM_MAX_BUFFER_MS = 60_000
         const val LOW_RAM_PLAYBACK_START_BUFFER_MS = 1_500
         const val LOW_RAM_PLAYBACK_REBUFFER_MS = 2_500
@@ -992,6 +1040,7 @@ class VodExoPlayerEngine(
         const val INITIAL_BITRATE_ESTIMATE_BPS = 35_000_000L
         private const val MAX_RECOVERY_TIERS = 2
         private const val MAX_TRANSIENT_IO_RETRIES = 4
+        private const val MAX_RUNTIME_CHECK_RETRIES = 2
         private const val MAX_VOD_LOAD_RETRIES = 4
         private const val MAX_VOD_SOURCE_REFRESHES = 2
         private const val VOD_REFRESH_RESET_WINDOW_MS = 60_000L
@@ -1009,6 +1058,14 @@ class VodExoPlayerEngine(
 
         fun clearBlacklistedCodecs() {
             sessionBlacklistedCodecs.clear()
+        }
+
+        internal fun isStuckBufferingRuntimeError(error: PlaybackException): Boolean {
+            if (error.errorCode != PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK) return false
+            val causeMsg = error.cause?.message.orEmpty()
+            val topMsg = error.message.orEmpty()
+            return causeMsg.contains("Playback stuck buffering", ignoreCase = true) ||
+                topMsg.contains("Playback stuck buffering", ignoreCase = true)
         }
 
         internal fun extractHttpStatusCode(error: PlaybackException): Int? {
