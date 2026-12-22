@@ -1,0 +1,1217 @@
+================================================================================
+ZenTV LOG Session Report
+Started: 2026-12-22 13:44:32.564
+Stopped: 2026-12-22 13:46:57.851
+Device: samsung SM-A137F | Android 14 (API 34) | com.zen.tv.log v1.2 (1002)
+Total Entries: 89 (Errors: 32, Warnings: 57)
+================================================================================
+
+[13:45:18.677] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 2 is not owned by the producer (state = ACQUIRED)
+--------------------------------------------------------------------------------
+[13:45:18.678] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 8 is not owned by the producer (state = ACQUIRED)
+--------------------------------------------------------------------------------
+[13:45:18.680] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 21 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 22 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 23 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 24 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 25 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 26 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 27 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 28 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 29 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 30 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 31 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 32 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 33 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.681] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 34 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 35 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 36 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 37 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 38 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 39 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 40 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 41 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 42 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 43 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 44 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 45 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 46 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 47 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 48 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 49 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.682] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 50 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 51 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 52 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 53 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 54 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 55 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 56 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 57 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 58 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 59 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 60 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 61 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 62 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 63 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.683] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 64 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 65 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 66 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 67 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 68 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 69 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 70 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 71 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 72 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 73 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 74 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 75 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 76 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 77 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 78 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.684] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#2(BLAST Consumer)2](id:6cad00000002,api:3,p:27821,c:27821) detachBuffer: slot 79 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.716] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 1 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 3 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 8 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.717] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 13 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 15 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 17 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 19 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 20 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.718] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 21 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 22 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 23 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 24 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 25 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 26 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 27 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 28 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 29 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 30 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 31 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 32 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 33 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 34 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.719] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 35 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 36 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 37 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 38 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 39 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 40 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 41 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 42 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 43 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 44 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 45 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 46 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 47 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 48 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.720] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 49 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 50 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 51 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 52 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 53 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 54 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 55 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 56 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 57 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 58 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 59 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 60 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 61 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.721] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 62 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 63 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 64 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 65 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 66 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 67 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 68 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 69 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 70 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 71 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 72 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 73 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 74 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.722] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 75 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 76 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 77 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 78 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-0](id:6cad00000004,api:3,p:27821,c:27821) detachBuffer: slot 79 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.735] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 13 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 14 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 15 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 16 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 17 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 18 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 19 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 20 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 21 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 22 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 23 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 24 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 25 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.736] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 26 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 27 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 28 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 29 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 30 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 31 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 32 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 33 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 34 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 35 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 36 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 37 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 38 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 39 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 40 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.737] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 41 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 42 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 43 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 44 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 45 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 46 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 47 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 48 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 49 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 50 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 51 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 52 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 53 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 54 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 55 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.738] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 56 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 57 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 58 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 59 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 60 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 61 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 62 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 63 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 64 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 65 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 66 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 67 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 68 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 69 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 70 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 71 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 72 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 73 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.739] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 74 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 75 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 76 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 77 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 78 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad00000005,api:3,p:27821,c:27821) detachBuffer: slot 79 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:18.745] [ERROR] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+Details:
+[MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+--------------------------------------------------------------------------------
+[13:45:18.746] [ERROR] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+Details:
+[MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+[MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+[MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+[MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+[MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+[MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+--------------------------------------------------------------------------------
+[13:45:18.747] [ERROR] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+--------------------------------------------------------------------------------
+[13:45:42.177] [ERROR] [SERVER] [OkHttp/Base]
+Message: HTTP 500  (GET cover.mauve-cdn.net/LIVE/LOGOS/T1_d742276ad8556edd.png)
+--------------------------------------------------------------------------------
+[13:45:42.179] [ERROR] [SERVER] [OkHttp/Base]
+Message: HTTP 500  (GET cover.mauve-cdn.net/LIVE/LOGOS/T1_545aaf71631656ac.png)
+--------------------------------------------------------------------------------
+[13:45:42.183] [ERROR] [SERVER] [OkHttp/Base]
+Message: HTTP 500  (GET cover.mauve-cdn.net/LIVE/LOGOS/T1_5f27edffe62e7a9e.png)
+Details:
+[MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+[MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+[MediaCodec.release](id:6cad00000005,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+--------------------------------------------------------------------------------
+[13:45:47.398] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 3 is not owned by the producer (state = ACQUIRED)
+--------------------------------------------------------------------------------
+[13:45:47.400] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 18 is not owned by the producer (state = ACQUIRED)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 19 is not owned by the producer (state = ACQUIRED)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 20 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 21 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.401] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 22 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 23 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 24 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 25 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 26 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 27 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 28 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 29 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 30 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 31 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 32 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 33 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 34 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 35 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 36 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 37 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 38 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 39 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.402] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 40 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 41 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 42 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 43 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 44 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 45 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 46 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 47 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 48 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 49 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 50 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 51 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 52 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 53 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 54 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 55 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 56 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 57 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 58 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 59 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 60 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.403] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 61 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 62 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 63 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 64 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 65 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 66 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 67 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 68 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 69 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 70 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 71 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 72 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 73 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 74 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 75 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 76 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 77 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 78 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#6(BLAST Consumer)6](id:6cad00000008,api:3,p:27821,c:27821) detachBuffer: slot 79 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.429] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 2 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 8 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.430] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 13 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 15 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 16 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 17 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 18 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 19 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 20 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 21 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 22 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 23 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 24 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 25 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.431] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 26 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 27 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 28 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 29 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 30 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 31 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 32 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 33 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 34 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 35 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 36 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 37 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 38 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 39 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 40 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 41 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 42 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.432] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 43 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 44 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 45 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 46 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 47 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 48 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 49 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 50 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 51 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 52 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 53 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 54 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 55 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 56 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 57 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 58 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 59 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 60 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 61 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.433] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 62 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 63 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 64 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 65 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 66 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 67 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 68 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 69 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 70 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 71 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 72 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 73 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 74 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 75 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 76 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 77 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 78 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-1](id:6cad00000009,api:3,p:27821,c:27821) detachBuffer: slot 79 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.448] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 1 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 2 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 3 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.449] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 4 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 5 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 6 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 7 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 8 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 9 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 10 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 13 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 14 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 15 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 16 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 17 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 18 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 19 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 20 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.450] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 21 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 22 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 23 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 24 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 25 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 26 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 27 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 28 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 29 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 30 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 31 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 32 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 33 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 34 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 35 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 36 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 37 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 38 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 39 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 40 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.451] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 41 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 42 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 43 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 44 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 45 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 46 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 47 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 48 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 49 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 50 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 51 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 52 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 53 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 54 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 55 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 56 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 57 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 58 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 59 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.452] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 60 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 61 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 62 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 63 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 64 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 65 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 66 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 67 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 68 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 69 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 70 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 71 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 72 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 73 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 74 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 75 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 76 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 77 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 78 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.453] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000a,api:3,p:27821,c:27821) detachBuffer: slot 79 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:47.458] [ERROR] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000a,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+Details:
+[MediaCodec.release](id:6cad0000000a,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+--------------------------------------------------------------------------------
+[13:45:47.459] [ERROR] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000a,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+--------------------------------------------------------------------------------
+[13:45:55.254] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 14 is not owned by the producer (state = ACQUIRED)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 16 is not owned by the producer (state = ACQUIRED)
+--------------------------------------------------------------------------------
+[13:45:55.255] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 20 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 21 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 22 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 23 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 24 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 25 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 26 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.256] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 27 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 28 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 29 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 30 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 31 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 32 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 33 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 34 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 35 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 36 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 37 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 38 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 39 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 40 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.257] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 41 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 42 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 43 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 44 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 45 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 46 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 47 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 48 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 49 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 50 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 51 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 52 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 53 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 54 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 55 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.258] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 56 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 57 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 58 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 59 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 60 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 61 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 62 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 63 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 64 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 65 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 66 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 67 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 68 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 69 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.259] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 70 is not owned by the producer (state = FREE)
+Details:
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 71 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 72 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 73 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 74 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 75 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 76 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 77 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 78 is not owned by the producer (state = FREE)
+[SurfaceView[com.zen.tv.log/com.example.player.PlayerActivity]@0#9(BLAST Consumer)9](id:6cad0000000d,api:3,p:27821,c:27821) detachBuffer: slot 79 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.282] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 3 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 7 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.283] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 10 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 14 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 15 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 16 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 18 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 19 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 20 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 21 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 22 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 23 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 24 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.284] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 25 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 26 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 27 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 28 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 29 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 30 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 31 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 32 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 33 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 34 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 35 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 36 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 37 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 38 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 39 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 40 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.285] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 41 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 42 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 43 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 44 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 45 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 46 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 47 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 48 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 49 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 50 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 51 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 52 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 53 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 54 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 55 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 56 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 57 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 58 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.286] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 59 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 60 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 61 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 62 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 63 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 64 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 65 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 66 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 67 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 68 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 69 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 70 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 71 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 72 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 73 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 74 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 75 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.287] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 76 is not owned by the producer (state = FREE)
+Details:
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 77 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 78 is not owned by the producer (state = FREE)
+[SurfaceTexture-1-27821-2](id:6cad0000000e,api:3,p:27821,c:27821) detachBuffer: slot 79 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.297] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 1 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.298] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 2 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 3 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 4 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 5 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 6 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 7 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 8 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 9 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.299] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 11 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 13 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.300] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 14 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 15 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 16 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 17 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 18 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 19 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 20 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 21 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 22 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 23 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.301] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 24 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 25 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 26 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 27 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 28 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 29 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 30 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 31 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 32 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 33 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 34 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 35 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 36 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 37 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 38 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 39 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 40 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 41 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.302] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 42 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 43 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 44 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 45 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 46 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 47 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 48 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 49 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 50 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 51 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 52 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 53 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 54 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 55 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 56 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 57 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 58 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 59 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 60 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.303] [WARNING] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 61 is not owned by the producer (state = FREE)
+Details:
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 62 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 63 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 64 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 65 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 66 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 67 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 68 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 69 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 70 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 71 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 72 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 73 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 74 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 75 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 76 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 77 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 78 is not owned by the producer (state = FREE)
+[MediaCodec.release](id:6cad0000000f,api:3,p:27821,c:27821) detachBuffer: slot 79 is not owned by the producer (state = FREE)
+--------------------------------------------------------------------------------
+[13:45:55.308] [ERROR] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000f,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+--------------------------------------------------------------------------------
+[13:45:55.309] [ERROR] [SYSTEM] [BufferQueueProducer]
+Message: [MediaCodec.release](id:6cad0000000f,api:0,p:-1,c:27821) cancelBuffer: BufferQueue has no connected producer
+--------------------------------------------------------------------------------
+[13:45:59.383] [ERROR] [PROXY] [OkHttp/ProxyPump]
+Message: Network IO failure (GET main.light-ott.net/play/live.php): Received HTTP_PROXY_AUTH (407) code while not using proxy
+Details:
+java.net.ProtocolException: Received HTTP_PROXY_AUTH (407) code while not using proxy
+	at tg.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:113)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:178)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at x11.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:46)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at ic1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:91)
+	at ic1.f(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:37)
+	at kw1.l(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:455)
+	at kw1.m(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:43)
+	at kw1.d(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:23)
+	at iw1.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:61)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1100)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:624)
+	at java.lang.Thread.run(Thread.java:1571)
+--------------------------------------------------------------------------------
+[13:45:59.384] [WARNING] [PROXY] [StalkerHlsProxy]
+Message: Proxy probe received HTTP 407 (cooling down before retry)
+--------------------------------------------------------------------------------
+[13:45:59.386] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:45:59.445] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:45:59.607] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:45:59.939] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:46:00.453] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:46:01.165] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:46:02.026] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:46:03.219] [ERROR] [PROXY] [OkHttp/ProxyPump]
+Message: Network IO failure (GET main.light-ott.net/play/live.php): Received HTTP_PROXY_AUTH (407) code while not using proxy
+Details:
+java.net.ProtocolException: Received HTTP_PROXY_AUTH (407) code while not using proxy
+	at tg.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:113)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:178)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at x11.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:46)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at ic1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:91)
+	at ic1.f(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:37)
+	at kw1.l(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:455)
+	at kw1.m(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:43)
+	at kw1.d(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:23)
+	at kw1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:15)
+	at kw1.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:236)
+	at e3.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:18)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1100)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:624)
+	at java.lang.Thread.run(Thread.java:1571)
+--------------------------------------------------------------------------------
+[13:46:03.220] [WARNING] [PROXY] [StalkerHlsProxy]
+Message: Proxy probe received HTTP 407 (cooling down before retry)
+--------------------------------------------------------------------------------
+[13:46:03.222] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:46:04.238] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:46:05.249] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:46:06.488] [ERROR] [PROXY] [OkHttp/ProxyPump]
+Message: Network IO failure (GET main.light-ott.net/play/live.php): Received HTTP_PROXY_AUTH (407) code while not using proxy
+Details:
+java.net.ProtocolException: Received HTTP_PROXY_AUTH (407) code while not using proxy
+	at tg.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:113)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:178)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at x11.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:46)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at ic1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:91)
+	at ic1.f(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:37)
+	at kw1.l(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:455)
+	at kw1.m(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:43)
+	at kw1.d(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:23)
+	at kw1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:15)
+	at kw1.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:236)
+	at e3.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:18)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1100)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:624)
+	at java.lang.Thread.run(Thread.java:1571)
+--------------------------------------------------------------------------------
+[13:46:06.488] [WARNING] [PROXY] [StalkerHlsProxy]
+Message: Proxy probe received HTTP 407 (cooling down before retry)
+--------------------------------------------------------------------------------
+[13:46:06.489] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: HTTP 503 Service Unavailable (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8)
+--------------------------------------------------------------------------------
+[13:46:06.505] [ERROR] [PLAYBACK: LIVE TV] [ZeroStreamEngine]
+Message: Live TV error (ERROR_CODE_IO_BAD_HTTP_STATUS, host=127.0.0.1): Source error
+Details:
+b30: Source error
+	at androidx.media3.exoplayer.c.k(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:51)
+	at androidx.media3.exoplayer.c.handleMessage(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:334)
+	at android.os.Handler.dispatchMessage(Handler.java:102)
+	at android.os.Looper.loopOnce(Looper.java:230)
+	at android.os.Looper.loop(Looper.java:319)
+	at android.os.HandlerThread.run(HandlerThread.java:67)
+Caused by: sf0: Response code: 503
+	at y21.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:360)
+	at st.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:309)
+	at vx1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:11)
+	at d61.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:24)
+	at cn0$a.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:35)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1100)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:624)
+	at java.lang.Thread.run(Thread.java:1571)
+--------------------------------------------------------------------------------
+[13:46:13.482] [ERROR] [PROXY] [OkHttp/ProxyPump]
+Message: Network IO failure (GET main.light-ott.net/play/live.php): Socket closed
+Details:
+java.net.SocketException: Socket closed
+	at java.net.AbstractPlainSocketImpl.doConnect(AbstractPlainSocketImpl.java:394)
+	at java.net.AbstractPlainSocketImpl.connectToAddress(AbstractPlainSocketImpl.java:230)
+	at java.net.AbstractPlainSocketImpl.connect(AbstractPlainSocketImpl.java:212)
+	at java.net.SocksSocketImpl.connect(SocksSocketImpl.java:436)
+	at java.net.Socket.connect(Socket.java:646)
+	at r61.e(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:4)
+	at lc1.e(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:64)
+	at lc1.c(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:129)
+	at i20.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:661)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:613)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:834)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:591)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:131)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at x11.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:46)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at ic1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:91)
+	at ic1.f(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:37)
+	at kw1.l(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:455)
+	at kw1.m(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:43)
+	at kw1.d(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:23)
+	at iw1.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:39)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1100)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:624)
+	at java.lang.Thread.run(Thread.java:1571)
+--------------------------------------------------------------------------------
+[13:46:13.485] [ERROR] [PLAYBACK: LIVE TV] [OkHttp/Live]
+Message: Network IO failure (GET 127.0.0.1/live/ch_mxykvxg7_3/index.m3u8): Socket closed
+Details:
+java.net.SocketException: Socket closed
+	at java.net.SocketInputStream.read(SocketInputStream.java:188)
+	at java.net.SocketInputStream.read(SocketInputStream.java:143)
+	at ua.q(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:48)
+	at ua.q(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:116)
+	at ec1.v(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:45)
+	at ec1.y(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:31)
+	at ve0.g(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:30)
+	at g20.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:3)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:340)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at lf2.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:211)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:649)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:834)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:591)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:131)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at x11.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:46)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at ic1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:91)
+	at fc1.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:42)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1100)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:624)
+	at java.lang.Thread.run(Thread.java:1571)
+--------------------------------------------------------------------------------
+[13:46:25.498] [ERROR] [SERVER] [OkHttp/Portal]
+Message: Network IO failure (GET main.light-ott.net/portal.php): failed to connect to main.light-ott.net/89.37.116.214 (port 80) from /192.168.1.14 (port 43098) after 12000ms
+Details:
+java.net.SocketTimeoutException: failed to connect to main.light-ott.net/89.37.116.214 (port 80) from /192.168.1.14 (port 43098) after 12000ms
+	at libcore.io.IoBridge.connectErrno(IoBridge.java:234)
+	at libcore.io.IoBridge.connect(IoBridge.java:178)
+	at java.net.PlainSocketImpl.socketConnect(PlainSocketImpl.java:142)
+	at java.net.AbstractPlainSocketImpl.doConnect(AbstractPlainSocketImpl.java:390)
+	at java.net.AbstractPlainSocketImpl.connectToAddress(AbstractPlainSocketImpl.java:230)
+	at java.net.AbstractPlainSocketImpl.connect(AbstractPlainSocketImpl.java:212)
+	at java.net.SocksSocketImpl.connect(SocksSocketImpl.java:436)
+	at java.net.Socket.connect(Socket.java:646)
+	at r61.e(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:4)
+	at lc1.e(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:64)
+	at lc1.c(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:129)
+	at i20.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:661)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:613)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:834)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:591)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:131)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at x11.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:46)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at ic1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:91)
+	at ic1.f(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:37)
+	at ex1.c(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:175)
+	at ex1.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:681)
+	at ex1.i(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:128)
+	at ex1.j(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:31)
+	at ex1.k(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:18)
+	at kw1.p(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:83)
+	at kw1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:95)
+	at kw1.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:236)
+	at e3.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:18)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1100)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:624)
+	at java.lang.Thread.run(Thread.java:1571)
+--------------------------------------------------------------------------------
+[13:46:29.133] [ERROR] [SERVER] [OkHttp/Base]
+Message: Network IO failure (GET main.light-ott.net/portal.php): failed to connect to main.light-ott.net/89.37.116.214 (port 80) from /192.168.1.14 (port 43100) after 15000ms
+Details:
+java.net.SocketTimeoutException: failed to connect to main.light-ott.net/89.37.116.214 (port 80) from /192.168.1.14 (port 43100) after 15000ms
+	at libcore.io.IoBridge.connectErrno(IoBridge.java:234)
+	at libcore.io.IoBridge.connect(IoBridge.java:178)
+	at java.net.PlainSocketImpl.socketConnect(PlainSocketImpl.java:142)
+	at java.net.AbstractPlainSocketImpl.doConnect(AbstractPlainSocketImpl.java:390)
+	at java.net.AbstractPlainSocketImpl.connectToAddress(AbstractPlainSocketImpl.java:230)
+	at java.net.AbstractPlainSocketImpl.connect(AbstractPlainSocketImpl.java:212)
+	at java.net.SocksSocketImpl.connect(SocksSocketImpl.java:436)
+	at java.net.Socket.connect(Socket.java:646)
+	at r61.e(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:4)
+	at lc1.e(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:64)
+	at lc1.c(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:129)
+	at i20.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:661)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:613)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:834)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:591)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:131)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at x11.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:46)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at ic1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:91)
+	at ic1.f(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:37)
+	at ex1.c(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:175)
+	at ex1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:27)
+	at ex1.r(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:126)
+	at ex1.j(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:67)
+	at ex1.k(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:18)
+	at qu1.p(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:34)
+	at md.j(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:8)
+	at yx.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:114)
+	at e3.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:36)
+	at f12.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:3)
+	at aq.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:88)
+--------------------------------------------------------------------------------
+[13:46:31.665] [ERROR] [SERVER] [OkHttp/Portal]
+Message: Network IO failure (GET main.light-ott.net/portal.php): timeout
+Details:
+java.net.SocketTimeoutException: timeout
+	at fr1.k(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:5)
+	at ua.q(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:143)
+	at ec1.v(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:45)
+	at ec1.y(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:31)
+	at ve0.g(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:30)
+	at g20.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:3)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:340)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:649)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:834)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:591)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:131)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at x11.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:46)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at ic1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:91)
+	at ic1.f(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:37)
+	at ex1.c(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:175)
+	at ex1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:27)
+	at ex1.r(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:126)
+	at ex1.j(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:67)
+	at j10.p(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:680)
+	at j10.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:62)
+	at y02.d(dex-id-a9b138fd8d21622f41bc9a993d8d1b2d842a8e30-21590:19)
+	at n31.Z(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:79)
+	at m51.p(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:80)
+	at m51.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:24)
+	at mv1.p(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:48)
+	at md.j(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:8)
+	at yx.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:114)
+	at e3.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:36)
+	at f12.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:3)
+	at aq.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:88)
+Caused by: java.net.SocketException: Socket closed
+	at java.net.SocketInputStream.read(SocketInputStream.java:188)
+	at java.net.SocketInputStream.read(SocketInputStream.java:143)
+	at ua.q(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:48)
+	at ua.q(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:116)
+	... 34 more
+--------------------------------------------------------------------------------
+[13:46:37.518] [ERROR] [SERVER] [OkHttp/Portal]
+Message: Network IO failure (GET main.light-ott.net/c/portal.php): failed to connect to main.light-ott.net/89.37.116.214 (port 80) from /192.168.1.14 (port 43112) after 12000ms
+Details:
+java.net.SocketTimeoutException: failed to connect to main.light-ott.net/89.37.116.214 (port 80) from /192.168.1.14 (port 43112) after 12000ms
+	at libcore.io.IoBridge.connectErrno(IoBridge.java:234)
+	at libcore.io.IoBridge.connect(IoBridge.java:178)
+	at java.net.PlainSocketImpl.socketConnect(PlainSocketImpl.java:142)
+	at java.net.AbstractPlainSocketImpl.doConnect(AbstractPlainSocketImpl.java:390)
+	at java.net.AbstractPlainSocketImpl.connectToAddress(AbstractPlainSocketImpl.java:230)
+	at java.net.AbstractPlainSocketImpl.connect(AbstractPlainSocketImpl.java:212)
+	at java.net.SocksSocketImpl.connect(SocksSocketImpl.java:436)
+	at java.net.Socket.connect(Socket.java:646)
+	at r61.e(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:4)
+	at lc1.e(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:64)
+	at lc1.c(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:129)
+	at i20.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:661)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:613)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:834)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:591)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:131)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at x11.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:46)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at ic1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:91)
+	at ic1.f(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:37)
+	at ex1.c(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:175)
+	at ex1.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:681)
+	at ex1.i(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:128)
+	at ex1.j(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:31)
+	at ex1.k(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:18)
+	at kw1.p(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:83)
+	at kw1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:95)
+	at kw1.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:236)
+	at e3.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:18)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1100)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:624)
+	at java.lang.Thread.run(Thread.java:1571)
+--------------------------------------------------------------------------------
+[13:46:49.537] [ERROR] [SERVER] [OkHttp/Portal]
+Message: Network IO failure (GET main.light-ott.net/stalker_portal/server/load.php): failed to connect to main.light-ott.net/89.37.116.214 (port 80) from /192.168.1.14 (port 43134) after 12000ms
+Details:
+java.net.SocketTimeoutException: failed to connect to main.light-ott.net/89.37.116.214 (port 80) from /192.168.1.14 (port 43134) after 12000ms
+	at libcore.io.IoBridge.connectErrno(IoBridge.java:234)
+	at libcore.io.IoBridge.connect(IoBridge.java:178)
+	at java.net.PlainSocketImpl.socketConnect(PlainSocketImpl.java:142)
+	at java.net.AbstractPlainSocketImpl.doConnect(AbstractPlainSocketImpl.java:390)
+	at java.net.AbstractPlainSocketImpl.connectToAddress(AbstractPlainSocketImpl.java:230)
+	at java.net.AbstractPlainSocketImpl.connect(AbstractPlainSocketImpl.java:212)
+	at java.net.SocksSocketImpl.connect(SocksSocketImpl.java:436)
+	at java.net.Socket.connect(Socket.java:646)
+	at r61.e(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:4)
+	at lc1.e(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:64)
+	at lc1.c(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:129)
+	at i20.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:661)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:613)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at hi.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:834)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:591)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at tg.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:131)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at x11.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:46)
+	at uc1.b(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:100)
+	at ic1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:91)
+	at ic1.f(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:37)
+	at ex1.c(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:175)
+	at ex1.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:681)
+	at ex1.i(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:128)
+	at ex1.j(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:31)
+	at ex1.k(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:18)
+	at kw1.p(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:83)
+	at kw1.h(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:95)
+	at kw1.a(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:236)
+	at e3.run(r8-map-id-0b3a9ad111375b3e6aaea595b1512480dfb28e97415ff1d0fb6178c27d4d9cdc:18)
+	at java.util.concurrent.ThreadPoolExecutor.runWorker(ThreadPoolExecutor.java:1100)
+	at java.util.concurrent.ThreadPoolExecutor$Worker.run(ThreadPoolExecutor.java:624)
+	at java.lang.Thread.run(Thread.java:1571)
+--------------------------------------------------------------------------------

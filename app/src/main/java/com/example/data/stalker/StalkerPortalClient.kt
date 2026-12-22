@@ -1733,6 +1733,28 @@ class StalkerPortalClient(
                 lower.contains("device not supported") ||
                 lower.contains("incorrect stb")
         }
+        internal fun isHostUnreachableException(t: Throwable?): Boolean {
+            var cur = t
+            var depth = 0
+            while (cur != null && depth < 6) {
+                when (cur) {
+                    is java.net.UnknownHostException,
+                    is java.net.ConnectException,
+                    is java.net.NoRouteToHostException -> return true
+                    is java.net.SocketTimeoutException -> {
+                        val msg = cur.message.orEmpty()
+                        if (msg.contains("failed to connect", ignoreCase = true) ||
+                            msg.contains("connect timed out", ignoreCase = true)
+                        ) {
+                            return true
+                        }
+                    }
+                }
+                cur = cur.cause
+                depth++
+            }
+            return false
+        }
     }
 
     fun connectAndHandshake(portal: StalkerPortal): HandshakeResult {
@@ -1740,7 +1762,7 @@ class StalkerPortalClient(
         val profileCandidates = StbDeviceProfile.fallbackOrder(portal.stbModel)
         var lastError: Exception? = null
 
-        for (endpoint in candidates) {
+        endpointLoop@ for (endpoint in candidates) {
             for ((profileIdx, profile) in profileCandidates.withIndex()) {
                 try {
                     val scopedPortal = portal.copy(endpointUrl = endpoint, stbModel = profile.model)
@@ -1845,6 +1867,9 @@ class StalkerPortalClient(
                     return HandshakeResult(endpointUrl = endpoint, token = token, stbModel = profile.model)
                 } catch (e: Exception) {
                     lastError = e
+                    if (isHostUnreachableException(e)) {
+                        break@endpointLoop
+                    }
                     break
                 }
             }
@@ -1928,7 +1953,10 @@ class StalkerPortalClient(
         val endpoint = requireNotNull(current.endpointUrl)
         val firstBody = try {
             executeGet(endpoint, params, buildHeadersForPortal(current))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (isHostUnreachableException(e)) {
+                throw e
+            }
             ""
         }
 

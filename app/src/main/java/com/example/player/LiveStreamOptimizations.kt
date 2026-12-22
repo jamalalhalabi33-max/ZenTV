@@ -42,6 +42,7 @@ internal class LiveLoadErrorHandlingPolicy(
         ) {
             return C.TIME_UNSET
         }
+        var retryAfterMs = 0L
         if (ex is HttpDataSource.InvalidResponseCodeException) {
             val nonRetryable = if (hlsLiveResilient) {
                 HLS_NON_RETRYABLE_HTTP_CODES
@@ -51,8 +52,11 @@ internal class LiveLoadErrorHandlingPolicy(
             if (nonRetryable.contains(ex.responseCode)) {
                 return C.TIME_UNSET
             }
+            if (ex.responseCode == 503 || ex.responseCode == 429) {
+                retryAfterMs = parseRetryAfterMs(ex.headerFields)
+            }
         }
-        return if (hlsLiveResilient) {
+        val baseDelay = if (hlsLiveResilient) {
             when (loadErrorInfo.errorCount) {
                 1 -> 50L
                 2 -> 150L
@@ -71,11 +75,25 @@ internal class LiveLoadErrorHandlingPolicy(
                 else -> C.TIME_UNSET
             }
         }
+        if (baseDelay == C.TIME_UNSET) return C.TIME_UNSET
+        return maxOf(baseDelay, retryAfterMs)
     }
 
     companion object {
         private val NON_RETRYABLE_HTTP_CODES = setOf(400, 401, 403, 404, 410, 451)
         private val HLS_NON_RETRYABLE_HTTP_CODES = setOf(400, 401, 403, 410, 451)
+
+        internal fun parseRetryAfterMs(headers: Map<String, List<String>>): Long {
+            val raw = headers.entries
+                .firstOrNull { it.key.equals("Retry-After", ignoreCase = true) }
+                ?.value
+                ?.firstOrNull()
+                ?.trim()
+                ?: return 0L
+            val seconds = raw.toLongOrNull() ?: return 0L
+            if (seconds <= 0L) return 0L
+            return (seconds * 1000L).coerceIn(500L, 10_000L)
+        }
     }
 }
 

@@ -239,11 +239,19 @@ object NetworkClients {
             }
             resp
         } catch (io: IOException) {
-            if (ZenLogRecorder.isLogging()) {
+            val canceled = chain.call().isCanceled() || isIntentionalCancelException(io)
+            if (!canceled && ZenLogRecorder.isLogging()) {
                 ZenLogRecorder.error(category, source, "Network IO failure ($urlSummary): ${io.message}", io)
             }
             throw io
         }
+    }
+
+    internal fun isIntentionalCancelException(io: IOException): Boolean {
+        val msg = io.message?.trim().orEmpty()
+        return msg.equals("Canceled", ignoreCase = true) ||
+            msg.equals("Socket closed", ignoreCase = true) ||
+            msg.contains("Stream was reset: CANCEL", ignoreCase = true)
     }
 
     /** Evicts only the shared background/UI pool; never tears down active portal, live, proxy, or VOD sockets. */

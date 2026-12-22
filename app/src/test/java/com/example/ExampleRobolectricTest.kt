@@ -2171,6 +2171,18 @@ class ExampleRobolectricTest {
             com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.computeThrottleBackoffMs(407, 1)
         )
         assertEquals(
+            6_000L,
+            com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.computeThrottleBackoffMs(407, 2)
+        )
+        assertEquals(
+            12_000L,
+            com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.computeThrottleBackoffMs(407, 3)
+        )
+        assertEquals(
+            24_000L,
+            com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.computeThrottleBackoffMs(407, 6)
+        )
+        assertEquals(
             1_500L,
             com.example.player.StalkerHlsProxyManager.LocalFallbackHlsServer.computeThrottleBackoffMs(509, 1)
         )
@@ -9939,5 +9951,101 @@ class ExampleRobolectricTest {
             )
         )
         assertEquals(setOf("cat_action", "cat_drama"), catalog.distinctCategoryIds())
+    }
+
+    @Test
+    fun `LiveLoadErrorHandlingPolicy honors Retry-After header on 503 and 429`() {
+        val dummyUri = android.net.Uri.parse("http://127.0.0.1:42311/live/ch1/index.m3u8")
+        val dummySpec = androidx.media3.datasource.DataSpec(dummyUri)
+        val loadEvent = androidx.media3.exoplayer.source.LoadEventInfo(0L, dummySpec, 0L)
+        val mediaLoad = androidx.media3.exoplayer.source.MediaLoadData(androidx.media3.common.C.DATA_TYPE_MANIFEST)
+
+        val defaultPolicy = com.example.player.LiveLoadErrorHandlingPolicy()
+        val hlsPolicy = com.example.player.LiveLoadErrorHandlingPolicy(maxRetries = 4, hlsLiveResilient = true)
+
+        val http503WithRetryAfter = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+            503,
+            "Service Unavailable",
+            null,
+            mapOf("retry-after" to listOf("3")),
+            dummySpec,
+            ByteArray(0)
+        )
+        val errInfo = androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(
+            loadEvent, mediaLoad, http503WithRetryAfter, 1
+        )
+        assertEquals(3_000L, defaultPolicy.getRetryDelayMsFor(errInfo))
+        assertEquals(3_000L, hlsPolicy.getRetryDelayMsFor(errInfo))
+
+        val http429Clamped = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+            429,
+            "Too Many Requests",
+            null,
+            mapOf("Retry-After" to listOf("120")),
+            dummySpec,
+            ByteArray(0)
+        )
+        val errInfo429 = androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo(
+            loadEvent, mediaLoad, http429Clamped, 1
+        )
+        assertEquals(10_000L, hlsPolicy.getRetryDelayMsFor(errInfo429))
+    }
+
+    @Test
+    fun `StalkerPortalClient detects host unreachable exceptions without matching read timeouts`() {
+        assertTrue(
+            com.example.data.stalker.StalkerPortalClient.isHostUnreachableException(
+                java.net.SocketTimeoutException("failed to connect to main.light-ott.net/89.37.116.214 (port 80) after 12000ms")
+            )
+        )
+        assertTrue(
+            com.example.data.stalker.StalkerPortalClient.isHostUnreachableException(
+                java.net.ConnectException("Connection refused")
+            )
+        )
+        assertTrue(
+            com.example.data.stalker.StalkerPortalClient.isHostUnreachableException(
+                RuntimeException("wrap", java.net.UnknownHostException("no dns"))
+            )
+        )
+        assertTrue(
+            com.example.data.stalker.StalkerPortalClient.isHostUnreachableException(
+                java.net.NoRouteToHostException("no route")
+            )
+        )
+        assertFalse(
+            com.example.data.stalker.StalkerPortalClient.isHostUnreachableException(
+                java.net.SocketTimeoutException("timeout")
+            )
+        )
+        assertFalse(
+            com.example.data.stalker.StalkerPortalClient.isHostUnreachableException(
+                java.io.IOException("unexpected end of stream")
+            )
+        )
+    }
+
+    @Test
+    fun `NetworkClients detects intentional cancellation IOExceptions`() {
+        assertTrue(
+            com.example.data.network.NetworkClients.isIntentionalCancelException(
+                java.net.SocketException("Socket closed")
+            )
+        )
+        assertTrue(
+            com.example.data.network.NetworkClients.isIntentionalCancelException(
+                java.io.IOException("Canceled")
+            )
+        )
+        assertTrue(
+            com.example.data.network.NetworkClients.isIntentionalCancelException(
+                java.io.IOException("Stream was reset: CANCEL")
+            )
+        )
+        assertFalse(
+            com.example.data.network.NetworkClients.isIntentionalCancelException(
+                java.net.SocketTimeoutException("failed to connect")
+            )
+        )
     }
 }

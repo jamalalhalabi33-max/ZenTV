@@ -567,6 +567,7 @@ class PlayerActivity : AppCompatActivity() {
         matchEngine?.release()
         matchEngine = null
         streamEngine?.let { prior ->
+            runCatching { prior.player?.stop() }
             rawSurfaceView?.let { runCatching { prior.player?.clearVideoSurfaceView(it) } }
             rawTextureView?.let { runCatching { prior.player?.clearVideoTextureView(it) } }
             prior.release()
@@ -800,6 +801,7 @@ class PlayerActivity : AppCompatActivity() {
         vodEngine?.release()
         vodEngine = null
         streamEngine?.let { prior ->
+            runCatching { prior.player?.stop() }
             rawSurfaceView?.let { runCatching { prior.player?.clearVideoSurfaceView(it) } }
             rawTextureView?.let { runCatching { prior.player?.clearVideoTextureView(it) } }
             prior.release()
@@ -1104,6 +1106,7 @@ class PlayerActivity : AppCompatActivity() {
         vodEngine = null
 
         streamEngine?.let { prior ->
+            runCatching { prior.player?.stop() }
             rawSurfaceView?.let { runCatching { prior.player?.clearVideoSurfaceView(it) } }
             rawTextureView?.let { runCatching { prior.player?.clearVideoTextureView(it) } }
             prior.release()
@@ -1555,11 +1558,14 @@ class PlayerActivity : AppCompatActivity() {
         vodEngine?.release()
         vodEngine = null
         streamEngine?.let { engine ->
+            runCatching { engine.player?.stop() }
             rawSurfaceView?.let { runCatching { engine.player?.clearVideoSurfaceView(it) } }
             rawTextureView?.let { runCatching { engine.player?.clearVideoTextureView(it) } }
             engine.release()
         }
         streamEngine = null
+        rawSurfaceView = null
+        rawTextureView = null
         activeProxySessionId?.let { sid ->
             StalkerHlsProxyManager.stopSession(sid)
         }

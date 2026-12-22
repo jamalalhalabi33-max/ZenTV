@@ -1092,14 +1092,30 @@ class ZeroStreamEngine(
                     }
                     lastErrorTimestamp = now
 
+                    val isLocalProxyHttpError = StalkerHlsProxyManager.isLocalProxyUri(
+                        currentMediaItem?.localConfiguration?.uri ?: currentStreamUri
+                    ) && error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
                     val hasResolver = onRefreshLiveSource != null
-                    val delayMs = when {
-                        consecutiveErrorCount <= 1 -> if (hasResolver) 0L else 250L
-                        consecutiveErrorCount == 2 -> 400L
-                        consecutiveErrorCount == 3 -> 1_000L
-                        else -> 2_500L
+                    val delayMs = if (isLocalProxyHttpError) {
+                        when (consecutiveErrorCount) {
+                            1 -> 1_500L
+                            2 -> 3_000L
+                            3 -> 6_000L
+                            else -> 8_000L
+                        }
+                    } else {
+                        when {
+                            consecutiveErrorCount <= 1 -> if (hasResolver) 0L else 250L
+                            consecutiveErrorCount == 2 -> 400L
+                            consecutiveErrorCount == 3 -> 1_000L
+                            else -> 2_500L
+                        }
                     }
-                    val shouldResolveFresh = hasResolver || consecutiveErrorCount >= 2
+                    val shouldResolveFresh = if (isLocalProxyHttpError) {
+                        consecutiveErrorCount >= 2
+                    } else {
+                        hasResolver || consecutiveErrorCount >= 2
+                    }
                     pendingErrorRetryRunnable?.let { handler.removeCallbacks(it) }
                     val retryTask = Runnable {
                         pendingErrorRetryRunnable = null
@@ -1407,6 +1423,8 @@ class ZeroStreamEngine(
         stopWatchdog()
         pendingErrorRetryRunnable = null
         handler.removeCallbacksAndMessages(null)
+        runCatching { player?.stop() }
+        runCatching { player?.clearVideoSurface() }
         runCatching { player?.release() }
         player = null
         hlsMediaSourceFactory = null
