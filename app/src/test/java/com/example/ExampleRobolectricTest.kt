@@ -1746,9 +1746,10 @@ class ExampleRobolectricTest {
     @Test
     fun `VodExoPlayerEngine defines high-speed VOD buffers and parses 206 Content-Range totals`() {
         assertTrue(com.example.player.VodExoPlayerEngine.VOD_MIN_BUFFER_MS >= 20_000)
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_MAX_BUFFER_MS >= 60_000)
+        assertTrue(com.example.player.VodExoPlayerEngine.VOD_MAX_BUFFER_MS >= 40_000)
         assertTrue(com.example.player.VodExoPlayerEngine.VOD_TARGET_BUFFER_BYTES >= 20 * 1024 * 1024)
-        assertTrue(com.example.player.VodExoPlayerEngine.LOW_RAM_MIN_BUFFER_MS >= 8_000)
+        assertTrue(com.example.player.VodExoPlayerEngine.LOW_RAM_MIN_BUFFER_MS >= 10_000)
+        assertTrue(com.example.player.VodExoPlayerEngine.LOW_RAM_TARGET_BUFFER_BYTES <= 16 * 1024 * 1024)
         assertTrue(com.example.player.VodExoPlayerEngine.INITIAL_BITRATE_ESTIMATE_BPS >= 10_000_000L)
 
         assertEquals(
@@ -2057,12 +2058,65 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `VodExoPlayerEngine uses HTTP_1_1 and fast 350ms playback start buffer`() {
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_PLAYBACK_START_BUFFER_MS <= 500)
+    fun `VodExoPlayerEngine uses HTTP_1_1 and anti-stutter playback start buffer`() {
+        assertTrue(com.example.player.VodExoPlayerEngine.VOD_PLAYBACK_START_BUFFER_MS in 1_000..2_000)
+        assertTrue(com.example.player.VodExoPlayerEngine.VOD_PLAYBACK_REBUFFER_MS in 1_500..3_000)
+        assertTrue(com.example.player.VodExoPlayerEngine.LOW_RAM_PLAYBACK_START_BUFFER_MS in 1_000..2_000)
         assertEquals(
             listOf(okhttp3.Protocol.HTTP_1_1),
             com.example.player.VodExoPlayerEngine.sharedVodOkHttpClient.protocols
         )
+        assertTrue(com.example.data.network.NetworkClients.vodClient.readTimeoutMillis >= 30_000)
+        assertEquals(0, com.example.data.network.NetworkClients.vodClient.callTimeoutMillis)
+    }
+
+    @Test
+    fun `VodExoPlayerEngine defaults to clean browser headers with Accept-Encoding identity and detects portal fallback`() {
+        val stbHeaders = mapOf(
+            "User-Agent" to "Mozilla/5.0 (QtEmbedded; U; Linux; C) MAG250 stbapp ver: 2",
+            "X-User-Agent" to "Model: MAG250; Link: WiFi",
+            "Cookie" to "mac=00:1A:79:C1:AC:0F; stb_lang=en; timezone=UTC",
+            "Connection" to "keep-alive",
+            "Host" to "xp1.tv:80",
+            "Referer" to "http://xp1.tv/c/"
+        )
+
+        assertTrue(com.example.player.VodExoPlayerEngine.hasPortalSpecificHeaders(stbHeaders))
+        val browserHeaders = com.example.player.VodExoPlayerEngine.buildEffectiveVodHeaders(stbHeaders, useOriginalHeaders = false)
+        assertFalse(browserHeaders.containsKey("X-User-Agent"))
+        assertFalse(browserHeaders.containsKey("Connection"))
+        assertFalse(browserHeaders.containsKey("Host"))
+        assertFalse(browserHeaders.containsKey("Cookie"))
+        assertTrue(browserHeaders["User-Agent"]?.contains("Chrome/") == true)
+        assertEquals("identity", browserHeaders["Accept-Encoding"])
+        assertEquals("*/*", browserHeaders["Accept"])
+        assertEquals("http://xp1.tv/c/", browserHeaders["Referer"])
+        assertFalse(com.example.player.VodExoPlayerEngine.hasPortalSpecificHeaders(browserHeaders))
+
+        val portalFallbackHeaders = com.example.player.VodExoPlayerEngine.buildEffectiveVodHeaders(stbHeaders, useOriginalHeaders = true)
+        assertEquals("Model: MAG250; Link: WiFi", portalFallbackHeaders["X-User-Agent"])
+        assertEquals("mac=00:1A:79:C1:AC:0F; stb_lang=en; timezone=UTC", portalFallbackHeaders["Cookie"])
+        assertFalse(portalFallbackHeaders.containsKey("Connection"))
+        assertFalse(portalFallbackHeaders.containsKey("Host"))
+        assertEquals("identity", portalFallbackHeaders["Accept-Encoding"])
+    }
+
+    @Test
+    fun `VodExoPlayerEngine extracts HTTP status codes from PlaybackException causes`() {
+        val httpEx = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+            403,
+            "Forbidden",
+            null,
+            emptyMap(),
+            androidx.media3.datasource.DataSpec(android.net.Uri.parse("http://xp1.tv/play/movie.php")),
+            ByteArray(0)
+        )
+        val playbackEx = androidx.media3.common.PlaybackException(
+            "HTTP 403",
+            httpEx,
+            androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+        )
+        assertEquals(403, com.example.player.VodExoPlayerEngine.extractHttpStatusCode(playbackEx))
     }
 
     @Test
@@ -9662,5 +9716,132 @@ class ExampleRobolectricTest {
             controller.pause().stop().destroy()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
         }
+    }
+
+    @Test
+    @org.robolectric.annotation.Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun `TV search activation by click, container click, and DPAD_CENTER shows cursor and opens IME keyboard`() {
+        val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        try {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            val root = activity.window.decorView
+            root.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(1920, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(1080, android.view.View.MeasureSpec.EXACTLY)
+            )
+            root.layout(0, 0, 1920, 1080)
+            activity.onWindowFocusChanged(true)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+
+            val etSearch = activity.findViewById<android.widget.EditText>(R.id.et_search_query)
+            val llRailSearch = activity.findViewById<android.view.View>(R.id.ll_rail_search)
+            val navRail = activity.findViewById<android.view.ViewGroup>(R.id.nav_rail)
+            val imm = activity.getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            val shadowImm = org.robolectric.Shadows.shadowOf(imm)
+
+            // 1. Touch/mouse click directly on EditText even if navRail had focus lock
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(true)
+            navRail.descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            etSearch.performClick()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertTrue("EditText click must unlock navRail and focus search", etSearch.hasFocus())
+            assertTrue("EditText click must make cursor line visible", etSearch.isCursorVisible)
+            assertTrue("EditText click must enable focusableInTouchMode", etSearch.isFocusableInTouchMode)
+            assertTrue("EditText click must enable soft input", etSearch.showSoftInputOnFocus)
+            assertTrue("EditText click must open IME keyboard", shadowImm.isSoftInputVisible)
+
+            // 2. Clicking outer ll_rail_search bar area must also activate cursor & keyboard
+            imm.hideSoftInputFromWindow(etSearch.windowToken, 0)
+            activity.findViewById<android.view.View>(R.id.nav_tab_favorites).requestFocus()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertFalse("Leaving search bar hides cursor", etSearch.isCursorVisible)
+
+            llRailSearch.performClick()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertTrue("Clicking search container must focus search", etSearch.hasFocus())
+            assertTrue("Clicking search container must make cursor visible", etSearch.isCursorVisible)
+            assertTrue("Clicking search container must open IME keyboard", shadowImm.isSoftInputVisible)
+
+            // 3. D-pad focus onto EditText stays closed until DPAD_CENTER pressed
+            imm.hideSoftInputFromWindow(etSearch.windowToken, 0)
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().setInTouchMode(false)
+            activity.findViewById<android.view.View>(R.id.nav_tab_favorites).requestFocus()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            etSearch.requestFocus()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertFalse("Simply moving D-pad focus to search must keep cursor hidden", etSearch.isCursorVisible)
+
+            val down = android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+            val up = android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+            etSearch.dispatchKeyEvent(down)
+            etSearch.dispatchKeyEvent(up)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertTrue("DPAD_CENTER on search must keep focus", etSearch.hasFocus())
+            assertTrue("DPAD_CENTER on search must make cursor line visible", etSearch.isCursorVisible)
+            assertTrue("DPAD_CENTER on search must open IME keyboard", shadowImm.isSoftInputVisible)
+            assertNotNull("Search EditText must define a visible gold cursor drawable", etSearch.textCursorDrawable)
+            val softInputState = activity.window.attributes.softInputMode and android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE
+            assertNotEquals(
+                "Activating search on TV must clear SOFT_INPUT_STATE_ALWAYS_HIDDEN",
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN,
+                softInputState
+            )
+        } finally {
+            controller.pause().stop().destroy()
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+    }
+
+    @Test
+    fun `StalkerFastCatalog distinctCategoryIds tracks real categories and ignores sentinel ids`() {
+        val catalog = com.example.ui.stalker.StalkerFastCatalog(
+            contextKey = "test_all",
+            portalId = "p1",
+            mediaType = com.example.data.stalker.StalkerMediaType.VOD,
+            categoryId = "*",
+            isAllCategory = true
+        )
+        catalog.ingestBatch(
+            listOf(
+                com.example.data.stalker.StalkerMediaItem(
+                    portalId = "p1",
+                    mediaType = com.example.data.stalker.StalkerMediaType.VOD,
+                    kind = com.example.data.stalker.StalkerItemKind.MOVIE,
+                    id = "1",
+                    name = "Movie A",
+                    cmd = "cmd1",
+                    categoryId = "cat_action"
+                ),
+                com.example.data.stalker.StalkerMediaItem(
+                    portalId = "p1",
+                    mediaType = com.example.data.stalker.StalkerMediaType.VOD,
+                    kind = com.example.data.stalker.StalkerItemKind.MOVIE,
+                    id = "2",
+                    name = "Movie B",
+                    cmd = "cmd2",
+                    categoryId = "*"
+                ),
+                com.example.data.stalker.StalkerMediaItem(
+                    portalId = "p1",
+                    mediaType = com.example.data.stalker.StalkerMediaType.VOD,
+                    kind = com.example.data.stalker.StalkerItemKind.MOVIE,
+                    id = "3",
+                    name = "Movie C",
+                    cmd = "cmd3",
+                    categoryId = "0"
+                ),
+                com.example.data.stalker.StalkerMediaItem(
+                    portalId = "p1",
+                    mediaType = com.example.data.stalker.StalkerMediaType.VOD,
+                    kind = com.example.data.stalker.StalkerItemKind.MOVIE,
+                    id = "4",
+                    name = "Movie D",
+                    cmd = "cmd4",
+                    categoryId = "cat_drama"
+                )
+            )
+        )
+        assertEquals(setOf("cat_action", "cat_drama"), catalog.distinctCategoryIds())
     }
 }

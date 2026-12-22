@@ -1787,7 +1787,10 @@ class StalkerController(
                 var maxTotal = knownTotal
                 var reachedEnd = false
                 var highestPageCommitted = (page - 1).coerceAtLeast(1)
-                val sem = Semaphore(if (isLowRamDevice) 4 else 6)
+                val sem = Semaphore(if (isLowRamDevice) 4 else 8)
+                val retryDelaysMs = longArrayOf(160L, 400L, 900L)
+                var hadAnyGap = false
+                var consecutiveFailedPages = 0
 
                 suspend fun fetchPageOnce(pg: Int, basePortal: StalkerPortal): Triple<Int, StalkerPortal, StalkerPageResult>? {
                     return runCatching {
@@ -1812,10 +1815,27 @@ class StalkerController(
                     }.getOrNull()
                 }
 
+                suspend fun fetchPageWithRetry(pg: Int, basePortal: StalkerPortal, initial: Triple<Int, StalkerPortal, StalkerPageResult>?): Triple<Int, StalkerPortal, StalkerPageResult>? {
+                    var entry = initial
+                    if (entry != null && (entry.third.items.isNotEmpty() || maxTotal <= 0)) {
+                        return entry
+                    }
+                    for (delayMs in retryDelaysMs) {
+                        kotlinx.coroutines.delay(delayMs)
+                        val attempt = sem.withPermit { fetchPageOnce(pg, entry?.second ?: basePortal) }
+                        if (attempt != null) {
+                            entry = attempt
+                            if (attempt.third.totalItems > maxTotal) maxTotal = attempt.third.totalItems
+                            if (attempt.third.items.isNotEmpty()) return attempt
+                        }
+                    }
+                    return entry
+                }
+
                 while (page <= BG_MAX_PAGES && totalCached < BG_MAX_ITEMS && !reachedEnd) {
                     if (level != 3 || catalogContextKey != catCtxKey) break
 
-                    val batchSize = if (totalCached < 600) 8 else 6
+                    val batchSize = if (totalCached < 800) 8 else 6
                     val batchEnd = minOf(page + batchSize - 1, BG_MAX_PAGES)
                     val batchPages = (page..batchEnd).toList()
                     val resultByPage = batchPages.map { pg ->
@@ -1828,34 +1848,36 @@ class StalkerController(
 
                     val batchItems = ArrayList<StalkerMediaItem>(batchPages.size * 16)
                     var highestPageDone = page - 1
-                    var transientGapHit = false
 
                     for (pg in batchPages) {
-                        var entry = resultByPage[pg]
-                        if (entry == null) {
-                            kotlinx.coroutines.delay(160)
-                            entry = sem.withPermit { fetchPageOnce(pg, currentPortal) }
+                        val initial = resultByPage[pg]
+                        val entry = if (initial == null || (initial.third.items.isEmpty() && maxTotal > 0 && (totalCached + batchItems.size) < maxTotal)) {
+                            fetchPageWithRetry(pg, currentPortal, initial)
+                        } else {
+                            initial
                         }
                         if (entry == null) {
-                            transientGapHit = true
-                            break
+                            hadAnyGap = true
+                            consecutiveFailedPages++
+                            highestPageDone = pg
+                            if (consecutiveFailedPages >= 3) break
+                            continue
                         }
                         currentPortal = entry.second
-                        var parsed = entry.third
+                        val parsed = entry.third
                         if (parsed.totalItems > maxTotal) maxTotal = parsed.totalItems
-                        if (parsed.items.isEmpty() && maxTotal > 0 && (totalCached + batchItems.size) < maxTotal) {
-                            kotlinx.coroutines.delay(220)
-                            val retryEntry = sem.withPermit { fetchPageOnce(pg, currentPortal) }
-                            if (retryEntry != null) {
-                                currentPortal = retryEntry.second
-                                parsed = retryEntry.third
-                                if (parsed.totalItems > maxTotal) maxTotal = parsed.totalItems
-                            }
-                        }
                         if (parsed.items.isEmpty()) {
+                            if (maxTotal > 0 && (totalCached + batchItems.size + 28) < maxTotal) {
+                                hadAnyGap = true
+                                consecutiveFailedPages++
+                                highestPageDone = pg
+                                if (consecutiveFailedPages >= 3) break
+                                continue
+                            }
                             reachedEnd = true
                             break
                         }
+                        consecutiveFailedPages = 0
                         batchItems.addAll(parsed.items)
                         highestPageDone = pg
                         if (!parsed.hasMore) {
@@ -1865,7 +1887,7 @@ class StalkerController(
                     }
 
                     if (batchItems.isEmpty()) {
-                        if (reachedEnd) {
+                        if (reachedEnd && !hadAnyGap && (maxTotal <= 0 || totalCached + 28 >= maxTotal)) {
                             activeFastCatalog?.takeIf { it.contextKey == catCtxKey }?.let { fc ->
                                 fc.markCompleted(maxTotal.coerceAtLeast(fc.size), highestPageCommitted)
                             }
@@ -1879,7 +1901,9 @@ class StalkerController(
                                 replaceExisting = false
                             )
                         }
-                        break
+                        if (reachedEnd || consecutiveFailedPages >= 3) break
+                        page = (highestPageDone + 1).coerceAtLeast(page + 1)
+                        continue
                     }
 
                     highestPageCommitted = maxOf(highestPageCommitted, highestPageDone)
@@ -1890,23 +1914,26 @@ class StalkerController(
                         uniqueAddedCount = added.size
                         fastCatRef.maxPage = maxOf(fastCatRef.maxPage, highestPageCommitted)
                         totalCached = fastCatRef.size
-                        if (reachedEnd) {
-                            fastCatRef.markCompleted(maxTotal.coerceAtLeast(totalCached), highestPageCommitted)
-                        } else {
-                            fastCatRef.totalReported = maxOf(fastCatRef.totalReported, maxTotal, totalCached)
-                        }
                     } else {
                         uniqueAddedCount = batchItems.size
                         totalCached += uniqueAddedCount
                     }
 
-                    val complete = reachedEnd
+                    val trulyComplete = reachedEnd && !hadAnyGap && (maxTotal <= 0 || totalCached + 28 >= maxTotal)
+                    if (fastCatRef != null) {
+                        if (trulyComplete) {
+                            fastCatRef.markCompleted(maxTotal.coerceAtLeast(totalCached), highestPageCommitted)
+                        } else {
+                            fastCatRef.totalReported = maxOf(fastCatRef.totalReported, maxTotal, totalCached)
+                        }
+                    }
+
                     db.playlistCache.saveStalkerCatalogBatch(
                         contextKey = catCtxKey,
                         portalId = portal.id,
                         totalItems = maxTotal.coerceAtLeast(totalCached),
                         maxPage = highestPageCommitted,
-                        isComplete = complete,
+                        isComplete = trulyComplete,
                         items = batchItems,
                         replaceExisting = false
                     )
@@ -1937,7 +1964,8 @@ class StalkerController(
                                     catalogWindowOffset += toAppend.size
                                     catalogHasMoreLocal = totalCached > catalogWindowOffset
                                     catalogNextServerPage = highestPageCommitted + 1
-                                    catalogServerHasMore = !complete
+                                    catalogServerHasMore = !trulyComplete
+                                    totalItems = maxOf(totalItems, maxTotal, totalCached)
                                     hasMore = catalogHasMoreLocal || catalogServerHasMore
                                     adapter.appendRows(toAppend.map { StalkerListItem.MediaRow(it) })
                                     sweepPosterPreloadsIfVisible()
@@ -1949,11 +1977,12 @@ class StalkerController(
                             if (expectedGen == loadGeneration && level == 3 && catalogContextKey == catCtxKey) {
                                 catalogHasMoreLocal = totalCached > catalogWindowOffset
                                 catalogNextServerPage = highestPageCommitted + 1
-                                catalogServerHasMore = !complete
+                                catalogServerHasMore = !trulyComplete
+                                totalItems = maxOf(totalItems, maxTotal, totalCached)
                                 hasMore = catalogHasMoreLocal || catalogServerHasMore
                             }
                         }
-                    } else if (complete && activeSearchQuery.isNotBlank() && level == 3 && catalogContextKey == catCtxKey && fastCatRef != null) {
+                    } else if (trulyComplete && activeSearchQuery.isNotBlank() && level == 3 && catalogContextKey == catCtxKey && fastCatRef != null) {
                         val qSnap = activeSearchQuery
                         val favIds = portalFavoriteIdsCache[portal.id] ?: db.getStalkerFavoriteIds(portal.id)
                         val insideFav = activeCategory?.isFavorite == true
@@ -1988,9 +2017,125 @@ class StalkerController(
                         }
                     }
 
-                    if (transientGapHit) break
-                    page = highestPageDone + 1
+                    if (consecutiveFailedPages >= 3) break
+                    page = (highestPageDone + 1).coerceAtLeast(page + 1)
                     kotlinx.coroutines.yield()
+                }
+
+                // Backfill any categories omitted by portal's get_all_channels / category=* endpoint.
+                // Zero extra network calls when every cached category is already represented in fastCatalog.
+                val isAllCat = categoryId == "*" || categoryId == "0" || activeCategory?.isAllCategory == true
+                val fastCatFinal = activeFastCatalog?.takeIf { it.contextKey == catCtxKey }
+                if (isAllCat && fastCatFinal != null && level == 3 && catalogContextKey == catCtxKey && totalCached < BG_MAX_ITEMS) {
+                    val sectionKey = "cat_v2:${portal.id}:${mediaType.apiType}"
+                    val allSectionCats = cachedSectionCategories.get(sectionKey)
+                        ?: runCatching {
+                            val (up, rawCatsJson) = stalkerClient.fetchCategoriesRaw(portal, mediaType) { hs ->
+                                db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                            }
+                            currentPortal = up
+                            StalkerPortalClient.parseCategoriesJson(rawCatsJson, mediaType)
+                        }.getOrDefault(emptyList())
+                    val presentCatIds = fastCatFinal.distinctCategoryIds()
+                    val missingCats = allSectionCats.filter { cat ->
+                        val cid = cat.id.trim()
+                        !cat.isAllCategory && !cat.isFavorite && cid.isNotEmpty() && cid != "*" && cid != "0" && cid !in presentCatIds
+                    }
+                    if (missingCats.isNotEmpty()) {
+                        val backfilled = ArrayList<StalkerMediaItem>()
+                        val backfillResults = missingCats.map { missingCat ->
+                            async {
+                                sem.withPermit {
+                                    runCatching {
+                                        val collected = ArrayList<StalkerMediaItem>()
+                                        var pNum = 1
+                                        var pPortal = currentPortal
+                                        while (pNum <= 40) {
+                                            if (level != 3 || catalogContextKey != catCtxKey) break
+                                            val (up, body) = stalkerClient.fetchOrderedListRaw(
+                                                portal = pPortal,
+                                                mediaType = mediaType,
+                                                categoryId = missingCat.id,
+                                                page = pNum,
+                                                searchQuery = ""
+                                            ) { hs ->
+                                                db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                                            }
+                                            pPortal = up
+                                            val parsed = StalkerPortalClient.parseOrderedListJson(
+                                                jsonText = body,
+                                                portalId = portal.id,
+                                                portalOrigin = origin,
+                                                mediaType = mediaType,
+                                                categoryId = missingCat.id,
+                                                requestedPage = pNum
+                                            )
+                                            if (parsed.items.isEmpty()) break
+                                            collected.addAll(parsed.items)
+                                            if (!parsed.hasMore) break
+                                            pNum++
+                                        }
+                                        collected
+                                    }.getOrDefault(emptyList())
+                                }
+                            }
+                        }.awaitAll()
+                        for (list in backfillResults) {
+                            if (list.isNotEmpty()) {
+                                val added = fastCatFinal.ingestBatch(list)
+                                if (added.isNotEmpty()) {
+                                    backfilled.addAll(added)
+                                }
+                            }
+                        }
+                        if (backfilled.isNotEmpty()) {
+                            totalCached = fastCatFinal.size
+                            maxTotal = maxOf(maxTotal, totalCached)
+                            val markFinalComplete = !hadAnyGap && totalCached >= maxTotal
+                            if (markFinalComplete) {
+                                fastCatFinal.markCompleted(maxTotal, highestPageCommitted)
+                            } else {
+                                fastCatFinal.totalReported = maxOf(fastCatFinal.totalReported, maxTotal)
+                            }
+                            db.playlistCache.saveStalkerCatalogBatch(
+                                contextKey = catCtxKey,
+                                portalId = portal.id,
+                                totalItems = maxTotal,
+                                maxPage = highestPageCommitted,
+                                isComplete = markFinalComplete,
+                                items = backfilled,
+                                replaceExisting = false
+                            )
+                            if (level == 3 && catalogContextKey == catCtxKey) {
+                                withContext(Dispatchers.Main) {
+                                    if (expectedGen == loadGeneration && level == 3 && catalogContextKey == catCtxKey) {
+                                        totalItems = maxOf(totalItems, totalCached)
+                                        catalogHasMoreLocal = totalCached > catalogWindowOffset
+                                        hasMore = catalogHasMoreLocal || catalogServerHasMore
+                                        if (activeSearchQuery.isBlank() && loadedItems.size < DISPLAY_WINDOW_SIZE) {
+                                            val favIds = portalFavoriteIdsCache[portal.id] ?: db.getStalkerFavoriteIds(portal.id)
+                                            val insideFav = activeCategory?.isFavorite == true
+                                            val spaceLeft = (DISPLAY_WINDOW_SIZE - loadedItems.size).coerceAtLeast(0)
+                                            val extra = ArrayList<StalkerMediaItem>(minOf(spaceLeft, backfilled.size))
+                                            for (it in backfilled) {
+                                                if (extra.size >= spaceLeft) break
+                                                if (loadedItemKeys.add("${it.kind.name}:${it.id}:${it.seriesNumber}")) {
+                                                    val favId = db.buildStalkerFavoriteId(portal.id, it.mediaType, it.kind, it.id)
+                                                    val marked = it.copy(isFavorite = favIds.contains(favId) || insideFav)
+                                                    loadedItems.add(marked)
+                                                    extra.add(marked)
+                                                }
+                                            }
+                                            if (extra.isNotEmpty()) {
+                                                catalogWindowOffset += extra.size
+                                                adapter.appendRows(extra.map { StalkerListItem.MediaRow(it) })
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2017,37 +2162,44 @@ class StalkerController(
                 val seenServer = HashSet<String>()
                 var reportedServerTotal = 0
 
-                for (sp in 1..4) {
-                    if (searchGen != loadGeneration || activeSearchQuery != query || level != 3) return@runCatching
-                    val (up, body) = stalkerClient.fetchOrderedListRaw(
-                        portal = currentPortal,
-                        mediaType = activeMediaType,
-                        categoryId = catId,
-                        page = sp,
-                        searchQuery = query
-                    ) { hs ->
-                        db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                val pageResponses = (1..4).map { sp ->
+                    async {
+                        if (searchGen != loadGeneration || activeSearchQuery != query || level != 3) return@async null
+                        runCatching {
+                            val (up, body) = stalkerClient.fetchOrderedListRaw(
+                                portal = currentPortal,
+                                mediaType = activeMediaType,
+                                categoryId = catId,
+                                page = sp,
+                                searchQuery = query
+                            ) { hs ->
+                                db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                            }
+                            up to StalkerPortalClient.parseOrderedListJson(
+                                jsonText = body,
+                                portalId = portal.id,
+                                portalOrigin = origin,
+                                mediaType = activeMediaType,
+                                categoryId = catId,
+                                requestedPage = sp
+                            )
+                        }.getOrNull()
                     }
+                }.awaitAll().filterNotNull()
+
+                for ((up, parsed) in pageResponses) {
                     currentPortal = up
-                    val parsed = StalkerPortalClient.parseOrderedListJson(
-                        jsonText = body,
-                        portalId = portal.id,
-                        portalOrigin = origin,
-                        mediaType = activeMediaType,
-                        categoryId = catId,
-                        requestedPage = sp
-                    )
                     if (parsed.totalItems > reportedServerTotal) reportedServerTotal = parsed.totalItems
-                    if (parsed.items.isEmpty()) break
                     for (it in parsed.items) {
                         if (seenServer.add("${it.kind.name}:${it.id}:${it.seriesNumber}")) {
                             serverRaw.add(it)
                         }
                     }
-                    if (!parsed.hasMore) break
                 }
 
                 if (serverRaw.isEmpty()) return@runCatching
+                // Ingest server search discoveries into activeFastCatalog so subsequent searches stay instant & complete
+                activeFastCatalog?.takeIf { it.contextKey == catCtxKey }?.ingestBatch(serverRaw)
                 val favIds = portalFavoriteIdsCache[portal.id] ?: db.getStalkerFavoriteIds(portal.id)
                 val insideFav = activeCategory?.isFavorite == true
                 val serverMarked = serverRaw.map { item ->

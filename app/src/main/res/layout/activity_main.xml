@@ -166,6 +166,7 @@
                 android:singleLine="true"
                 android:textColor="@color/zen_text_primary"
                 android:textColorHint="@color/zen_text_muted"
+                android:textCursorDrawable="@drawable/bg_search_cursor"
                 android:textSize="13.5sp" />
 
             <ImageView

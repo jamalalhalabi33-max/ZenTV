@@ -238,6 +238,19 @@ class StalkerFastCatalog(
         return out
     }
 
+    fun distinctCategoryIds(): Set<String> {
+        synchronized(lock) {
+            val out = HashSet<String>()
+            for (i in items.indices) {
+                val cid = items[i].categoryId.trim()
+                if (cid.isNotEmpty() && cid != "*" && cid != "0") {
+                    out.add(cid)
+                }
+            }
+            return out
+        }
+    }
+
     fun trimCaches() {
         synchronized(lock) {
             queryIndexCache.clear()

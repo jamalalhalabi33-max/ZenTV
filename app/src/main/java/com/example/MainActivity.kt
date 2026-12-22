@@ -49,6 +49,8 @@ import androidx.appcompat.app.AlertDialog
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.paging.LoadState
@@ -1707,7 +1709,7 @@ class MainActivity : FragmentActivity() {
         if (llRailSearch.alpha != 1f) llRailSearch.alpha = 1f
         if (etSearchQuery.alpha != 1f) etSearchQuery.alpha = 1f
         etSearchQuery.isEnabled = true
-        etSearchQuery.isFocusable = true
+        etSearchQuery.isFocusable = !contentFocusLockActive
         llRailSearch.isClickable = true
         btnClearSearch.visibility = if (currentSearchQuery.isNotEmpty()) View.VISIBLE else View.GONE
     }
@@ -3817,16 +3819,84 @@ class MainActivity : FragmentActivity() {
         etSearchQuery.isFocusableInTouchMode = false
         etSearchQuery.showSoftInputOnFocus = false
 
+        val showSearchIme = { forceFallback: Boolean ->
+            if (!isFinishing && !isDestroyed && etSearchQuery.isCursorVisible) {
+                window.setSoftInputMode(
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
+                        android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                )
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                if (!etSearchQuery.hasFocus()) {
+                    if (etSearchQuery.isInTouchMode) {
+                        etSearchQuery.requestFocusFromTouch()
+                    } else {
+                        etSearchQuery.requestFocus()
+                    }
+                }
+                val textLenNow = etSearchQuery.text?.length ?: 0
+                if (etSearchQuery.selectionStart < 0 || etSearchQuery.selectionEnd < 0) {
+                    etSearchQuery.setSelection(textLenNow)
+                }
+                imm?.restartInput(etSearchQuery)
+                val shown = imm?.showSoftInput(etSearchQuery, 0) == true
+                if (forceFallback && (!shown || imm?.isActive(etSearchQuery) != true)) {
+                    @Suppress("DEPRECATION")
+                    imm?.showSoftInput(etSearchQuery, InputMethodManager.SHOW_FORCED)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowCompat.getInsetsController(window, etSearchQuery)
+                        ?.show(WindowInsetsCompat.Type.ime())
+                }
+            }
+        }
+
         val activateSearchInput = {
             startupFocusGuardPending = false
+            endContentFocusLock()
+            window.setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED or
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            )
             etSearchQuery.isEnabled = true
             etSearchQuery.isFocusable = true
             etSearchQuery.showSoftInputOnFocus = true
             etSearchQuery.isFocusableInTouchMode = true
             etSearchQuery.isCursorVisible = true
-            etSearchQuery.requestFocus()
-            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
-            imm?.showSoftInput(etSearchQuery, InputMethodManager.SHOW_IMPLICIT)
+            if (!etSearchQuery.hasFocus()) {
+                if (etSearchQuery.isInTouchMode) {
+                    etSearchQuery.requestFocusFromTouch()
+                } else {
+                    etSearchQuery.requestFocus()
+                }
+            }
+            val textLen = etSearchQuery.text?.length ?: 0
+            val curSelStart = etSearchQuery.selectionStart
+            val curSelEnd = etSearchQuery.selectionEnd
+            if (curSelStart < 0 || curSelEnd < 0) {
+                etSearchQuery.setSelection(textLen)
+            } else {
+                etSearchQuery.setSelection(curSelStart, curSelEnd)
+            }
+            etSearchQuery.invalidate()
+            showSearchIme(false)
+            etSearchQuery.post {
+                if (isFinishing || isDestroyed || !etSearchQuery.isCursorVisible) return@post
+                endContentFocusLock()
+                etSearchQuery.isEnabled = true
+                etSearchQuery.isFocusable = true
+                etSearchQuery.showSoftInputOnFocus = true
+                etSearchQuery.isFocusableInTouchMode = true
+                etSearchQuery.isCursorVisible = true
+                showSearchIme(false)
+            }
+            etSearchQuery.postDelayed({
+                if (isFinishing || isDestroyed || !etSearchQuery.isCursorVisible) return@postDelayed
+                showSearchIme(true)
+            }, 60L)
+            etSearchQuery.postDelayed({
+                if (isFinishing || isDestroyed || !etSearchQuery.isCursorVisible) return@postDelayed
+                showSearchIme(true)
+            }, 180L)
         }
 
         btnMobileSearchToggle.setOnClickListener {
@@ -3839,17 +3909,44 @@ class MainActivity : FragmentActivity() {
             )
         }
 
+        llRailSearch.setOnClickListener { activateSearchInput() }
+        etSearchQuery.setOnTouchListener { _, event ->
+            if (event.action == MotionEvent.ACTION_DOWN) {
+                startupFocusGuardPending = false
+                endContentFocusLock()
+                etSearchQuery.isEnabled = true
+                etSearchQuery.isFocusable = true
+                etSearchQuery.showSoftInputOnFocus = true
+                etSearchQuery.isFocusableInTouchMode = true
+                etSearchQuery.isCursorVisible = true
+            }
+            false
+        }
         etSearchQuery.setOnClickListener { activateSearchInput() }
 
         etSearchQuery.setOnKeyListener { _, keyCode, event ->
             if (event.action == KeyEvent.ACTION_DOWN) {
                 when (keyCode) {
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        activateSearchInput()
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_BUTTON_A -> {
+                        if (event.repeatCount == 0) {
+                            activateSearchInput()
+                        }
                         return@setOnKeyListener true
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         focusContentFromNav()
+                        return@setOnKeyListener true
+                    }
+                }
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                when (keyCode) {
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_BUTTON_A -> {
                         return@setOnKeyListener true
                     }
                 }
@@ -3952,6 +4049,9 @@ class MainActivity : FragmentActivity() {
         rootMainContainer.removeCallbacks(releaseContentFocusLockRunnable)
         contentFocusLockActive = true
         val token = ++contentFocusLockGeneration
+        if (::etSearchQuery.isInitialized) {
+            etSearchQuery.isFocusable = false
+        }
         navRail.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         if (::contentTopBar.isInitialized) {
             (contentTopBar as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -3971,8 +4071,10 @@ class MainActivity : FragmentActivity() {
         if (::rootMainContainer.isInitialized) {
             rootMainContainer.removeCallbacks(releaseContentFocusLockRunnable)
         }
-        if (!contentFocusLockActive) return
         contentFocusLockActive = false
+        if (::etSearchQuery.isInitialized) {
+            etSearchQuery.isFocusable = true
+        }
         if (::navRail.isInitialized) {
             navRail.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
@@ -3985,6 +4087,12 @@ class MainActivity : FragmentActivity() {
         etSearchQuery.isCursorVisible = false
         etSearchQuery.isFocusableInTouchMode = false
         etSearchQuery.showSoftInputOnFocus = false
+        if (MobileScreenHelper.isTelevisionDevice(this)) {
+            window.setSoftInputMode(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN or
+                    android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            )
+        }
         val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
         imm?.hideSoftInputFromWindow(etSearchQuery.windowToken, 0)
         MobileScreenHelper.applyImmersiveFullscreen(window, this)
@@ -5194,7 +5302,8 @@ class MainActivity : FragmentActivity() {
         activePlaylist = null
         activeCategory = null
         stalkerController.resetToRoot()
-        if (focusGrid) {
+        val hasCachedSources = !cachedPlaylists.isNullOrEmpty() || !cachedPortals.isNullOrEmpty() || unfilteredHomeSources.isNotEmpty()
+        if (focusGrid && (hasCachedSources || restorePlaylistId != null || restorePosition != RecyclerView.NO_POSITION)) {
             beginContentFocusLock(contentFlipper)
         }
         if (rvChannels.adapter !== channelAdapter) {
@@ -5273,11 +5382,11 @@ class MainActivity : FragmentActivity() {
             }
             rvPlaylists.visibility = View.GONE
             ZenMotion.animateEmptyStateFadeIn(layoutPlaylistEmpty)
-            if (focusGrid && (currentFocus == null || (etSearchQuery.hasFocus() && !etSearchQuery.isCursorVisible))) {
+            endContentFocusLock()
+            if (focusGrid && (currentFocus == null || currentFocus === contentFlipper || (etSearchQuery.hasFocus() && !etSearchQuery.isCursorVisible))) {
                 deactivateSearchCursor()
                 navTabHome.requestFocus()
             }
-            endContentFocusLock()
         } else {
             layoutPlaylistEmpty.visibility = View.GONE
             rvPlaylists.visibility = View.VISIBLE
@@ -6577,7 +6686,8 @@ class MainActivity : FragmentActivity() {
                     getString(R.string.empty_favorites_title)
                 }
                 rvFavorites.visibility = View.GONE
-                if (focusGrid && (currentFocus == null || (etSearchQuery.hasFocus() && !etSearchQuery.isCursorVisible))) {
+                endContentFocusLock(lockToken)
+                if (focusGrid && (currentFocus == null || currentFocus === contentFlipper || (etSearchQuery.hasFocus() && !etSearchQuery.isCursorVisible))) {
                     deactivateSearchCursor()
                     navTabFavorites.requestFocus()
                 }
@@ -8431,6 +8541,10 @@ class MainActivity : FragmentActivity() {
             startupFocusGuardPending = true
             deactivateSearchCursor()
         }
+
+        // Lock navRail & search bar immediately BEFORE any async restore or tab swap so Android TV
+        // never flashes D-pad focus onto et_search_query while the list reloads after exiting PlayerActivity.
+        beginContentFocusLock(contentFlipper)
 
         val fallbackToFavoritesRoot: () -> Unit = {
             clearHomeFavoriteSessionState()

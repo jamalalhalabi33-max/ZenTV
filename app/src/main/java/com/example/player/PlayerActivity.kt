@@ -583,7 +583,8 @@ class PlayerActivity : AppCompatActivity() {
         forceSoftwareAudio: Boolean = false,
         forceStereoPcm: Boolean = false,
         useTextureView: Boolean = false,
-        recoveryTier: Int = 0
+        recoveryTier: Int = 0,
+        useOriginalHeaders: Boolean = false
     ) {
         val container = rootContainer ?: return
         try {
@@ -661,6 +662,7 @@ class PlayerActivity : AppCompatActivity() {
                 ).also { vodUiController = it }
             }
 
+            val stalkerCtx = activeStalkerContext
             val engine = VodExoPlayerEngine(
                 context = this,
                 extraHeaders = headers,
@@ -668,24 +670,79 @@ class PlayerActivity : AppCompatActivity() {
                 forceSoftwareAudio = forceSoftwareAudio,
                 forceStereoPcm = forceStereoPcm,
                 recoveryTier = recoveryTier,
+                useOriginalHeaders = useOriginalHeaders,
                 liveCueBuffer = sharedLiveCueBuffer,
+                coroutineScope = lifecycleScope,
+                onRefreshVodSource = if (stalkerCtx != null) {
+                    {
+                        val currentCtx = activeStalkerContext ?: stalkerCtx
+                        val staleUrl = activeStreamUri?.toString() ?: streamUri.toString()
+                        withContext(Dispatchers.IO) {
+                            val db = ZenDatabaseHelper.getInstance(applicationContext)
+                            val latestPortal = db.getStalkerPortalById(currentCtx.portalId) ?: currentCtx.toPortal()
+                            val item = currentCtx.toMediaItem()
+                            var (updatedPortal, freshUrl) = stalkerPortalClient.resolvePlaybackUrl(
+                                portal = latestPortal,
+                                item = item,
+                                forceSessionRefresh = false,
+                                avoidStaleUrl = staleUrl,
+                                preferLiveM3u8 = false
+                            ) { hs ->
+                                db.updateStalkerPortalSession(latestPortal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                            }
+                            if (freshUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
+                                val retryPair = stalkerPortalClient.resolvePlaybackUrl(
+                                    portal = updatedPortal,
+                                    item = item,
+                                    forceSessionRefresh = true,
+                                    avoidStaleUrl = staleUrl,
+                                    preferLiveM3u8 = false
+                                ) { hs ->
+                                    db.updateStalkerPortalSession(latestPortal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                                }
+                                updatedPortal = retryPair.first
+                                freshUrl = retryPair.second
+                            }
+                            if (!freshUrl.isNullOrBlank() && StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
+                                val freshHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
+                                    portal = updatedPortal,
+                                    streamUrl = freshUrl,
+                                    includeLiveSessionAuth = false
+                                )
+                                activeStalkerContext = currentCtx.copy(
+                                    endpointUrl = updatedPortal.endpointUrl,
+                                    lastToken = updatedPortal.lastToken,
+                                    watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id),
+                                    stbModel = updatedPortal.stbModel
+                                )
+                                val parsedUri = Uri.parse(freshUrl)
+                                activeStreamUri = parsedUri
+                                activeHeaders = freshHeaders
+                                parsedUri to freshHeaders
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                } else null,
                 onCodecRecoveryNeeded = { req ->
                     if (!isFinishing && !isDestroyed) {
-                        Log.i(tag, "Recovering VOD playback (tier=${req.nextTier}, swVideo=${req.forceSoftwareVideo}, swAudio=${req.forceSoftwareAudio}, stereo=${req.forceStereoPcm}, texture=${req.useTextureView}) at ${req.resumePosMs}ms")
+                        Log.i(tag, "Recovering VOD playback (tier=${req.nextTier}, swVideo=${req.forceSoftwareVideo}, swAudio=${req.forceSoftwareAudio}, stereo=${req.forceStereoPcm}, texture=${req.useTextureView}, origHeaders=${req.useOriginalHeaders}) at ${req.resumePosMs}ms")
                         startVodPlayback(
-                            streamUri = streamUri,
-                            headers = headers,
+                            streamUri = activeStreamUri ?: streamUri,
+                            headers = activeHeaders.ifEmpty { headers },
                             startPositionMs = req.resumePosMs,
                             forceSoftwareVideo = req.forceSoftwareVideo,
                             forceSoftwareAudio = req.forceSoftwareAudio,
                             forceStereoPcm = req.forceStereoPcm,
                             useTextureView = req.useTextureView,
-                            recoveryTier = req.nextTier
+                            recoveryTier = req.nextTier,
+                            useOriginalHeaders = req.useOriginalHeaders
                         )
                     }
                 },
-                onPlaybackError = { _ ->
-                    // Silently ignored — no error popups displayed in UI
+                onPlaybackError = { errMsg ->
+                    Log.w(tag, "VOD playback error reached terminal callback: $errMsg")
                 }
             )
             vodEngine = engine

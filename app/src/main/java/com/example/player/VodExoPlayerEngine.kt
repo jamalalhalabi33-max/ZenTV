@@ -19,12 +19,11 @@ import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.Consumer
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DataSource
-import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
-import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -52,7 +51,6 @@ import androidx.media3.extractor.text.SubtitleParser
 import com.example.ai.LiveCueCaptureBuffer
 import com.example.data.network.NetworkClients
 import okhttp3.OkHttpClient
-import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -69,7 +67,8 @@ data class VodRecoveryRequest(
     val forceSoftwareAudio: Boolean,
     val forceStereoPcm: Boolean = false,
     val useTextureView: Boolean,
-    val nextTier: Int
+    val nextTier: Int,
+    val useOriginalHeaders: Boolean = false
 )
 
 /**
@@ -89,7 +88,10 @@ class VodExoPlayerEngine(
     val forceSoftwareAudio: Boolean = false,
     val forceStereoPcm: Boolean = false,
     val recoveryTier: Int = 0,
+    val useOriginalHeaders: Boolean = false,
     val liveCueBuffer: LiveCueCaptureBuffer = LiveCueCaptureBuffer(),
+    private val coroutineScope: CoroutineScope? = null,
+    private val onRefreshVodSource: (suspend () -> Pair<Uri, Map<String, String>>?)? = null,
     private val onCodecRecoveryNeeded: ((VodRecoveryRequest) -> Unit)? = null,
     private val onPlaybackError: ((String) -> Unit)? = null
 ) {
@@ -102,11 +104,15 @@ class VodExoPlayerEngine(
     val sanitizedHeaders: Map<String, String> = sanitizeHeaders(extraHeaders)
 
     @Volatile
+    var effectiveRequestHeaders: Map<String, String> = buildEffectiveVodHeaders(sanitizedHeaders, useOriginalHeaders)
+        private set
+
+    @Volatile
     var latestStreamMetadata: VodStreamMetadata? = null
         private set
 
     @Volatile
-    private var pinnedResolvedUri: Uri? = null
+    private var dynamicHeaderOverride: Map<String, String>? = null
 
     private var currentMediaItem: MediaItem? = null
     private var currentStreamUri: Uri? = null
@@ -115,35 +121,46 @@ class VodExoPlayerEngine(
     private var lastValidPosMs: Long = 0L
     private var recoveryTriggered = false
     private var ioRetryCount = 0
-    private val silentAudioProcessor = SilentAudioDetectorProcessor()
-    private var silentAudioWatchdog: SilentAudioWatchdog? = null
+    private var hwVideoRetryDone = false
+    private val usePortalHeaders: Boolean = useOriginalHeaders
+    private var portalHeaderFallbackTried: Boolean = useOriginalHeaders
+    private var vodRefreshAttempts: Int = 0
+    private var isRefreshingSource: Boolean = false
+    private var lastReadyAtMs: Long = 0L
+    private var isReleased: Boolean = false
 
     val subtitleHttpClient: OkHttpClient by lazy {
         sharedSubtitleOkHttpClient
     }
 
     fun initPlayer(): ExoPlayer {
-        val cleanHeaders = sanitizedHeaders
-        val userAgent = cleanHeaders["User-Agent"]
-            ?: cleanHeaders["user-agent"]
+        val effectiveHeaders = buildEffectiveVodHeaders(sanitizedHeaders, usePortalHeaders)
+        effectiveRequestHeaders = effectiveHeaders
+        val userAgent = effectiveHeaders["User-Agent"]
+            ?: effectiveHeaders["user-agent"]
             ?: DEFAULT_BROWSER_USER_AGENT
 
-        val effectiveHeaders = LinkedHashMap<String, String>(cleanHeaders.size + 3).apply {
-            putAll(cleanHeaders)
-            if (keys.none { it.equals("Accept", ignoreCase = true) }) {
-                put("Accept", "*/*")
-            }
-            if (keys.none { it.equals("Connection", ignoreCase = true) }) {
-                put("Connection", "keep-alive")
-            }
-        }
-
         val constrained = isConstrainedMemoryDevice()
+        val isTvDevice = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)
+        val disableHeavyAudioFx = constrained || isTvDevice || isAmlogicOrLowEndTvSoc()
         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
             .setInitialBitrateEstimate(INITIAL_BITRATE_ESTIMATE_BPS)
             .build()
 
         val vodOkHttp = sharedVodOkHttpClient.newBuilder()
+            .addInterceptor { chain ->
+                val override = dynamicHeaderOverride
+                val req = if (override != null && override.isNotEmpty()) {
+                    val b = chain.request().newBuilder()
+                    for ((k, v) in override) {
+                        b.header(k, v)
+                    }
+                    b.build()
+                } else {
+                    chain.request()
+                }
+                chain.proceed(req)
+            }
             .addNetworkInterceptor { chain ->
                 val resp = chain.proceed(chain.request())
                 captureStreamMetadataFromResponse(resp)
@@ -156,21 +173,11 @@ class VodExoPlayerEngine(
             .setTransferListener(bandwidthMeter)
             .setDefaultRequestProperties(effectiveHeaders)
 
-        val readAheadBytes = if (constrained) LOW_RAM_READ_AHEAD_BYTES else VOD_READ_AHEAD_BYTES
-        val resilientHttpFactory = VodResilientDataSource.Factory(
-            upstreamFactory = httpDataSourceFactory,
-            bufferSizeBytes = readAheadBytes,
-            originalUriProvider = { currentStreamUri },
-            pinnedUriProvider = { pinnedResolvedUri },
-            onInvalidatePinnedUri = { pinnedResolvedUri = null },
-            metadataProvider = { latestStreamMetadata }
-        )
-        val dataSourceFactory = DefaultDataSource.Factory(context, resilientHttpFactory)
+        val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
 
         val extractorsFactory = DefaultExtractorsFactory()
             .setMp4ExtractorFlags(Mp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
             .setFragmentedMp4ExtractorFlags(FragmentedMp4Extractor.FLAG_WORKAROUND_IGNORE_EDIT_LISTS)
-            .setConstantBitrateSeekingEnabled(true)
 
         val capturingSubFactory = SafeCapturingSubtitleParserFactory(
             delegate = DefaultSubtitleParserFactory(),
@@ -199,11 +206,12 @@ class VodExoPlayerEngine(
         }
 
         val downmixStereo = PlayerStreamHelpers.shouldDownmixSurroundToStereo(context, forceStereoPcm)
+        val disableAsyncQueueing = isTvDevice || constrained || isAmlogicOrLowEndTvSoc() || Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q
         val renderersFactory = VodRenderersFactory(
             context = context,
             downmixStereo = downmixStereo,
             preferUniversal8Bit = forceSoftwareVideo || recoveryTier >= 1,
-            silentAudioProcessor = silentAudioProcessor
+            enableVolumeNormalizer = !disableHeavyAudioFx
         ).apply {
             setExtensionRendererMode(
                 if (forceSoftwareAudio) {
@@ -214,7 +222,9 @@ class VodExoPlayerEngine(
             )
             setEnableDecoderFallback(true)
             setMediaCodecSelector(buildCodecSelector())
-            if (!forceSoftwareVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (disableAsyncQueueing) {
+                forceDisableMediaCodecAsynchronousQueueing()
+            } else if (!forceSoftwareVideo && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 forceEnableMediaCodecAsynchronousQueueing()
             }
         }
@@ -258,20 +268,11 @@ class VodExoPlayerEngine(
                 Log.d(tag, "VOD Audio decoder initialized: $decoderName")
             }
 
-            override fun onRenderedFirstFrame(
-                eventTime: AnalyticsListener.EventTime,
-                output: Any,
-                renderTimeMs: Long
-            ) {
-                silentAudioWatchdog?.onVideoFrameRendered()
-            }
-
             override fun onAudioSinkError(
                 eventTime: AnalyticsListener.EventTime,
                 audioSinkError: Exception
             ) {
                 Log.w(tag, "VOD AudioSink error observed: ${audioSinkError.message}", audioSinkError)
-                silentAudioWatchdog?.onAudioSinkError()
             }
 
             override fun onAudioCodecError(
@@ -279,7 +280,6 @@ class VodExoPlayerEngine(
                 audioCodecError: Exception
             ) {
                 Log.w(tag, "VOD AudioCodec error observed: ${audioCodecError.message}", audioCodecError)
-                silentAudioWatchdog?.onAudioSinkError()
             }
         })
 
@@ -301,6 +301,10 @@ class VodExoPlayerEngine(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     ioRetryCount = 0
+                    val now = System.currentTimeMillis()
+                    if (lastReadyAtMs == 0L) {
+                        lastReadyAtMs = now
+                    }
                     val pos = runCatching { exo.currentPosition }.getOrDefault(0L)
                     if (pos > 0L) lastValidPosMs = pos
                 } else if (playbackState == Player.STATE_BUFFERING) {
@@ -314,45 +318,8 @@ class VodExoPlayerEngine(
             }
         })
 
-        silentAudioWatchdog = SilentAudioWatchdog(
-            player = exo,
-            handler = handler,
-            processor = silentAudioProcessor,
-            forceSoftwareAudio = forceSoftwareAudio,
-            isSoftwareCodec = { ZeroStreamEngine.isSoftwareCodecName(it) },
-            activeAudioCodecProvider = { activeAudioDecoderName },
-            onFallbackRequired = { reason ->
-                triggerAudioSoftwareFallback(exo, reason)
-            }
-        ).also { it.start() }
-
         player = exo
         return exo
-    }
-
-    private fun triggerAudioSoftwareFallback(exo: ExoPlayer, reason: String) {
-        if (recoveryTriggered || forceSoftwareAudio || recoveryTier >= MAX_RECOVERY_TIERS) return
-        val callback = onCodecRecoveryNeeded ?: return
-        recoveryTriggered = true
-        activeAudioDecoderName?.takeIf { it.isNotBlank() }?.let {
-            sessionBlacklistedCodecs.add(it)
-            Log.w(tag, "Blacklisted silent/failing VOD audio codec: $it")
-        }
-        val resumePos = runCatching {
-            exo.currentPosition.takeIf { it > 0L } ?: lastValidPosMs
-        }.getOrDefault(lastValidPosMs).coerceAtLeast(0L)
-        lastValidPosMs = resumePos
-        Log.w(tag, "Triggering VOD software audio fallback ($reason)")
-        callback.invoke(
-            VodRecoveryRequest(
-                resumePosMs = resumePos,
-                forceSoftwareVideo = forceSoftwareVideo,
-                forceSoftwareAudio = true,
-                forceStereoPcm = true,
-                useTextureView = false,
-                nextTier = recoveryTier + 1
-            )
-        )
     }
 
     private fun captureStreamMetadataFromResponse(resp: okhttp3.Response) {
@@ -365,10 +332,6 @@ class VodExoPlayerEngine(
             // Ignore secondary subtitle / VTT playlist responses when tracking video container metadata
             if (lowerType.contains("vtt") || lowerType.contains("subrip") || lowerType.contains("mpegurl")) {
                 return
-            }
-            val origStr = currentStreamUri?.toString()
-            if (!origStr.isNullOrBlank() && finalUrl != origStr && finalUrl.startsWith("http", ignoreCase = true)) {
-                pinnedResolvedUri = Uri.parse(finalUrl)
             }
             val prev = latestStreamMetadata
             if (prev != null && prev.resolvedUrl == finalUrl && prev.contentLength > 0L) return
@@ -390,14 +353,14 @@ class VodExoPlayerEngine(
 
     private fun buildOptimizedVodLoadControl(constrained: Boolean): DefaultLoadControl {
         val isTv = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context)
-        val useCompact = constrained || isTv
+        val useCompact = constrained || isTv || isAmlogicOrLowEndTvSoc()
         return DefaultLoadControl.Builder()
-            .setAllocator(DefaultAllocator(true, if (useCompact) 48 * 1024 else 64 * 1024))
+            .setAllocator(DefaultAllocator(true, if (useCompact) 32 * 1024 else 64 * 1024))
             .setBufferDurationsMs(
                 if (useCompact) LOW_RAM_MIN_BUFFER_MS else VOD_MIN_BUFFER_MS,
                 if (useCompact) LOW_RAM_MAX_BUFFER_MS else VOD_MAX_BUFFER_MS,
-                VOD_PLAYBACK_START_BUFFER_MS,
-                VOD_PLAYBACK_REBUFFER_MS
+                if (useCompact) LOW_RAM_PLAYBACK_START_BUFFER_MS else VOD_PLAYBACK_START_BUFFER_MS,
+                if (useCompact) LOW_RAM_PLAYBACK_REBUFFER_MS else VOD_PLAYBACK_REBUFFER_MS
             )
             .setTargetBufferBytes(
                 if (useCompact) LOW_RAM_TARGET_BUFFER_BYTES else VOD_TARGET_BUFFER_BYTES
@@ -408,6 +371,19 @@ class VodExoPlayerEngine(
                 true
             )
             .build()
+    }
+
+    private fun isAmlogicOrLowEndTvSoc(): Boolean {
+        val combined = "${Build.HARDWARE} ${Build.BOARD} ${Build.MODEL} ${Build.DEVICE} ${Build.PRODUCT}".lowercase(Locale.US)
+        return combined.contains("amlogic") ||
+            combined.contains("meson") ||
+            combined.contains("gxl") ||
+            combined.contains("g12") ||
+            combined.contains("s805") ||
+            combined.contains("s905") ||
+            combined.contains("mitv-aesp0") ||
+            combined.contains("aquaman") ||
+            combined.contains("mtk")
     }
 
     private fun isConstrainedMemoryDevice(): Boolean {
@@ -449,19 +425,80 @@ class VodExoPlayerEngine(
     }
 
     private fun handleVodError(exo: ExoPlayer, error: PlaybackException) {
-        Log.w(tag, "VOD PlaybackException (${error.errorCodeName}): ${error.message}", error)
+        val httpCode = extractHttpStatusCode(error)
+        Log.w(
+            tag,
+            "VOD PlaybackException (${error.errorCodeName}, http=$httpCode, pos=${lastValidPosMs}ms): ${error.message}",
+            error
+        )
 
         if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
             error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
         ) {
             FastDns.invalidate(currentStreamUri?.host)
-            FastDns.invalidate(pinnedResolvedUri?.host)
         }
 
         val resumePos = runCatching {
             exo.currentPosition.takeIf { it > 0L } ?: lastValidPosMs
         }.getOrDefault(lastValidPosMs).coerceAtLeast(0L)
         lastValidPosMs = resumePos
+
+        // If clean browser headers were rejected with 401/403, retry once with the original portal headers
+        if ((httpCode == 401 || httpCode == 403) &&
+            !usePortalHeaders &&
+            !portalHeaderFallbackTried &&
+            !recoveryTriggered &&
+            hasPortalSpecificHeaders(sanitizedHeaders) &&
+            onCodecRecoveryNeeded != null
+        ) {
+            portalHeaderFallbackTried = true
+            recoveryTriggered = true
+            Log.i(tag, "VOD HTTP $httpCode with browser headers; retrying once with original portal headers at ${resumePos}ms")
+            val req = VodRecoveryRequest(
+                resumePosMs = resumePos,
+                forceSoftwareVideo = forceSoftwareVideo,
+                forceSoftwareAudio = forceSoftwareAudio,
+                forceStereoPcm = forceStereoPcm,
+                useTextureView = false,
+                nextTier = recoveryTier,
+                useOriginalHeaders = true
+            )
+            handler.post {
+                onCodecRecoveryNeeded.invoke(req)
+            }
+            return
+        }
+
+        val isExpiredOrDeniedHttp = httpCode == 401 || httpCode == 403 || httpCode == 404 || httpCode == 410
+        if (isExpiredOrDeniedHttp && attemptVodSourceRefresh(exo, resumePos, error, "HTTP $httpCode")) {
+            return
+        }
+
+        val isAudioFailure = error.errorCode in 5000..5999 ||
+            (error.cause?.message?.contains("audio", ignoreCase = true) == true)
+        val isLowEndTv = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context) ||
+            isConstrainedMemoryDevice() ||
+            isAmlogicOrLowEndTvSoc()
+
+        if (ZeroStreamEngine.isCodecOrRenderFailure(error) && !isAudioFailure && isLowEndTv && !hwVideoRetryDone && !forceSoftwareVideo) {
+            // Transient flush/seek codec errors on Amlogic S805Y must NEVER blacklist the sole HW decoder
+            // on the first glitch — retry cleanly in hardware first before ever falling back to SW slideshow.
+            hwVideoRetryDone = true
+            val item = currentMediaItem
+            if (item != null) {
+                Log.w(tag, "Retrying VOD hardware video decoder once before blacklisting/SW fallback at ${resumePos}ms")
+                handler.post {
+                    if (player == exo) {
+                        runCatching {
+                            if (resumePos > 0L) exo.setMediaItem(item, resumePos) else exo.setMediaItem(item)
+                            exo.prepare()
+                            exo.playWhenReady = true
+                        }
+                    }
+                }
+                return
+            }
+        }
 
         ZeroStreamEngine.extractFailedCodecName(error, activeVideoDecoderName, activeAudioDecoderName)?.let { codec ->
             sessionBlacklistedCodecs.add(codec)
@@ -474,15 +511,15 @@ class VodExoPlayerEngine(
             onCodecRecoveryNeeded != null
         ) {
             recoveryTriggered = true
-            val isAudioFailure = error.errorCode in 5000..5999 ||
-                (error.cause?.message?.contains("audio", ignoreCase = true) == true)
+            val escalateToSwVideo = forceSoftwareVideo || (!isAudioFailure && (!isLowEndTv || recoveryTier >= 1))
             val nextReq = VodRecoveryRequest(
                 resumePosMs = resumePos,
-                forceSoftwareVideo = forceSoftwareVideo || !isAudioFailure || recoveryTier >= 1,
+                forceSoftwareVideo = escalateToSwVideo,
                 forceSoftwareAudio = forceSoftwareAudio || isAudioFailure || recoveryTier >= 1,
                 forceStereoPcm = forceStereoPcm || isAudioFailure || recoveryTier >= 1,
                 useTextureView = recoveryTier >= 1,
-                nextTier = recoveryTier + 1
+                nextTier = recoveryTier + 1,
+                useOriginalHeaders = usePortalHeaders
             )
             handler.post {
                 onCodecRecoveryNeeded.invoke(nextReq)
@@ -490,17 +527,14 @@ class VodExoPlayerEngine(
             return
         }
 
-        val isTransientIo = error.errorCode in 2000..2999 || error.errorCode in 3001..3004
+        val isTransientIo = !isExpiredOrDeniedHttp &&
+            (error.errorCode in 2000..2999 || error.errorCode in 3001..3004)
         val item = currentMediaItem
         if (isTransientIo && item != null && ioRetryCount < MAX_TRANSIENT_IO_RETRIES) {
             ioRetryCount++
-            if (ioRetryCount >= 2) {
-                // Re-resolve from original URL if CDN token rotated after long pause/playback
-                pinnedResolvedUri = null
-            }
-            Log.i(tag, "Retrying VOD stream after transient error (#$ioRetryCount) at ${resumePos}ms")
+            Log.i(tag, "Retrying VOD stream after transient error (#$ioRetryCount, http=$httpCode) at ${resumePos}ms")
             handler.postDelayed({
-                if (player == exo) {
+                if (player == exo && !isReleased) {
                     runCatching {
                         if (resumePos > 0L) {
                             exo.setMediaItem(item, resumePos)
@@ -513,7 +547,11 @@ class VodExoPlayerEngine(
                         onPlaybackError?.invoke(t.localizedMessage ?: buildFriendlyErrorMessage(error))
                     }
                 }
-            }, 350L)
+            }, (300L * ioRetryCount).coerceAtMost(1_500L))
+            return
+        }
+
+        if (isTransientIo && attemptVodSourceRefresh(exo, resumePos, error, "IO retries exhausted")) {
             return
         }
 
@@ -523,9 +561,68 @@ class VodExoPlayerEngine(
         }
     }
 
+    private fun attemptVodSourceRefresh(
+        exo: ExoPlayer,
+        resumePos: Long,
+        error: PlaybackException,
+        reason: String
+    ): Boolean {
+        val refresher = onRefreshVodSource ?: return false
+        val scope = coroutineScope ?: return false
+        if (isRefreshingSource || isReleased) return true
+        val now = System.currentTimeMillis()
+        if (lastReadyAtMs > 0L && now - lastReadyAtMs >= VOD_REFRESH_RESET_WINDOW_MS) {
+            vodRefreshAttempts = 0
+        }
+        if (vodRefreshAttempts >= MAX_VOD_SOURCE_REFRESHES) return false
+
+        vodRefreshAttempts++
+        isRefreshingSource = true
+        lastReadyAtMs = 0L
+        val attemptNum = vodRefreshAttempts
+        Log.i(tag, "Refreshing VOD source URL (#$attemptNum, reason=$reason) to resume at ${resumePos}ms")
+        scope.launch {
+            val refreshed = try {
+                refresher.invoke()
+            } catch (t: Throwable) {
+                Log.w(tag, "VOD source refresh failed: ${t.message}", t)
+                null
+            }
+            handler.post {
+                isRefreshingSource = false
+                if (isReleased || player != exo) return@post
+                if (refreshed != null) {
+                    val (freshUri, freshHeaders) = refreshed
+                    if (usePortalHeaders && freshHeaders.isNotEmpty()) {
+                        val effective = buildEffectiveVodHeaders(freshHeaders, useOriginalHeaders = true)
+                        dynamicHeaderOverride = effective
+                        effectiveRequestHeaders = effective
+                    }
+                    ioRetryCount = 0
+                    val freshItem = buildMediaItem(freshUri)
+                    currentMediaItem = freshItem
+                    Log.i(tag, "Resuming VOD playback with refreshed URL at ${resumePos}ms")
+                    runCatching {
+                        if (resumePos > 0L) {
+                            exo.setMediaItem(freshItem, resumePos)
+                        } else {
+                            exo.setMediaItem(freshItem)
+                        }
+                        exo.prepare()
+                        exo.playWhenReady = true
+                    }.onFailure { t ->
+                        onPlaybackError?.invoke(t.localizedMessage ?: buildFriendlyErrorMessage(error))
+                    }
+                } else {
+                    onPlaybackError?.invoke(buildFriendlyErrorMessage(error))
+                }
+            }
+        }
+        return true
+    }
+
     fun buildMediaItem(uri: Uri): MediaItem {
         currentStreamUri = uri
-        pinnedResolvedUri = null
         latestStreamMetadata = null
         uri.host?.let { FastDns.prewarm(it) }
         val uriStr = uri.toString().lowercase(Locale.US)
@@ -553,6 +650,7 @@ class VodExoPlayerEngine(
         lastValidPosMs = startPositionMs.coerceAtLeast(0L)
         recoveryTriggered = false
         ioRetryCount = 0
+        lastReadyAtMs = 0L
         try {
             if (startPositionMs > 0L) {
                 exo.setMediaItem(mediaItem, startPositionMs)
@@ -567,6 +665,10 @@ class VodExoPlayerEngine(
         }
     }
 
+    fun onSeekInitiated() {
+        // No-op: Live-TV SilentAudioWatchdog is intentionally absent on VOD playback.
+    }
+
     fun canSafelySeek(): Boolean {
         val exo = player ?: return false
         return runCatching {
@@ -574,16 +676,22 @@ class VodExoPlayerEngine(
         }.getOrDefault(false)
     }
 
-    fun seekSafely(deltaMs: Long) {
-        val exo = player ?: return
-        runCatching {
-            if (!exo.isCurrentMediaItemSeekable || exo.isCurrentMediaItemLive) return
-            val duration = exo.duration
-            val current = exo.currentPosition.coerceAtLeast(0L)
-            val maxTarget = if (duration > 1000L) duration - 1000L else duration.coerceAtLeast(0L)
+    fun seekSafely(deltaMs: Long, knownDurationMs: Long = 0L, basePosMs: Long? = null): Long? {
+        val exo = player ?: return null
+        return runCatching {
+            if (!exo.isCurrentMediaItemSeekable || exo.isCurrentMediaItemLive) return@runCatching null
+            val rawDur = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: knownDurationMs
+            val current = (basePosMs ?: exo.currentPosition).coerceAtLeast(0L)
+            val maxTarget = when {
+                rawDur > 1000L -> rawDur - 1000L
+                rawDur > 0L -> rawDur
+                else -> Long.MAX_VALUE
+            }
             val target = (current + deltaMs).coerceIn(0L, maxTarget)
+            onSeekInitiated()
             exo.seekTo(target)
-        }
+            target
+        }.getOrNull()
     }
 
     fun getAudioTracks(): List<VodAudioTrack> {
@@ -701,8 +809,7 @@ class VodExoPlayerEngine(
     }
 
     fun release() {
-        silentAudioWatchdog?.stop()
-        silentAudioWatchdog = null
+        isReleased = true
         handler.removeCallbacksAndMessages(null)
         runCatching { player?.release() }
         player = null
@@ -762,7 +869,7 @@ class VodExoPlayerEngine(
         context: Context,
         private val downmixStereo: Boolean,
         private val preferUniversal8Bit: Boolean,
-        private val silentAudioProcessor: SilentAudioDetectorProcessor
+        private val enableVolumeNormalizer: Boolean
     ) : DefaultRenderersFactory(context) {
         override fun buildAudioSink(
             context: Context,
@@ -770,11 +877,15 @@ class VodExoPlayerEngine(
             enableAudioTrackPlaybackParams: Boolean
         ): AudioSink {
             val downmixProcessor = StereoDownmixAudioProcessor(enabled = downmixStereo)
-            val normalizerProcessor = BroadcastVolumeNormalizerAudioProcessor()
+            val processors = if (enableVolumeNormalizer) {
+                arrayOf(downmixProcessor, BroadcastVolumeNormalizerAudioProcessor())
+            } else {
+                arrayOf(downmixProcessor)
+            }
             return DefaultAudioSink.Builder(context)
                 .setEnableFloatOutput(enableFloatOutput)
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .setAudioProcessors(arrayOf(downmixProcessor, normalizerProcessor, silentAudioProcessor))
+                .setAudioProcessors(processors)
                 .build()
         }
 
@@ -848,266 +959,27 @@ class VodExoPlayerEngine(
         }
     }
 
-    /**
-     * Resilient read-ahead VOD HTTP DataSource:
-     * 1) Pins post-redirect CDN URLs (e.g. `movie.php?play_token=...` -> CDN `/live/play/...`) so
-     *    MKV Cues probes, +1h seeks, and reconnects hit the CDN directly without burning single-use tokens.
-     * 2) Coalesces small extractor reads into 128KB-256KB socket bursts.
-     * 3) Transparently resumes via HTTP `Range` if the CDN drops an idle/paused socket prematurely
-     *    (premature `RESULT_END_OF_INPUT` or transient `IOException` before `totalContentLength`).
-     */
-    private class VodResilientDataSource(
-        private val upstream: DataSource,
-        bufferSizeBytes: Int,
-        private val originalUriProvider: () -> Uri?,
-        private val pinnedUriProvider: () -> Uri?,
-        private val onInvalidatePinnedUri: () -> Unit,
-        private val metadataProvider: () -> VodStreamMetadata?
-    ) : DataSource {
-        private val readAheadBuffer = ByteArray(bufferSizeBytes)
-        private var bufPos = 0
-        private var bufLimit = 0
-        private var remainingExpected = C.LENGTH_UNSET.toLong()
-        private var currentDataSpec: DataSpec? = null
-        private var currentStreamPos: Long = 0L
-        private var knownTotalEndPos: Long = C.LENGTH_UNSET.toLong()
-        private var bytesReadThisOpen: Long = 0L
-        private var activeReopenAttempts: Int = 0
-
-        override fun addTransferListener(transferListener: TransferListener) {
-            upstream.addTransferListener(transferListener)
-        }
-
-        private fun resolveSpecUri(spec: DataSpec): DataSpec {
-            val orig = originalUriProvider()
-            val pinned = pinnedUriProvider()
-            return if (pinned != null && orig != null && spec.uri == orig) {
-                spec.withUri(pinned)
-            } else {
-                spec
-            }
-        }
-
-        override fun open(dataSpec: DataSpec): Long {
-            bufPos = 0
-            bufLimit = 0
-            bytesReadThisOpen = 0L
-            activeReopenAttempts = 0
-            currentDataSpec = dataSpec
-            currentStreamPos = dataSpec.position.coerceAtLeast(0L)
-            remainingExpected = dataSpec.length
-
-            val targetSpec = resolveSpecUri(dataSpec)
-            val openedLen = try {
-                upstream.open(targetSpec)
-            } catch (err: HttpDataSource.InvalidResponseCodeException) {
-                if (targetSpec.uri != dataSpec.uri &&
-                    (err.responseCode == 401 || err.responseCode == 403 || err.responseCode == 404 || err.responseCode == 410)
-                ) {
-                    onInvalidatePinnedUri()
-                    runCatching { upstream.close() }
-                    upstream.open(dataSpec)
-                } else {
-                    throw err
-                }
-            }
-            updateExpectedBounds(dataSpec, openedLen)
-            return openedLen
-        }
-
-        private fun updateExpectedBounds(spec: DataSpec, openedLen: Long) {
-            if (remainingExpected == C.LENGTH_UNSET.toLong() && openedLen != C.LENGTH_UNSET.toLong()) {
-                remainingExpected = openedLen
-            }
-            knownTotalEndPos = when {
-                spec.length != C.LENGTH_UNSET.toLong() -> spec.position + spec.length
-                openedLen != C.LENGTH_UNSET.toLong() -> spec.position + openedLen
-                else -> metadataProvider()?.contentLength?.takeIf { it > 0L } ?: C.LENGTH_UNSET.toLong()
-            }
-        }
-
-        private fun canAttemptRangeReconnect(): Boolean {
-            if (activeReopenAttempts >= MAX_PREMATURE_EOF_RECONNECTS) return false
-            val meta = metadataProvider()
-            val supportsRanges = meta?.acceptsByteRanges == true || currentStreamPos > 0L
-            if (!supportsRanges) return false
-            if (knownTotalEndPos != C.LENGTH_UNSET.toLong() && currentStreamPos < knownTotalEndPos) {
-                return true
-            }
-            return meta != null && meta.contentLength > 0L && currentStreamPos < meta.contentLength
-        }
-
-        private fun tryReopenAtCurrentPosition(): Boolean {
-            val baseSpec = currentDataSpec ?: return false
-            if (!canAttemptRangeReconnect()) return false
-            activeReopenAttempts++
-            bufPos = 0
-            bufLimit = 0
-            val nextRemaining = if (knownTotalEndPos != C.LENGTH_UNSET.toLong()) {
-                (knownTotalEndPos - currentStreamPos).coerceAtLeast(1L)
-            } else {
-                C.LENGTH_UNSET.toLong()
-            }
-            val reopenSpec = resolveSpecUri(
-                baseSpec.buildUpon()
-                    .setPosition(currentStreamPos)
-                    .setLength(if (baseSpec.length != C.LENGTH_UNSET.toLong()) nextRemaining else C.LENGTH_UNSET.toLong())
-                    .build()
-            )
-            runCatching { upstream.close() }
-            if (activeReopenAttempts > 1) {
-                runCatching { Thread.sleep(150L) }
-            }
-            return try {
-                val openedLen = upstream.open(reopenSpec)
-                remainingExpected = if (reopenSpec.length != C.LENGTH_UNSET.toLong()) reopenSpec.length else openedLen
-                bytesReadThisOpen = 0L
-                true
-            } catch (_: Throwable) {
-                if (reopenSpec.uri != baseSpec.uri) {
-                    onInvalidatePinnedUri()
-                    val fallbackSpec = reopenSpec.withUri(baseSpec.uri)
-                    runCatching { upstream.close() }
-                    try {
-                        val openedLen = upstream.open(fallbackSpec)
-                        remainingExpected = if (fallbackSpec.length != C.LENGTH_UNSET.toLong()) fallbackSpec.length else openedLen
-                        bytesReadThisOpen = 0L
-                        true
-                    } catch (_: Throwable) {
-                        false
-                    }
-                } else {
-                    false
-                }
-            }
-        }
-
-        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-            if (length == 0) return 0
-            if (bufPos < bufLimit) {
-                val avail = bufLimit - bufPos
-                val toCopy = minOf(length, avail)
-                System.arraycopy(readAheadBuffer, bufPos, buffer, offset, toCopy)
-                bufPos += toCopy
-                currentStreamPos += toCopy
-                activeReopenAttempts = 0
-                return toCopy
-            }
-
-            if (length >= readAheadBuffer.size) {
-                while (true) {
-                    val directRead = try {
-                        upstream.read(buffer, offset, length)
-                    } catch (e: IOException) {
-                        if (tryReopenAtCurrentPosition()) continue else throw e
-                    }
-                    if (directRead == C.RESULT_END_OF_INPUT) {
-                        if (tryReopenAtCurrentPosition()) continue
-                        return C.RESULT_END_OF_INPUT
-                    }
-                    if (directRead > 0) {
-                        bytesReadThisOpen += directRead
-                        currentStreamPos += directRead
-                        activeReopenAttempts = 0
-                        if (remainingExpected != C.LENGTH_UNSET.toLong()) {
-                            remainingExpected = (remainingExpected - directRead).coerceAtLeast(0L)
-                        }
-                    }
-                    return directRead
-                }
-            }
-
-            while (true) {
-                val maxChunk = if (remainingExpected != C.LENGTH_UNSET.toLong()) {
-                    minOf(readAheadBuffer.size.toLong(), remainingExpected).toInt()
-                } else {
-                    readAheadBuffer.size
-                }
-                if (maxChunk <= 0) {
-                    if (tryReopenAtCurrentPosition()) continue
-                    return C.RESULT_END_OF_INPUT
-                }
-
-                val filled = try {
-                    upstream.read(readAheadBuffer, 0, maxChunk)
-                } catch (e: IOException) {
-                    if (tryReopenAtCurrentPosition()) continue else throw e
-                }
-                if (filled == C.RESULT_END_OF_INPUT) {
-                    if (tryReopenAtCurrentPosition()) continue
-                    return C.RESULT_END_OF_INPUT
-                }
-                if (filled > 0) {
-                    bytesReadThisOpen += filled
-                    activeReopenAttempts = 0
-                    if (remainingExpected != C.LENGTH_UNSET.toLong()) {
-                        remainingExpected = (remainingExpected - filled).coerceAtLeast(0L)
-                    }
-                }
-                bufPos = 0
-                bufLimit = filled
-                val toCopy = minOf(length, filled)
-                System.arraycopy(readAheadBuffer, 0, buffer, offset, toCopy)
-                bufPos = toCopy
-                currentStreamPos += toCopy
-                return toCopy
-            }
-        }
-
-        override fun getUri(): Uri? = upstream.uri
-
-        override fun getResponseHeaders(): MutableMap<String, MutableList<String>> = upstream.responseHeaders
-
-        override fun close() {
-            bufPos = 0
-            bufLimit = 0
-            remainingExpected = C.LENGTH_UNSET.toLong()
-            currentDataSpec = null
-            bytesReadThisOpen = 0L
-            activeReopenAttempts = 0
-            upstream.close()
-        }
-
-        class Factory(
-            private val upstreamFactory: DataSource.Factory,
-            private val bufferSizeBytes: Int,
-            private val originalUriProvider: () -> Uri?,
-            private val pinnedUriProvider: () -> Uri?,
-            private val onInvalidatePinnedUri: () -> Unit,
-            private val metadataProvider: () -> VodStreamMetadata?
-        ) : DataSource.Factory {
-            override fun createDataSource(): DataSource = VodResilientDataSource(
-                upstream = upstreamFactory.createDataSource(),
-                bufferSizeBytes = bufferSizeBytes,
-                originalUriProvider = originalUriProvider,
-                pinnedUriProvider = pinnedUriProvider,
-                onInvalidatePinnedUri = onInvalidatePinnedUri,
-                metadataProvider = metadataProvider
-            )
-        }
-    }
-
     companion object {
-        const val VOD_MIN_BUFFER_MS = 25_000
+        const val VOD_MIN_BUFFER_MS = 30_000
         const val VOD_MAX_BUFFER_MS = 60_000
-        const val VOD_PLAYBACK_START_BUFFER_MS = 350
-        const val VOD_PLAYBACK_REBUFFER_MS = 400
+        const val VOD_PLAYBACK_START_BUFFER_MS = 1_500
+        const val VOD_PLAYBACK_REBUFFER_MS = 2_500
         const val VOD_TARGET_BUFFER_BYTES = 32 * 1024 * 1024
-        const val VOD_BACK_BUFFER_MS = 15_000
+        const val VOD_BACK_BUFFER_MS = 10_000
 
-        const val LOW_RAM_MIN_BUFFER_MS = 20_000
-        const val LOW_RAM_MAX_BUFFER_MS = 50_000
-        const val LOW_RAM_TARGET_BUFFER_BYTES = 20 * 1024 * 1024
-        const val LOW_RAM_BACK_BUFFER_MS = 12_000
-
-        private const val VOD_READ_AHEAD_BYTES = 256 * 1024
-        private const val LOW_RAM_READ_AHEAD_BYTES = 128 * 1024
+        const val LOW_RAM_MIN_BUFFER_MS = 30_000
+        const val LOW_RAM_MAX_BUFFER_MS = 60_000
+        const val LOW_RAM_PLAYBACK_START_BUFFER_MS = 1_500
+        const val LOW_RAM_PLAYBACK_REBUFFER_MS = 2_500
+        const val LOW_RAM_TARGET_BUFFER_BYTES = 16 * 1024 * 1024
+        const val LOW_RAM_BACK_BUFFER_MS = 5_000
 
         const val INITIAL_BITRATE_ESTIMATE_BPS = 35_000_000L
         private const val MAX_RECOVERY_TIERS = 2
-        private const val MAX_TRANSIENT_IO_RETRIES = 6
-        private const val MAX_VOD_LOAD_RETRIES = 6
-        private const val MAX_PREMATURE_EOF_RECONNECTS = 5
+        private const val MAX_TRANSIENT_IO_RETRIES = 4
+        private const val MAX_VOD_LOAD_RETRIES = 4
+        private const val MAX_VOD_SOURCE_REFRESHES = 2
+        private const val VOD_REFRESH_RESET_WINDOW_MS = 60_000L
         private const val DEFAULT_BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
@@ -1122,6 +994,86 @@ class VodExoPlayerEngine(
 
         fun clearBlacklistedCodecs() {
             sessionBlacklistedCodecs.clear()
+        }
+
+        internal fun extractHttpStatusCode(error: PlaybackException): Int? {
+            var cur: Throwable? = error.cause
+            var depth = 0
+            while (cur != null && depth < 8) {
+                if (cur is HttpDataSource.InvalidResponseCodeException) {
+                    return cur.responseCode
+                }
+                cur = cur.cause
+                depth++
+            }
+            return null
+        }
+
+        internal fun isStbCookie(cookieValue: String): Boolean {
+            val lower = cookieValue.lowercase(Locale.US)
+            return lower.contains("mac=") || lower.contains("stb_lang=") || lower.contains("timezone=")
+        }
+
+        internal fun hasPortalSpecificHeaders(headers: Map<String, String>): Boolean {
+            for ((k, v) in headers) {
+                if (k.equals("X-User-Agent", ignoreCase = true)) return true
+                if (k.equals("Cookie", ignoreCase = true) && isStbCookie(v)) return true
+                if (k.equals("User-Agent", ignoreCase = true)) {
+                    val lower = v.lowercase(Locale.US)
+                    if (lower.contains("mag2") ||
+                        lower.contains("infomir") ||
+                        lower.contains("qtwebkit") ||
+                        lower.contains("smarttv") ||
+                        lower.contains("stb")
+                    ) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
+        internal fun buildEffectiveVodHeaders(
+            rawHeaders: Map<String, String>,
+            useOriginalHeaders: Boolean
+        ): Map<String, String> {
+            val clean = sanitizeHeaders(rawHeaders)
+            val out = LinkedHashMap<String, String>(clean.size + 3)
+            if (useOriginalHeaders) {
+                for ((k, v) in clean) {
+                    if (k.equals("Connection", ignoreCase = true) ||
+                        k.equals("Host", ignoreCase = true) ||
+                        k.equals("Accept-Encoding", ignoreCase = true)
+                    ) {
+                        continue
+                    }
+                    out[k] = v
+                }
+            } else {
+                for ((k, v) in clean) {
+                    if (k.equals("X-User-Agent", ignoreCase = true) ||
+                        k.equals("Connection", ignoreCase = true) ||
+                        k.equals("Host", ignoreCase = true) ||
+                        k.equals("Accept-Encoding", ignoreCase = true) ||
+                        k.equals("User-Agent", ignoreCase = true)
+                    ) {
+                        continue
+                    }
+                    if (k.equals("Cookie", ignoreCase = true) && isStbCookie(v)) {
+                        continue
+                    }
+                    out[k] = v
+                }
+                out["User-Agent"] = DEFAULT_BROWSER_USER_AGENT
+            }
+            if (out.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
+                out["User-Agent"] = DEFAULT_BROWSER_USER_AGENT
+            }
+            if (out.keys.none { it.equals("Accept", ignoreCase = true) }) {
+                out["Accept"] = "*/*"
+            }
+            out["Accept-Encoding"] = "identity"
+            return out
         }
 
         internal fun parseTotalContentLength(

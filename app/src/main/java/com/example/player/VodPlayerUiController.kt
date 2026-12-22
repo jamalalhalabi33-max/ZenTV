@@ -85,6 +85,9 @@ class VodPlayerUiController(
     private var isScrubbing = false
     private var isDialogOpen = false
     private var isHudVisible = true
+    private var lastKnownDurationMs: Long = 0L
+    private var pendingSeekTargetMs: Long? = null
+    private var pendingSeekSetAtMs: Long = 0L
 
     private var activeLanguage: SubtitleLanguage? = null
     private var rawTimedCues: List<TimedSubtitleCue> = emptyList()
@@ -125,15 +128,11 @@ class VodPlayerUiController(
         btnBack.setOnClickListener { onClosePlayer() }
         btnRew.setOnClickListener {
             resetHideTimer()
-            engine?.seekSafely(-10_000L)
-            updateProgressAndTime()
-            updateTranslatedSubtitleCueForCurrentPos()
+            performRelativeSeek(-10_000L)
         }
         btnFfwd.setOnClickListener {
             resetHideTimer()
-            engine?.seekSafely(10_000L)
-            updateProgressAndTime()
-            updateTranslatedSubtitleCueForCurrentPos()
+            performRelativeSeek(10_000L)
         }
         btnPlayPause.setOnClickListener {
             resetHideTimer()
@@ -143,6 +142,9 @@ class VodPlayerUiController(
                     p.pause()
                 } else {
                     if (p.playbackState == Player.STATE_ENDED) {
+                        engine?.onSeekInitiated()
+                        pendingSeekTargetMs = 0L
+                        pendingSeekSetAtMs = android.os.SystemClock.elapsedRealtime()
                         p.seekTo(0L)
                     }
                     p.play()
@@ -165,7 +167,12 @@ class VodPlayerUiController(
             override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
                 isScrubbing = false
                 if (!canceled) {
+                    pendingSeekTargetMs = position.coerceAtLeast(0L)
+                    pendingSeekSetAtMs = android.os.SystemClock.elapsedRealtime()
+                    engine?.onSeekInitiated()
                     runCatching { attachedPlayer?.seekTo(position) }
+                    timeBar.setPosition(position.coerceAtLeast(0L))
+                    tvPosition.text = formatTimeMs(position)
                     onSeekCompleted(position * 1000L)
                 }
                 resetHideTimer()
@@ -240,7 +247,21 @@ class VodPlayerUiController(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    pendingSeekTargetMs = null
+                }
                 updatePlayPauseIcon()
+                updateProgressAndTime()
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                    pendingSeekTargetMs = null
+                }
                 updateProgressAndTime()
             }
 
@@ -436,18 +457,18 @@ class VodPlayerUiController(
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    engine?.seekSafely(-10_000L)
+                    performRelativeSeek(-10_000L)
                     showController(focusPlayPause = false)
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    engine?.seekSafely(10_000L)
+                    performRelativeSeek(10_000L)
                     showController(focusPlayPause = false)
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (!isControllerVisible()) {
-                        engine?.seekSafely(-10_000L)
+                        performRelativeSeek(-10_000L)
                         showController(focusPlayPause = false)
                         return true
                     }
@@ -456,7 +477,7 @@ class VodPlayerUiController(
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     if (!isControllerVisible()) {
-                        engine?.seekSafely(10_000L)
+                        performRelativeSeek(10_000L)
                         showController(focusPlayPause = false)
                         return true
                     }
@@ -498,19 +519,64 @@ class VodPlayerUiController(
         btnPlayPause.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
     }
 
-    private fun updateProgressAndTime() {
+    private fun performRelativeSeek(deltaMs: Long) {
+        val currentEngine = engine ?: return
+        val basePos = pendingSeekTargetMs
+            ?: runCatching { attachedPlayer?.currentPosition?.coerceAtLeast(0L) }.getOrNull()
+            ?: 0L
+        val maxDur = lastKnownDurationMs
+        val target = currentEngine.seekSafely(deltaMs, knownDurationMs = maxDur, basePosMs = basePos) ?: run {
+            val p = attachedPlayer ?: return@run null
+            val fallbackMax = if (maxDur > 1000L) maxDur - 1000L else maxDur.coerceAtLeast(0L)
+            if (fallbackMax > 0L) {
+                val computed = (basePos + deltaMs).coerceIn(0L, fallbackMax)
+                currentEngine.onSeekInitiated()
+                runCatching { p.seekTo(computed) }
+                computed
+            } else {
+                null
+            }
+        }
+        if (target != null) {
+            pendingSeekTargetMs = target
+            pendingSeekSetAtMs = android.os.SystemClock.elapsedRealtime()
+            tvPosition.text = formatTimeMs(target)
+            timeBar.setPosition(target)
+        }
+        updateProgressAndTime()
+        updateTranslatedSubtitleCueForCurrentPos()
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun updateProgressAndTime() {
         val p = attachedPlayer ?: return
-        val duration = runCatching { p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L }.getOrDefault(0L)
-        val pos = runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+        val liveDuration = runCatching { p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L }.getOrDefault(0L)
+        if (liveDuration > 0L) {
+            lastKnownDurationMs = liveDuration
+        }
+        // Never wipe the seek bar duration to 0 during seek/recovery when Player temporarily reports TIME_UNSET
+        val duration = if (liveDuration > 0L) liveDuration else lastKnownDurationMs
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        val pending = pendingSeekTargetMs
+        val usePending = pending != null && (now - pendingSeekSetAtMs < 6_000L)
+        if (pending != null && !usePending) {
+            pendingSeekTargetMs = null
+        }
+
+        val playerPos = runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+        val pos = if (usePending && pending != null) pending else playerPos
         val buffered = runCatching { p.bufferedPosition.coerceAtLeast(0L) }.getOrDefault(0L)
 
         if (!isScrubbing) {
             tvPosition.text = formatTimeMs(pos)
             timeBar.setPosition(pos)
         }
-        tvDuration.text = formatTimeMs(duration)
-        timeBar.setDuration(duration)
-        timeBar.setBufferedPosition(buffered)
+        if (duration > 0L) {
+            tvDuration.text = formatTimeMs(duration)
+            timeBar.setDuration(duration)
+        }
+        timeBar.setBufferedPosition(maxOf(buffered, if (usePending) pos else 0L))
     }
 
     private fun refreshTrackLabels() {
