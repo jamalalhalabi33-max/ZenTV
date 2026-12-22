@@ -55,6 +55,7 @@ import androidx.media3.extractor.text.SubtitleParser
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import com.example.ai.LiveCueCaptureBuffer
 import com.example.settings.PlayerSettings
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -132,8 +133,12 @@ class ZeroStreamEngine(
     private val handler = Handler(Looper.getMainLooper())
     private var engineScope: CoroutineScope? = null
     private val asyncRefreshInFlight = AtomicBoolean(false)
+    private val activeHttpCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
     @Volatile
     private var engineReleased = false
+    @Volatile
+    var hasOpenedCurrentChannel: Boolean = false
+        private set
 
     var player: ExoPlayer? = null
         private set
@@ -301,6 +306,19 @@ class ZeroStreamEngine(
                 .connectTimeout(8000, TimeUnit.MILLISECONDS)
                 .readTimeout(15000, TimeUnit.MILLISECONDS)
                 .writeTimeout(8000, TimeUnit.MILLISECONDS)
+                .addInterceptor { chain ->
+                    val call = chain.call()
+                    if (engineReleased) {
+                        call.cancel()
+                        throw IOException("Canceled")
+                    }
+                    activeHttpCalls.add(call)
+                    try {
+                        chain.proceed(chain.request())
+                    } finally {
+                        activeHttpCalls.remove(call)
+                    }
+                }
                 .addNetworkInterceptor { chain ->
                     val orig = chain.request()
                     val hostLower = orig.url.host.lowercase()
@@ -980,6 +998,7 @@ class ZeroStreamEngine(
                         }
                     }
                     Player.STATE_READY -> {
+                        hasOpenedCurrentChannel = true
                         val now = SystemClock.elapsedRealtime()
                         lastObservedPositionMs = exo.currentPosition
                         lastObservedBufferedMs = exo.bufferedPosition
@@ -1001,12 +1020,13 @@ class ZeroStreamEngine(
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (!isVodContent && !playWhenReady) {
+                if (!isVodContent && !playWhenReady && !engineReleased) {
                     exo.playWhenReady = true
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (engineReleased) return
                 Log.w(tag, "Player error (${error.errorCodeName}): ${error.message}", error)
                 com.example.diagnostics.ZenLogRecorder.error(
                     com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_LIVE,
@@ -1204,6 +1224,7 @@ class ZeroStreamEngine(
     }
 
     fun playStream(mediaItem: MediaItem, startPositionMs: Long = 0L) {
+        hasOpenedCurrentChannel = false
         currentMediaItem = mediaItem
         lastStaticResumePosMs = startPositionMs.coerceAtLeast(0L)
         consecutiveFastRefreshCount = 0
@@ -1233,7 +1254,12 @@ class ZeroStreamEngine(
         }
     }
 
+    fun markChannelOpened() {
+        hasOpenedCurrentChannel = true
+    }
+
     fun triggerZeroMsRefresh(forceImmediate: Boolean = false, resolveFreshUrl: Boolean = false) {
+        if (engineReleased) return
         val exo = player ?: return
         val item = currentMediaItem ?: return
 
@@ -1411,6 +1437,17 @@ class ZeroStreamEngine(
         }
     }
 
+    fun cancelActiveHttpCalls() {
+        if (activeHttpCalls.isEmpty()) return
+        val snapshot = activeHttpCalls.toList()
+        activeHttpCalls.clear()
+        snapshot.forEach { call -> runCatching { call.cancel() } }
+    }
+
+    fun cancelChannelOpenAndStop() {
+        release()
+    }
+
     fun release() {
         engineReleased = true
         asyncRefreshInFlight.set(false)
@@ -1423,6 +1460,7 @@ class ZeroStreamEngine(
         stopWatchdog()
         pendingErrorRetryRunnable = null
         handler.removeCallbacksAndMessages(null)
+        cancelActiveHttpCalls()
         runCatching { player?.stop() }
         runCatching { player?.clearVideoSurface() }
         runCatching { player?.release() }

@@ -81,7 +81,8 @@ class StalkerController(
         fromFavorites: Boolean,
         isVod: Boolean,
         subtitleUrl: String?,
-        stalkerContext: com.example.data.stalker.StalkerPlaybackContext?
+        stalkerContext: com.example.data.stalker.StalkerPlaybackContext?,
+        channelOpenDeadlineElapsedMs: Long
     ) -> Unit
 ) {
 
@@ -264,6 +265,7 @@ class StalkerController(
     private var catalogPersistJob: Job? = null
     private var warmFastCatalogJob: Job? = null
     private var openFavoriteJob: Job? = null
+    private var playMediaJob: Job? = null
     private var activeFastCatalog: StalkerFastCatalog? = null
     private var catalogBackedActive: Boolean = false
     private var catalogContextKey: String = ""
@@ -353,8 +355,7 @@ class StalkerController(
 
     val adapter: StalkerBrowseAdapter = StalkerBrowseAdapter(
         onPortalClick = { portal -> openPortal(portal) },
-        onPortalDelete = { portal -> deletePortal(portal) },
-        onPortalRename = { portal -> showRenamePortalDialog(portal) },
+        onPortalLongClick = { portal -> showPortalOptionsMenu(portal) },
         onSectionClick = { mediaType -> openSection(mediaType) },
         onCategoryClick = { category -> openCategory(category) },
         onCategoryLongClick = { category, pos -> toggleCategoryFavorite(category, pos) },
@@ -684,6 +685,8 @@ class StalkerController(
         searchFilterJob?.cancel()
         catalogBgJob?.cancel()
         openFavoriteJob?.cancel()
+        playMediaJob?.cancel()
+        playMediaJob = null
         clearFastCatalogState()
         catalogBackedActive = false
         catalogContextKey = ""
@@ -3124,9 +3127,19 @@ class StalkerController(
         fromFavorites: Boolean,
         portalOverride: StalkerPortal? = null
     ) {
+        val isVod = item.kind == StalkerItemKind.MOVIE ||
+            item.kind == StalkerItemKind.EPISODE ||
+            item.mediaType != StalkerMediaType.ITV
+        val openDeadlineElapsedMs = if (isVod) {
+            0L
+        } else {
+            android.os.SystemClock.elapsedRealtime() + com.example.player.PlayerActivity.CHANNEL_OPEN_TIMEOUT_MS
+        }
         if (item.portalId.startsWith(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)) {
             val url = item.cmd
             if (url.isBlank()) return
+            playMediaJob?.cancel()
+            playMediaJob = null
             onLaunchPlayback(
                 url,
                 emptyMap(),
@@ -3134,14 +3147,17 @@ class StalkerController(
                 item.id,
                 position,
                 fromFavorites,
-                false,
+                isVod,
                 item.subtitleUrl,
-                null
+                null,
+                openDeadlineElapsedMs
             )
             return
         }
         val customDirectUrl = ZenDatabaseHelper.decodeCustomStreamUrl(item.cmd)
         if (customDirectUrl != null) {
+            playMediaJob?.cancel()
+            playMediaJob = null
             onLaunchPlayback(
                 customDirectUrl,
                 emptyMap(),
@@ -3149,57 +3165,125 @@ class StalkerController(
                 item.id,
                 position,
                 fromFavorites,
-                false,
+                isVod,
                 item.subtitleUrl,
-                null
+                null,
+                openDeadlineElapsedMs
             )
             return
         }
         val portal = portalOverride ?: activePortal ?: return
         catalogBgJob?.cancel()
+        playMediaJob?.cancel()
         progressLoading.visibility = View.VISIBLE
-        activity.lifecycleScope.launch {
+        playMediaJob = activity.lifecycleScope.launch {
+            val cancelHandle = StalkerPortalClient.CancellationHandle()
+            var createdProxySessionId: String? = null
+            var launched = false
+            val completionHook = coroutineContext[Job]?.invokeOnCompletion {
+                cancelHandle.cancel()
+            }
             try {
                 val fullHlsEnabled = com.example.data.settings.SettingsManager(activity).isFullHlsModeEnabled()
-                val (updatedPortal, streamUrl) = withContext(Dispatchers.IO) {
-                    stalkerClient.resolvePlaybackUrl(
-                        portal = portal,
-                        item = item,
-                        preferLiveM3u8 = fullHlsEnabled
-                    ) { hs ->
-                        db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                val resolveStep: suspend () -> Triple<StalkerPortal, String, com.example.player.StalkerHlsProxyManager.ProxiedStream?>? = {
+                    val (updatedPortal, streamUrl) = withContext(Dispatchers.IO) {
+                        StalkerPortalClient.withCancellationHandle(cancelHandle) {
+                            stalkerClient.resolvePlaybackUrl(
+                                portal = portal,
+                                item = item,
+                                preferLiveM3u8 = fullHlsEnabled
+                            ) { hs ->
+                                db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                            }
+                        }
+                    }
+                    if (activePortal?.id == updatedPortal.id) {
+                        activePortal = updatedPortal
+                        updateAdapterImageHeaders(StalkerPortalClient.buildImageHeaders(updatedPortal))
+                    }
+                    if (streamUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(streamUrl)) {
+                        null
+                    } else {
+                        val seedHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
+                            portal = updatedPortal,
+                            streamUrl = streamUrl,
+                            includeLiveSessionAuth = !isVod
+                        )
+                        val effectiveUpstreamUrl = if (!isVod && fullHlsEnabled) {
+                            val probeBudget = (openDeadlineElapsedMs - android.os.SystemClock.elapsedRealtime() - 1_500L)
+                                .coerceIn(300L, 2_000L)
+                            withContext(Dispatchers.IO) {
+                                com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                                    originalUrl = streamUrl,
+                                    headers = seedHeaders,
+                                    fullHlsEnabled = true,
+                                    totalBudgetMs = probeBudget
+                                ).url
+                            }
+                        } else {
+                            streamUrl
+                        }
+                        val headers = if (effectiveUpstreamUrl == streamUrl) {
+                            seedHeaders
+                        } else {
+                            StalkerPortalClient.buildStreamPlaybackHeaders(
+                                portal = updatedPortal,
+                                streamUrl = effectiveUpstreamUrl,
+                                includeLiveSessionAuth = !isVod
+                            )
+                        }
+                        val proxied = if (!isVod) {
+                            withContext(Dispatchers.IO) {
+                                com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                                    context = activity.applicationContext,
+                                    portal = updatedPortal,
+                                    item = item,
+                                    resolvedUrl = effectiveUpstreamUrl,
+                                    headers = headers
+                                )
+                            }?.also { created ->
+                                createdProxySessionId = created.sessionId
+                            }
+                        } else {
+                            null
+                        }
+                        Triple(updatedPortal, effectiveUpstreamUrl, proxied)
                     }
                 }
-                if (activePortal?.id == updatedPortal.id) {
-                    activePortal = updatedPortal
-                    updateAdapterImageHeaders(StalkerPortalClient.buildImageHeaders(updatedPortal))
+
+                var timedOut = false
+                val prepared = if (!isVod) {
+                    val remainingPrelaunch = (openDeadlineElapsedMs - android.os.SystemClock.elapsedRealtime() - 400L)
+                        .coerceAtLeast(200L)
+                    val res = withTimeoutOrNull(remainingPrelaunch) { resolveStep() }
+                    if (res == null && android.os.SystemClock.elapsedRealtime() >= openDeadlineElapsedMs - 500L) {
+                        timedOut = true
+                    }
+                    res
+                } else {
+                    resolveStep()
                 }
-                if (streamUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(streamUrl)) {
+
+                if (prepared == null) {
+                    cancelHandle.cancel()
+                    com.example.player.StalkerHlsProxyManager.stopSession(createdProxySessionId)
                     progressLoading.visibility = View.GONE
-                    Log.w("StalkerController", "Could not resolve stream link for '${item.name}'")
+                    if (timedOut && !activity.isFinishing && !activity.isDestroyed) {
+                        android.widget.Toast.makeText(
+                            activity,
+                            R.string.channel_open_timeout_toast,
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    Log.w("StalkerController", "Could not resolve stream link for '${item.name}' (timedOut=$timedOut)")
                     return@launch
                 }
-                val isVod = item.kind == StalkerItemKind.MOVIE ||
-                    item.kind == StalkerItemKind.EPISODE ||
-                    item.mediaType != StalkerMediaType.ITV
-                val seedHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
-                    portal = updatedPortal,
-                    streamUrl = streamUrl,
-                    includeLiveSessionAuth = !isVod
-                )
-                val effectiveUpstreamUrl = if (!isVod && fullHlsEnabled) {
-                    withContext(Dispatchers.IO) {
-                        com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
-                            originalUrl = streamUrl,
-                            headers = seedHeaders,
-                            fullHlsEnabled = true
-                        ).url
-                    }
-                } else {
-                    streamUrl
-                }
-                val headers = if (effectiveUpstreamUrl == streamUrl) {
-                    seedHeaders
+
+                val (updatedPortal, effectiveUpstreamUrl, proxied) = prepared
+                progressLoading.visibility = View.GONE
+                val launchUrl = proxied?.proxyUrl ?: effectiveUpstreamUrl
+                val launchHeaders = if (proxied != null) {
+                    emptyMap()
                 } else {
                     StalkerPortalClient.buildStreamPlaybackHeaders(
                         portal = updatedPortal,
@@ -3207,22 +3291,6 @@ class StalkerController(
                         includeLiveSessionAuth = !isVod
                     )
                 }
-                val proxied = if (!isVod) {
-                    withContext(Dispatchers.IO) {
-                        com.example.player.StalkerHlsProxyManager.prepareLiveStream(
-                            context = activity.applicationContext,
-                            portal = updatedPortal,
-                            item = item,
-                            resolvedUrl = effectiveUpstreamUrl,
-                            headers = headers
-                        )
-                    }
-                } else {
-                    null
-                }
-                progressLoading.visibility = View.GONE
-                val launchUrl = proxied?.proxyUrl ?: effectiveUpstreamUrl
-                val launchHeaders = if (proxied != null) emptyMap() else headers
                 val showTitle = activeShow?.name?.trim().orEmpty()
                 val displayTitle = if (item.kind == StalkerItemKind.EPISODE &&
                     showTitle.isNotEmpty() &&
@@ -3239,6 +3307,7 @@ class StalkerController(
                     proxySessionId = proxied?.sessionId,
                     upstreamUrl = if (!isVod) effectiveUpstreamUrl else null
                 )
+                launched = true
                 onLaunchPlayback(
                     launchUrl,
                     launchHeaders,
@@ -3248,12 +3317,20 @@ class StalkerController(
                     fromFavorites,
                     isVod,
                     item.subtitleUrl,
-                    playbackCtx
+                    playbackCtx,
+                    openDeadlineElapsedMs
                 )
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 progressLoading.visibility = View.GONE
                 Log.w("StalkerController", "Playback error: ${e.message ?: "Failed"}")
+            } finally {
+                completionHook?.dispose()
+                if (!launched) {
+                    cancelHandle.cancel()
+                    com.example.player.StalkerHlsProxyManager.stopSession(createdProxySessionId)
+                    progressLoading.visibility = View.GONE
+                }
             }
         }
     }
@@ -4148,6 +4225,94 @@ class StalkerController(
 
     fun showRenamePortalDialogPublic(portal: StalkerPortal) = showRenamePortalDialog(portal)
 
+    fun showPortalOptionsMenuPublic(
+        portal: StalkerPortal,
+        onDeleteOverride: (() -> Unit)? = null
+    ) = showPortalOptionsMenu(portal, onDeleteOverride)
+
+    private fun showPortalOptionsMenu(
+        portal: StalkerPortal,
+        onDeleteOverride: (() -> Unit)? = null
+    ) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        com.example.ui.dialog.SourceMenuDialogs.showStalkerPortalOptionsMenu(
+            activity = activity,
+            portal = portal,
+            onRename = { showRenamePortalDialog(portal) },
+            onChangeUrl = {
+                com.example.ui.dialog.SourceMenuDialogs.showChangePortalUrlDialog(
+                    activity = activity,
+                    portal = portal
+                ) { newUrl ->
+                    updatePortalUrl(portal, newUrl)
+                }
+            },
+            onChangeMac = {
+                com.example.ui.dialog.SourceMenuDialogs.showChangePortalMacDialog(
+                    activity = activity,
+                    portal = portal
+                ) { newMac ->
+                    updatePortalMac(portal, newMac)
+                }
+            },
+            onDelete = {
+                if (onDeleteOverride != null) {
+                    onDeleteOverride()
+                } else {
+                    deletePortal(portal)
+                }
+            }
+        )
+    }
+
+    private fun updatePortalUrl(portal: StalkerPortal, newUrl: String) {
+        activity.lifecycleScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                db.updateStalkerPortalUrl(portal.id, newUrl)
+            }
+            if (!updated) return@launch
+            invalidateMemoryCaches(portalId = portal.id)
+            if (activePortal?.id == portal.id) {
+                activePortal = withContext(Dispatchers.IO) { db.getStalkerPortalById(portal.id) }
+            }
+            onFavoritesDirty()
+            android.widget.Toast.makeText(
+                activity,
+                R.string.portal_url_updated_toast,
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            if (unifiedHomeMode) {
+                onPortalsChanged?.invoke(portal.id)
+            } else {
+                loadPortals(focusGrid = true, restorePortalId = portal.id)
+            }
+        }
+    }
+
+    private fun updatePortalMac(portal: StalkerPortal, newMac: String) {
+        activity.lifecycleScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                db.updateStalkerPortalMac(portal.id, newMac)
+            }
+            if (!updated) return@launch
+            invalidateMemoryCaches(portalId = portal.id)
+            if (activePortal?.id == portal.id) {
+                activePortal = withContext(Dispatchers.IO) { db.getStalkerPortalById(portal.id) }
+            }
+            onFavoritesDirty()
+            android.widget.Toast.makeText(
+                activity,
+                R.string.portal_mac_updated_toast,
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            if (unifiedHomeMode) {
+                onPortalsChanged?.invoke(portal.id)
+            } else {
+                loadPortals(focusGrid = true, restorePortalId = portal.id)
+            }
+        }
+    }
+
     private fun deletePortal(
         portal: StalkerPortal,
         notifyReload: Boolean = true,
@@ -4182,70 +4347,24 @@ class StalkerController(
     }
 
     private fun showRenamePortalDialog(portal: StalkerPortal) {
-        val dialogView = activity.layoutInflater.inflate(R.layout.dialog_rename_source, null)
-        val tvTitle = dialogView.findViewById<TextView>(R.id.tv_rename_dialog_title)
-        val tvLabel = dialogView.findViewById<TextView>(R.id.tv_rename_input_label)
-        val etName = dialogView.findViewById<EditText>(R.id.et_rename_value)
-        val btnCancel = dialogView.findViewById<Button>(R.id.btn_rename_cancel)
-        val btnSave = dialogView.findViewById<Button>(R.id.btn_rename_save)
-
-        tvTitle.text = "Rename Portal"
-        tvLabel.text = "Portal Name"
-        etName.setText(portal.name)
-        com.example.ui.util.ArabicTypography.syncTypeface(etName, portal.name, bold = false)
-        etName.setSelection(portal.name.length)
-
-        val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
-            .setView(dialogView)
-            .create()
-
-        val submitRename = {
-            val newName = etName.text.toString().trim()
-            if (newName.isNotEmpty() && newName != portal.name) {
-                activity.lifecycleScope.launch {
-                    withContext(Dispatchers.IO) { db.renameStalkerPortal(portal.id, newName) }
-                    invalidateMemoryCaches(portalId = portal.id)
-                    onFavoritesDirty()
-                    if (unifiedHomeMode) {
-                        onPortalsChanged?.invoke(portal.id)
-                    } else {
-                        loadPortals(focusGrid = true)
-                    }
+        if (activity.isFinishing || activity.isDestroyed) return
+        com.example.ui.FavoriteMenuDialogs.showRenameDialog(
+            activity = activity,
+            dialogTitle = activity.getString(R.string.portal_rename_dialog_title),
+            inputLabel = activity.getString(R.string.portal_rename_input_label),
+            currentName = portal.name
+        ) { newName ->
+            activity.lifecycleScope.launch {
+                withContext(Dispatchers.IO) { db.renameStalkerPortal(portal.id, newName) }
+                invalidateMemoryCaches(portalId = portal.id)
+                onFavoritesDirty()
+                if (unifiedHomeMode) {
+                    onPortalsChanged?.invoke(portal.id)
+                } else {
+                    loadPortals(focusGrid = true, restorePortalId = portal.id)
                 }
             }
-            dialog.dismiss()
         }
-
-        etName.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
-                submitRename()
-                true
-            } else {
-                false
-            }
-        }
-        etName.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
-                btnSave.requestFocus()
-                true
-            } else {
-                false
-            }
-        }
-        btnCancel.setOnClickListener { dialog.dismiss() }
-        btnSave.setOnClickListener { submitRename() }
-
-        dialog.show()
-        ZenMotion.applyDialogEntrance(dialog)
-        dialog.window?.let { window ->
-            com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
-                context = activity,
-                window = window,
-                forFormInput = true,
-                contentView = dialogView
-            )
-        }
-        etName.requestFocus()
     }
 
     fun handleBack(): Boolean {
@@ -4256,6 +4375,8 @@ class StalkerController(
         pageJob?.cancel()
         searchFilterJob?.cancel()
         catalogBgJob?.cancel()
+        playMediaJob?.cancel()
+        playMediaJob = null
         hideProgressLoading()
 
         if (returnToFavoritesOnBack && ((level <= 3 && activeShow == null) || (level == 4 && activeCategory == null))) {

@@ -121,4 +121,25 @@
     <string name="setting_logging_started_toast">Logging started</string>
     <string name="setting_logging_saved_toast">Saved %1$s (%2$d errors, %3$d warnings)</string>
     <string name="setting_logging_save_failed_toast">Could not save log: %1$s</string>
+    <string name="portal_opt_rename">Rename portal</string>
+    <string name="portal_opt_change_url">Change portal URL</string>
+    <string name="portal_opt_change_mac">Change MAC address</string>
+    <string name="portal_opt_delete">Delete portal</string>
+    <string name="portal_rename_dialog_title">Rename Portal</string>
+    <string name="portal_rename_input_label">Portal Name</string>
+    <string name="portal_url_dialog_title">Change Portal URL</string>
+    <string name="portal_url_dialog_label">Portal URL</string>
+    <string name="portal_url_dialog_hint">http://example.com:8080/c/</string>
+    <string name="portal_url_invalid">Enter a valid portal URL.</string>
+    <string name="portal_url_updated_toast">Portal URL updated</string>
+    <string name="portal_mac_dialog_title">Change MAC Address</string>
+    <string name="portal_mac_dialog_label">MAC Address</string>
+    <string name="portal_mac_dialog_hint">00:1A:79:XX:XX:XX</string>
+    <string name="portal_mac_invalid">Enter a valid MAC address (e.g. 00:1A:79:11:22:33).</string>
+    <string name="portal_mac_updated_toast">MAC address updated</string>
+    <string name="playlist_opt_rename">Rename playlist</string>
+    <string name="playlist_opt_delete">Delete playlist</string>
+    <string name="playlist_rename_dialog_title">Rename Playlist</string>
+    <string name="playlist_rename_input_label">Playlist Name</string>
+    <string name="channel_open_timeout_toast">Channel didn\'t respond</string>
 </resources>

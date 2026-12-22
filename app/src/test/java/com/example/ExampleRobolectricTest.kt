@@ -1775,8 +1775,7 @@ class ExampleRobolectricTest {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val adapter = com.example.ui.adapter.StalkerBrowseAdapter(
             onPortalClick = {},
-            onPortalDelete = {},
-            onPortalRename = {},
+            onPortalLongClick = {},
             onSectionClick = {},
             onCategoryClick = {},
             onCategoryLongClick = { _, _ -> },
@@ -3791,19 +3790,19 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `Stalker portal cards display only portal name and DPAD reaches delete buttons across all columns`() {
+    fun `Stalker portal cards display only portal name have no delete button and fire long click across columns`() {
         val context = androidx.appcompat.view.ContextThemeWrapper(
             ApplicationProvider.getApplicationContext(),
             R.style.Theme_ZenTV
         )
         val sidebarPlaceholder = android.view.View(context).apply { isFocusable = true }
+        val longClickedPortals = mutableListOf<String>()
         val adapter = com.example.ui.adapter.HomeSourceAdapter(
             onM3uClick = {},
             onM3uDelete = {},
-            onM3uRename = {},
+            onM3uLongClick = {},
             onStalkerClick = {},
-            onStalkerDelete = {},
-            onStalkerRename = {}
+            onStalkerLongClick = { longClickedPortals.add(it.id) }
         )
         val portal0 = com.example.data.stalker.StalkerPortal(
             id = "p0",
@@ -3848,21 +3847,27 @@ class ExampleRobolectricTest {
 
         val card0 = rv.findViewHolderForAdapterPosition(0)!!.itemView
         val card1 = rv.findViewHolderForAdapterPosition(1)!!.itemView
-        val del0 = card0.findViewById<android.view.View>(R.id.btn_delete_portal)
-        val del1 = card1.findViewById<android.view.View>(R.id.btn_delete_portal)
+        assertNull(
+            "Inline delete button must be removed from Stalker portal cards",
+            card0.findViewById<android.view.View?>(resourcesIdOrNull(context, "btn_delete_portal"))
+        )
+        assertNull(
+            "Inline delete button must be removed from Col 1 Stalker portal card",
+            card1.findViewById<android.view.View?>(resourcesIdOrNull(context, "btn_delete_portal"))
+        )
 
         assertEquals("Alpha Portal", card0.findViewById<android.widget.TextView>(R.id.tv_portal_name).text.toString())
         assertEquals(android.view.View.NO_ID, card0.findViewById<android.view.View?>(resourcesIdOrNull(context, "tv_portal_mac"))?.id ?: android.view.View.NO_ID)
         assertEquals(android.view.View.NO_ID, card0.findViewById<android.view.View?>(resourcesIdOrNull(context, "tv_portal_url"))?.id ?: android.view.View.NO_ID)
 
-        // Verify symmetric TV DPAD traversal reaches delete buttons in BOTH column 0 and column 1
-        assertSame("DPAD_RIGHT on Col 0 card must reach Col 0 delete button", del0, lm.onInterceptFocusSearch(card0, android.view.View.FOCUS_RIGHT))
-        assertSame("DPAD_RIGHT on Col 0 delete must advance to Col 1 card", card1, lm.onInterceptFocusSearch(del0, android.view.View.FOCUS_RIGHT))
-        assertSame("DPAD_RIGHT on Col 1 card must reach Col 1 delete button", del1, lm.onInterceptFocusSearch(card1, android.view.View.FOCUS_RIGHT))
-        assertSame("DPAD_LEFT on Col 1 delete must return to Col 1 card", card1, lm.onInterceptFocusSearch(del1, android.view.View.FOCUS_LEFT))
-        assertSame("DPAD_LEFT on Col 1 card must reach Col 0 delete button", del0, lm.onInterceptFocusSearch(card1, android.view.View.FOCUS_LEFT))
-        assertSame("DPAD_LEFT on Col 0 delete must return to Col 0 card", card0, lm.onInterceptFocusSearch(del0, android.view.View.FOCUS_LEFT))
+        // Verify direct DPAD traversal across portal columns without deleted button focus stops
+        assertSame("DPAD_RIGHT on Col 0 card must advance directly to Col 1 card", card1, lm.onInterceptFocusSearch(card0, android.view.View.FOCUS_RIGHT))
+        assertSame("DPAD_LEFT on Col 1 card must return to Col 0 card", card0, lm.onInterceptFocusSearch(card1, android.view.View.FOCUS_LEFT))
         assertSame("DPAD_LEFT on Col 0 card must return to sidebar", sidebarPlaceholder, lm.onInterceptFocusSearch(card0, android.view.View.FOCUS_LEFT))
+
+        assertTrue(card0.performLongClick())
+        assertTrue(card1.performLongClick())
+        assertEquals(listOf("p0", "p1"), longClickedPortals)
     }
 
     private fun resourcesIdOrNull(context: android.content.Context, name: String): Int =
@@ -4956,7 +4961,7 @@ class ExampleRobolectricTest {
         catChannelAdapter.onBindViewHolder(catChVh, 0)
         assertEquals(android.view.View.GONE, catChVh.itemView.findViewById<android.view.View>(R.id.iv_fav_star).visibility)
 
-        val stalkerAdapter = com.example.ui.adapter.StalkerBrowseAdapter({}, {}, {}, {}, {}, { _, _ -> }, { _, _ -> }, { _, _ -> })
+        val stalkerAdapter = com.example.ui.adapter.StalkerBrowseAdapter({}, {}, {}, {}, { _, _ -> }, { _, _ -> }, { _, _ -> })
         stalkerAdapter.hideFavoriteStars = true
         val stkItem = com.example.data.stalker.StalkerMediaItem(
             id = "s1",
@@ -9075,10 +9080,9 @@ class ExampleRobolectricTest {
         val homeAdapter = com.example.ui.adapter.HomeSourceAdapter(
             onM3uClick = {},
             onM3uDelete = {},
-            onM3uRename = {},
+            onM3uLongClick = {},
             onStalkerClick = {},
-            onStalkerDelete = {},
-            onStalkerRename = {}
+            onStalkerLongClick = {}
         )
         homeAdapter.submitList(
             listOf(
@@ -9395,8 +9399,7 @@ class ExampleRobolectricTest {
 
             val stalkerAdapter = com.example.ui.adapter.StalkerBrowseAdapter(
                 onPortalClick = {},
-                onPortalDelete = {},
-                onPortalRename = {},
+                onPortalLongClick = {},
                 onSectionClick = {},
                 onCategoryClick = {},
                 onCategoryLongClick = { _, _ -> },
@@ -9528,8 +9531,7 @@ class ExampleRobolectricTest {
     fun `StalkerBrowseAdapter preserves deterministic stable IDs above 5000 items`() {
         val adapter = com.example.ui.adapter.StalkerBrowseAdapter(
             onPortalClick = {},
-            onPortalDelete = {},
-            onPortalRename = {},
+            onPortalLongClick = {},
             onSectionClick = {},
             onCategoryClick = {},
             onCategoryLongClick = { _, _ -> },

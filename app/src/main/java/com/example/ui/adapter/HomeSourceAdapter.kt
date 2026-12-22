@@ -29,10 +29,9 @@ sealed class HomeSourceItem {
 class HomeSourceAdapter(
     private val onM3uClick: (Playlist) -> Unit,
     private val onM3uDelete: (Playlist) -> Unit,
-    private val onM3uRename: (Playlist) -> Unit,
+    private val onM3uLongClick: (Playlist) -> Unit,
     private val onStalkerClick: (StalkerPortal) -> Unit,
-    private val onStalkerDelete: (StalkerPortal) -> Unit,
-    private val onStalkerRename: (StalkerPortal) -> Unit
+    private val onStalkerLongClick: (StalkerPortal) -> Unit
 ) : ListAdapter<HomeSourceItem, RecyclerView.ViewHolder>(SOURCE_DIFF) {
 
     companion object {
@@ -96,7 +95,7 @@ class HomeSourceAdapter(
 
             itemView.setOnClickListener { boundPlaylist?.let(onM3uClick) }
             itemView.setOnLongClickListener {
-                boundPlaylist?.let(onM3uRename)
+                boundPlaylist?.let(onM3uLongClick)
                 true
             }
             itemView.setOnKeyListener { v, keyCode, event ->
@@ -105,7 +104,7 @@ class HomeSourceAdapter(
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         if (event.repeatCount == 0) event.startTracking()
                     } else if (event.action == KeyEvent.ACTION_UP && event.isLongPress) {
-                        boundPlaylist?.let(onM3uRename)
+                        boundPlaylist?.let(onM3uLongClick)
                         return@setOnKeyListener true
                     }
                 }
@@ -125,22 +124,17 @@ class HomeSourceAdapter(
 
     inner class StalkerPortalViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvName: TextView = itemView.findViewById(R.id.tv_portal_name)
-        private val btnDelete: ImageButton = itemView.findViewById(R.id.btn_delete_portal)
         private var boundPortal: StalkerPortal? = null
         private var lastBoundName: String? = null
 
         init {
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(itemView, pressScale = 0.97f)
-            FocusUtils.applyFocusHighlight(btnDelete, scale = 1.0f, elevationDp = 0f)
-            FocusUtils.applyPressFeedback(btnDelete, pressScale = 0.90f)
-            FocusUtils.applyDpadPressFeedback(btnDelete, pressFactor = 0.90f)
             itemView.isLongClickable = true
 
             itemView.setOnClickListener { boundPortal?.let(onStalkerClick) }
-            btnDelete.setOnClickListener { boundPortal?.let(onStalkerDelete) }
             itemView.setOnLongClickListener {
-                boundPortal?.let(onStalkerRename)
+                boundPortal?.let(onStalkerLongClick)
                 true
             }
             itemView.setOnKeyListener { v, keyCode, event ->
@@ -149,7 +143,7 @@ class HomeSourceAdapter(
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         if (event.repeatCount == 0) event.startTracking()
                     } else if (event.action == KeyEvent.ACTION_UP && event.isLongPress) {
-                        boundPortal?.let(onStalkerRename)
+                        boundPortal?.let(onStalkerLongClick)
                         return@setOnKeyListener true
                     }
                 }

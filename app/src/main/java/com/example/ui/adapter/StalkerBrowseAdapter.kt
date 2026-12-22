@@ -4,7 +4,6 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -53,8 +52,7 @@ sealed class StalkerListItem {
  */
 class StalkerBrowseAdapter(
     private val onPortalClick: (StalkerPortal) -> Unit,
-    private val onPortalDelete: (StalkerPortal) -> Unit,
-    private val onPortalRename: (StalkerPortal) -> Unit,
+    private val onPortalLongClick: (StalkerPortal) -> Unit,
     private val onSectionClick: (StalkerMediaType) -> Unit,
     private val onCategoryClick: (StalkerCategory) -> Unit,
     private val onCategoryLongClick: (StalkerCategory, Int) -> Unit,
@@ -415,21 +413,16 @@ class StalkerBrowseAdapter(
 
     inner class PortalViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvName: TextView = itemView.findViewById(R.id.tv_portal_name)
-        private val btnDelete: ImageButton = itemView.findViewById(R.id.btn_delete_portal)
         private var boundPortal: StalkerPortal? = null
 
         init {
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(itemView, pressScale = 0.97f)
-            FocusUtils.applyFocusHighlight(btnDelete, scale = 1.0f, elevationDp = 0f)
-            FocusUtils.applyPressFeedback(btnDelete, pressScale = 0.90f)
-            FocusUtils.applyDpadPressFeedback(btnDelete, pressFactor = 0.90f)
             itemView.isLongClickable = true
 
             itemView.setOnClickListener { boundPortal?.let(onPortalClick) }
-            btnDelete.setOnClickListener { boundPortal?.let(onPortalDelete) }
             itemView.setOnLongClickListener {
-                boundPortal?.let(onPortalRename)
+                boundPortal?.let(onPortalLongClick)
                 true
             }
             itemView.setOnKeyListener { v, keyCode, event ->
@@ -438,7 +431,7 @@ class StalkerBrowseAdapter(
                     if (event.action == KeyEvent.ACTION_DOWN) {
                         if (event.repeatCount == 0) event.startTracking()
                     } else if (event.action == KeyEvent.ACTION_UP && event.isLongPress) {
-                        boundPortal?.let(onPortalRename)
+                        boundPortal?.let(onPortalLongClick)
                         return@setOnKeyListener true
                     }
                 }

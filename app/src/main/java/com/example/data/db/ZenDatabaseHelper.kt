@@ -1207,6 +1207,59 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    fun updateStalkerPortalUrl(portalId: String, newPortalUrl: String): Boolean {
+        val normalized = com.example.data.stalker.StalkerPortalClient.normalizePortalInput(newPortalUrl)
+        val origin = com.example.data.stalker.StalkerPortalClient.extractPortalOrigin(normalized)
+        if (normalized.isBlank() || origin.isBlank()) return false
+
+        val existing = getStalkerPortalById(portalId) ?: return false
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("portal_url", normalized)
+            putNull("endpoint_url")
+            putNull("last_token")
+        }
+        val rows = db.update(TABLE_STALKER_PORTALS, cv, "id = ?", arrayOf(portalId))
+        if (rows > 0) {
+            playlistCache.clearStalkerPortalCache(portalId)
+            com.example.data.stalker.StalkerPortalClient.clearPortalSessionCache(
+                portalId,
+                existing.portalUrl,
+                existing.endpointUrl,
+                normalized
+            )
+            return true
+        }
+        return false
+    }
+
+    fun updateStalkerPortalMac(portalId: String, newMacAddress: String): Boolean {
+        val normMac = com.example.data.stalker.StalkerPortalClient.normalizeMac(newMacAddress) ?: return false
+        val existing = getStalkerPortalById(portalId) ?: return false
+        val newSerial = com.example.data.stalker.StalkerPortalClient.deriveSerialNumber(normMac)
+        val newDeviceId = com.example.data.stalker.StalkerPortalClient.deriveDeviceId(normMac, "DEV1")
+
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("mac_address", normMac)
+            put("serial_number", newSerial)
+            put("device_id", newDeviceId)
+            putNull("endpoint_url")
+            putNull("last_token")
+        }
+        val rows = db.update(TABLE_STALKER_PORTALS, cv, "id = ?", arrayOf(portalId))
+        if (rows > 0) {
+            playlistCache.clearStalkerPortalCache(portalId)
+            com.example.data.stalker.StalkerPortalClient.clearPortalSessionCache(
+                portalId,
+                existing.portalUrl,
+                existing.endpointUrl
+            )
+            return true
+        }
+        return false
+    }
+
     fun deleteStalkerPortal(portalId: String): List<String> {
         val removedLogos = mutableListOf<String>()
         val db = writableDatabase

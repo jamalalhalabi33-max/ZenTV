@@ -26,6 +26,38 @@ class StalkerPortalClient(
         val stbModel: String = StbDeviceProfile.DEFAULT_MODEL
     )
 
+    class CancellationHandle {
+        @Volatile
+        var isCancelled: Boolean = false
+            private set
+        private val activeCalls = ConcurrentHashMap.newKeySet<okhttp3.Call>()
+
+        fun attach(call: okhttp3.Call) {
+            if (isCancelled) {
+                runCatching { call.cancel() }
+                return
+            }
+            activeCalls.add(call)
+            if (isCancelled) {
+                activeCalls.remove(call)
+                runCatching { call.cancel() }
+            }
+        }
+
+        fun detach(call: okhttp3.Call) {
+            activeCalls.remove(call)
+        }
+
+        fun cancel() {
+            isCancelled = true
+            val snapshot = activeCalls.toList()
+            activeCalls.clear()
+            for (call in snapshot) {
+                runCatching { call.cancel() }
+            }
+        }
+    }
+
     companion object {
         const val DEFAULT_WATCHDOG_TIMEOUT_SEC = 25
         private const val VERIFIED_SESSION_TTL_MS = 15 * 60 * 1000L
@@ -75,6 +107,47 @@ class StalkerPortalClient(
         private val INVALID_EXT_TOKENS = hashSetOf("null", "undefined", "false", "none", "auto")
         // Per-(portalId|mediaType) winning All-category query strategy ("all_channels", "*", "0", "", "*_omit")
         private val winningAllStrategyCache = ConcurrentHashMap<String, String>()
+        private val threadCancelHandle = ThreadLocal<CancellationHandle?>()
+
+        inline fun <T> withCancellationHandle(handle: CancellationHandle?, block: () -> T): T {
+            if (handle == null) return block()
+            val prev = getThreadCancelHandle()
+            setThreadCancelHandle(handle)
+            return try {
+                block()
+            } finally {
+                setThreadCancelHandle(prev)
+            }
+        }
+
+        @PublishedApi
+        internal fun getThreadCancelHandle(): CancellationHandle? = threadCancelHandle.get()
+
+        @PublishedApi
+        internal fun setThreadCancelHandle(handle: CancellationHandle?) {
+            if (handle == null) threadCancelHandle.remove() else threadCancelHandle.set(handle)
+        }
+
+        private fun isCurrentCallCancelled(): Boolean {
+            return Thread.currentThread().isInterrupted || (threadCancelHandle.get()?.isCancelled == true)
+        }
+
+        fun clearPortalSessionCache(portalId: String, vararg urlsToClear: String?) {
+            if (portalId.isBlank()) return
+            val portalPrefix = "$portalId|"
+            verifiedSessionTimestamps.keys.removeAll { it.startsWith(portalPrefix) }
+            winningAllStrategyCache.keys.removeAll { it.startsWith(portalPrefix) }
+            latestActiveSessions.remove(portalId)
+            portalWatchdogTimeouts.remove(portalId)
+            portalEventActiveIds.remove(portalId)
+            portalTimezones.remove(portalId)
+            for (rawUrl in urlsToClear) {
+                val host = extractHostKey(rawUrl.orEmpty())
+                if (host.isNotEmpty()) {
+                    hostSessionCookies.remove(host)
+                }
+            }
+        }
 
         internal fun isSamePlayUrlIgnoringExtension(urlA: String?, urlB: String?): Boolean {
             if (urlA.isNullOrBlank() || urlB.isNullOrBlank()) return false
@@ -2420,10 +2493,14 @@ class StalkerPortalClient(
                 var needsAuthRetry = false
                 var streamedCount = 0
                 val callResult: StalkerPageResult? = try {
-                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                        storeCookiesFromResponse(endpoint, resp.headers)
-                        storeCookiesFromResponse(resp.request.url.toString(), resp.headers)
-                        val body = resp.body ?: return@use null
+                    val call = httpClient.newCall(reqBuilder.build())
+                    val handle = threadCancelHandle.get()
+                    handle?.attach(call)
+                    try {
+                        call.execute().use { resp ->
+                            storeCookiesFromResponse(endpoint, resp.headers)
+                            storeCookiesFromResponse(resp.request.url.toString(), resp.headers)
+                            val body = resp.body ?: return@use null
                         val buffered = java.io.BufferedReader(
                             java.io.InputStreamReader(body.byteStream(), Charsets.UTF_8),
                             65_536
@@ -2469,6 +2546,9 @@ class StalkerPortalClient(
                                 }
                             }
                         }
+                    }
+                    } finally {
+                        handle?.detach(call)
                     }
                 } catch (ce: kotlinx.coroutines.CancellationException) {
                     throw ce
@@ -2581,7 +2661,7 @@ class StalkerPortalClient(
         preferLiveM3u8: Boolean = true,
         onSessionUpdated: ((HandshakeResult) -> Unit)?
     ): Pair<StalkerPortal, String?> {
-        if (cmd.isBlank()) return portal to null
+        if (cmd.isBlank() || isCurrentCallCancelled()) return portal to null
 
         val params = LinkedHashMap<String, String>()
         params["type"] = apiType
@@ -2769,6 +2849,7 @@ class StalkerPortalClient(
             // Original Stalker/Ministra JS player uses forced_storage="undefined" on create_link first
             var refreshedOnce = forceSessionRefresh
             for (cand in itvCandidates) {
+                if (isCurrentCallCancelled()) return current to null
                 var (u, resolved) = tryCreateLink(
                     portal = current,
                     origin = origin,
@@ -2816,6 +2897,8 @@ class StalkerPortalClient(
                     }
                 }
             }
+
+            if (isCurrentCallCancelled()) return current to null
 
             // Secondary attempt with forced_storage=0 & no ch_id (some strict portals reject ch_id or expect forced_storage=0)
             val primaryItvCand = itvCandidates.firstOrNull()
@@ -3342,28 +3425,41 @@ class StalkerPortalClient(
         for ((k, cleanVal) in cleanHeaders) {
             reqBuilder.header(k, cleanVal)
         }
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            storeCookiesFromResponse(baseUrl, resp.headers)
-            storeCookiesFromResponse(resp.request.url.toString(), resp.headers)
-            val respBody = resp.body
-            val body = if (respBody != null) {
-                val maxBytes = 32 * 1024 * 1024
-                val source = respBody.source()
-                val buf = okio.Buffer()
-                var total = 0L
-                while (total < maxBytes) {
-                    val read = source.read(buf, (maxBytes - total).coerceAtMost(65_536L))
-                    if (read == -1L) break
-                    total += read
+        if (isCurrentCallCancelled()) {
+            throw java.io.InterruptedIOException("Stalker request cancelled")
+        }
+        val call = httpClient.newCall(reqBuilder.build())
+        val handle = threadCancelHandle.get()
+        handle?.attach(call)
+        try {
+            call.execute().use { resp ->
+                storeCookiesFromResponse(baseUrl, resp.headers)
+                storeCookiesFromResponse(resp.request.url.toString(), resp.headers)
+                val respBody = resp.body
+                val body = if (respBody != null) {
+                    val maxBytes = 32 * 1024 * 1024
+                    val source = respBody.source()
+                    val buf = okio.Buffer()
+                    var total = 0L
+                    while (total < maxBytes) {
+                        if (isCurrentCallCancelled()) {
+                            throw java.io.InterruptedIOException("Stalker request cancelled")
+                        }
+                        val read = source.read(buf, (maxBytes - total).coerceAtMost(65_536L))
+                        if (read == -1L) break
+                        total += read
+                    }
+                    buf.readUtf8()
+                } else {
+                    ""
                 }
-                buf.readUtf8()
-            } else {
-                ""
+                if (!resp.isSuccessful && body.isBlank()) {
+                    throw IllegalStateException("HTTP ${resp.code}")
+                }
+                return body
             }
-            if (!resp.isSuccessful && body.isBlank()) {
-                throw IllegalStateException("HTTP ${resp.code}")
-            }
-            return body
+        } finally {
+            handle?.detach(call)
         }
     }
 }

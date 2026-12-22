@@ -315,6 +315,35 @@ object StalkerHlsProxyManager {
         kotlinFallbackServer.stopAll()
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun hasActiveFallbackSessionForTest(sessionId: String?): Boolean {
+        if (sessionId.isNullOrBlank()) return false
+        return kotlinFallbackServer.hasActiveSessionForTest(sessionId)
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun prepareFallbackOnlyForTest(
+        playbackCtx: StalkerPlaybackContext,
+        resolvedUrl: String,
+        headers: Map<String, String> = emptyMap(),
+        preferHls: Boolean = false
+    ): ProxiedStream? {
+        val nextSessionId = "test_${System.currentTimeMillis().toString(36)}_${sessionSeq.incrementAndGet()}"
+        val pUrl = kotlinFallbackServer.registerSession(
+            sessionId = nextSessionId,
+            playbackCtx = playbackCtx,
+            resolvedUrl = resolvedUrl,
+            headers = headers,
+            preferHls = preferHls
+        ) ?: return null
+        return ProxiedStream(
+            sessionId = nextSessionId,
+            proxyUrl = pUrl,
+            upstreamUrl = resolvedUrl,
+            usingNativeRust = false
+        )
+    }
+
     private fun buildConfigJson(
         sessionId: String,
         ctx: StalkerPlaybackContext,
@@ -372,6 +401,8 @@ object StalkerHlsProxyManager {
             @Volatile var headers: Map<String, String>,
             val preferHls: Boolean = false
         ) {
+            val createdAtMs: Long = System.currentTimeMillis()
+            val hasServedFirstMedia = AtomicBoolean(false)
             @Volatile var linkType: LinkType = LinkType.UNKNOWN
             @Volatile var stopped: Boolean = false
             @Volatile var lastAccessMs: Long = System.currentTimeMillis()
@@ -380,6 +411,8 @@ object StalkerHlsProxyManager {
             @Volatile var lastPushWasFlush: Boolean = false
             val upstreamGeneration = AtomicInteger(0)
             val activePumpCall = AtomicReference<Call?>(null)
+            val activeCalls: MutableSet<Call> = ConcurrentHashMap.newKeySet()
+            val portalCancelHandle = StalkerPortalClient.CancellationHandle()
             val probeLock = Any()
             val ringLock = Any()
             val segments = ArrayDeque<TsSegment>()
@@ -413,12 +446,18 @@ object StalkerHlsProxyManager {
                 activePumpCall.getAndSet(null)?.let { call ->
                     runCatching { call.cancel() }
                 }
+                if (activeCalls.isNotEmpty()) {
+                    val snapshot = activeCalls.toList()
+                    activeCalls.clear()
+                    snapshot.forEach { call -> runCatching { call.cancel() } }
+                }
             }
 
             fun stopAllTimersAndCalls() {
                 stopped = true
                 watchdogFuture?.cancel(false)
                 watchdogFuture = null
+                portalCancelHandle.cancel()
                 cancelActiveUpstreamCall()
                 synchronized(ringLock) {
                     @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
@@ -427,6 +466,12 @@ object StalkerHlsProxyManager {
                 }
             }
         }
+
+        private data class OpenedUpstream(
+            val response: Response,
+            val finalUrl: String,
+            val call: Call
+        )
 
         private class PreOpenedTsConnection(
             val generation: Int,
@@ -470,7 +515,26 @@ object StalkerHlsProxyManager {
         private val streamPumpClient: OkHttpClient
             get() = NetworkClients.proxyStreamPumpClient
 
+        private val startupPlaylistHttpClient: OkHttpClient by lazy {
+            playlistHttpClient.newBuilder()
+                .connectTimeout(4_000L, TimeUnit.MILLISECONDS)
+                .readTimeout(4_000L, TimeUnit.MILLISECONDS)
+                .writeTimeout(4_000L, TimeUnit.MILLISECONDS)
+                .build()
+        }
+
+        private val startupStreamPumpClient: OkHttpClient by lazy {
+            streamPumpClient.newBuilder()
+                .connectTimeout(4_000L, TimeUnit.MILLISECONDS)
+                .readTimeout(4_000L, TimeUnit.MILLISECONDS)
+                .writeTimeout(4_000L, TimeUnit.MILLISECONDS)
+                .build()
+        }
+
         fun currentPort(): Int = boundPort
+
+        fun hasActiveSessionForTest(sessionId: String): Boolean =
+            sessions[sessionId]?.let { !it.stopped } == true
 
         private inline fun executeSafely(crossinline task: () -> Unit): Boolean {
             return runCatching {
@@ -560,27 +624,31 @@ object StalkerHlsProxyManager {
                     return@scheduleWithFixedDelay
                 }
                 runCatching {
-                    val ctx = sess.playbackCtx
-                    val portal = ctx.toPortal()
-                    val item = ctx.toMediaItem()
-                    val afterWd = sharedPortalClient.sendWatchdogHeartbeat(
-                        portal = portal,
-                        curPlayType = 1,
-                        init = 0
-                    )
-                    val afterTelemetry = sharedPortalClient.sendLiveTelemetryPing(
-                        portal = afterWd,
-                        item = item,
-                        curPlayType = 1
-                    )
-                    if (afterTelemetry.lastToken != ctx.lastToken ||
-                        afterTelemetry.endpointUrl != ctx.endpointUrl
-                    ) {
-                        sess.playbackCtx = ctx.copy(
-                            endpointUrl = afterTelemetry.endpointUrl,
-                            lastToken = afterTelemetry.lastToken,
-                            stbModel = afterTelemetry.stbModel
+                    StalkerPortalClient.withCancellationHandle(sess.portalCancelHandle) {
+                        if (sess.stopped) return@withCancellationHandle
+                        val ctx = sess.playbackCtx
+                        val portal = ctx.toPortal()
+                        val item = ctx.toMediaItem()
+                        val afterWd = sharedPortalClient.sendWatchdogHeartbeat(
+                            portal = portal,
+                            curPlayType = 1,
+                            init = 0
                         )
+                        if (sess.stopped) return@withCancellationHandle
+                        val afterTelemetry = sharedPortalClient.sendLiveTelemetryPing(
+                            portal = afterWd,
+                            item = item,
+                            curPlayType = 1
+                        )
+                        if (afterTelemetry.lastToken != ctx.lastToken ||
+                            afterTelemetry.endpointUrl != ctx.endpointUrl
+                        ) {
+                            sess.playbackCtx = ctx.copy(
+                                endpointUrl = afterTelemetry.endpointUrl,
+                                lastToken = afterTelemetry.lastToken,
+                                stbModel = afterTelemetry.stbModel
+                            )
+                        }
                     }
                 }
             }, intervalMs, intervalMs, TimeUnit.MILLISECONDS)
@@ -751,7 +819,12 @@ object StalkerHlsProxyManager {
                 LinkType.RAW_TS -> serveTsPlaylist(sess, host, out)
                 LinkType.UPSTREAM_HLS -> serveUpstreamPlaylist(sess, null, host, out)
                 LinkType.UNKNOWN -> {
-                    val waitDeadline = System.currentTimeMillis() + 3_500L
+                    val nowStart = System.currentTimeMillis()
+                    val waitDeadline = if (sess.hasServedFirstMedia.get()) {
+                        nowStart + 3_500L
+                    } else {
+                        minOf(nowStart + 3_500L, sess.createdAtMs + OPEN_BUDGET_MS)
+                    }
                     while (!sess.stopped &&
                         sess.linkType == LinkType.UNKNOWN &&
                         System.currentTimeMillis() < sess.authOrThrottleCooldownUntilMs &&
@@ -785,6 +858,10 @@ object StalkerHlsProxyManager {
                     if (now < sess.authOrThrottleCooldownUntilMs) {
                         val retrySec = ((sess.authOrThrottleCooldownUntilMs - now + 999L) / 1000L).coerceIn(1L, 10L)
                         writeSimpleStatus(out, 503, "Retry-After: $retrySec\r\n")
+                        return
+                    }
+                    if (!sess.hasServedFirstMedia.get() && now - sess.createdAtMs >= OPEN_REFRESH_CUTOFF_MS) {
+                        writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
                         return
                     }
                     refreshStalkerUpstream(sess, forceRefresh = true)
@@ -821,19 +898,25 @@ object StalkerHlsProxyManager {
                 writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
                 return
             }
+            sess.hasServedFirstMedia.set(true)
             writeResponse(out, 200, "video/mp2t", data)
         }
 
         private fun handleResourceProxy(sess: SessionState, query: String, out: OutputStream) {
             val encoded = extractQueryParam(query, "u") ?: return writeSimpleStatus(out, 400)
             val targetUrl = decodeBase64Url(encoded) ?: return writeSimpleStatus(out, 400)
-            for (attempt in 0..1) {
+            val maxAttempts = if (sess.hasServedFirstMedia.get()) 2 else 1
+            for (attempt in 0 until maxAttempts) {
+                if (sess.stopped) {
+                    writeSimpleStatus(out, 410)
+                    return
+                }
                 val opened = try {
                     openUpstreamWithRedirects(sess, targetUrl, client = streamPumpClient, trackAsPumpCall = false)
                 } catch (t: Throwable) {
                     if (isProxyAuth407(t)) {
                         val waitMs = markThrottleOrAuthHit(sess, 407)
-                        if (sess.consecutiveThrottleHits.get() <= 1) {
+                        if (sess.hasServedFirstMedia.get() && sess.consecutiveThrottleHits.get() <= 1 && !sess.stopped) {
                             executeSafely { refreshStalkerUpstream(sess, forceRefresh = true) }
                         }
                         writeSimpleStatus(out, 503, "Retry-After: ${((waitMs + 999L) / 1000L).coerceIn(2L, 10L)}\r\n")
@@ -842,54 +925,62 @@ object StalkerHlsProxyManager {
                     null
                 }
                 if (opened == null) {
-                    if (attempt == 0) Thread.sleep(100)
+                    if (attempt + 1 < maxAttempts && !sess.stopped) Thread.sleep(100)
                     continue
                 }
-                val (resp, _) = opened
-                resp.use { r ->
-                    if (!r.isSuccessful) {
-                        if (isHardThrottleOrAuthStatus(r.code)) {
-                            val waitMs = markThrottleOrAuthHit(sess, r.code)
-                            if (sess.consecutiveThrottleHits.get() <= 1) {
-                                executeSafely { refreshStalkerUpstream(sess, forceRefresh = true) }
+                val resp = opened.response
+                val trackedCall = opened.call
+                try {
+                    resp.use { r ->
+                        if (!r.isSuccessful) {
+                            if (isHardThrottleOrAuthStatus(r.code)) {
+                                val waitMs = markThrottleOrAuthHit(sess, r.code)
+                                if (sess.hasServedFirstMedia.get() && sess.consecutiveThrottleHits.get() <= 1 && !sess.stopped) {
+                                    executeSafely { refreshStalkerUpstream(sess, forceRefresh = true) }
+                                }
+                                writeSimpleStatus(out, 503, "Retry-After: ${((waitMs + 999L) / 1000L).coerceIn(2L, 10L)}\r\n")
+                                return
                             }
-                            writeSimpleStatus(out, 503, "Retry-After: ${((waitMs + 999L) / 1000L).coerceIn(2L, 10L)}\r\n")
+                            if (r.code in setOf(401, 403, 410, 458)) {
+                                if (sess.hasServedFirstMedia.get() && !sess.stopped) {
+                                    executeSafely { refreshStalkerUpstream(sess, forceRefresh = true) }
+                                }
+                                writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
+                                return
+                            }
+                            if (attempt + 1 < maxAttempts && r.code >= 500 && !sess.stopped) {
+                                Thread.sleep(100)
+                                return@use
+                            }
+                            writeSimpleStatus(out, r.code)
                             return
                         }
-                        if (r.code in setOf(401, 403, 410, 458)) {
-                            executeSafely { refreshStalkerUpstream(sess, forceRefresh = true) }
-                            writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
-                            return
+                        clearThrottleState(sess)
+                        val ct = r.header("Content-Type")?.takeIf { it.isNotBlank() } ?: "video/mp2t"
+                        val bodyStream = r.body?.byteStream() ?: return writeSimpleStatus(out, 502)
+                        val len = r.body?.contentLength() ?: -1L
+                        val hdr = buildString {
+                            append("HTTP/1.1 200 OK\r\n")
+                            append("Content-Type: $ct\r\n")
+                            append("Cache-Control: no-store\r\n")
+                            append("Access-Control-Allow-Origin: *\r\n")
+                            if (len >= 0) append("Content-Length: $len\r\n")
+                            append("Connection: close\r\n\r\n")
                         }
-                        if (attempt == 0 && r.code >= 500) {
-                            Thread.sleep(100)
-                            return@use
+                        sess.hasServedFirstMedia.set(true)
+                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                        val buf = ByteArray(16 * 1024)
+                        while (!sess.stopped) {
+                            val read = bodyStream.read(buf)
+                            if (read <= 0) break
+                            sess.touch()
+                            out.write(buf, 0, read)
                         }
-                        writeSimpleStatus(out, r.code)
+                        out.flush()
                         return
                     }
-                    clearThrottleState(sess)
-                    val ct = r.header("Content-Type")?.takeIf { it.isNotBlank() } ?: "video/mp2t"
-                    val bodyStream = r.body?.byteStream() ?: return writeSimpleStatus(out, 502)
-                    val len = r.body?.contentLength() ?: -1L
-                    val hdr = buildString {
-                        append("HTTP/1.1 200 OK\r\n")
-                        append("Content-Type: $ct\r\n")
-                        append("Cache-Control: no-store\r\n")
-                        append("Access-Control-Allow-Origin: *\r\n")
-                        if (len >= 0) append("Content-Length: $len\r\n")
-                        append("Connection: close\r\n\r\n")
-                    }
-                    out.write(hdr.toByteArray(Charsets.US_ASCII))
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = bodyStream.read(buf)
-                        if (read <= 0) break
-                        sess.touch()
-                        out.write(buf, 0, read)
-                    }
-                    out.flush()
-                    return
+                } finally {
+                    sess.activeCalls.remove(trackedCall)
                 }
             }
             writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
@@ -927,8 +1018,9 @@ object StalkerHlsProxyManager {
                 }
                 return
             }
-            val (resp, finalUrl) = opened
-            val trackedCall = sess.activePumpCall.get()
+            val resp = opened.response
+            val finalUrl = opened.finalUrl
+            val trackedCall = opened.call
             var handoffTaken = false
             try {
                 if (!resp.isSuccessful || sess.stopped || myGen != sess.upstreamGeneration.get()) {
@@ -957,11 +1049,12 @@ object StalkerHlsProxyManager {
                     val full = ByteArrayOutputStream(8192)
                     full.write(buf, 0, read)
                     val tmp = ByteArray(8192)
-                    while (full.size() < 2 * 1024 * 1024) {
+                    while (!sess.stopped && full.size() < 2 * 1024 * 1024) {
                         val n = stream.read(tmp)
                         if (n <= 0) break
                         full.write(tmp, 0, n)
                     }
+                    if (sess.stopped) return
                     val fullText = String(full.toByteArray(), Charsets.UTF_8)
                     if (fullText.contains("#EXTM3U")) {
                         synchronized(sess.ringLock) {
@@ -971,18 +1064,16 @@ object StalkerHlsProxyManager {
                     sess.linkType = LinkType.UPSTREAM_HLS
                 } else {
                     sess.linkType = LinkType.RAW_TS
-                    if (trackedCall != null) {
-                        handoffTaken = startTsPumpWithInitial(
-                            sess = sess,
-                            myGen = myGen,
-                            resp = resp,
-                            finalUrl = finalUrl,
-                            call = trackedCall,
-                            stream = stream,
-                            initialBuf = buf,
-                            initialRead = read
-                        )
-                    }
+                    handoffTaken = startTsPumpWithInitial(
+                        sess = sess,
+                        myGen = myGen,
+                        resp = resp,
+                        finalUrl = finalUrl,
+                        call = trackedCall,
+                        stream = stream,
+                        initialBuf = buf,
+                        initialRead = read
+                    )
                     if (!handoffTaken) {
                         ensureTsPumpStarted(sess)
                     }
@@ -990,9 +1081,8 @@ object StalkerHlsProxyManager {
             } finally {
                 if (!handoffTaken) {
                     runCatching { resp.close() }
-                    if (trackedCall != null) {
-                        sess.activePumpCall.compareAndSet(trackedCall, null)
-                    }
+                    sess.activeCalls.remove(trackedCall)
+                    sess.activePumpCall.compareAndSet(trackedCall, null)
                 }
             }
         }
@@ -1104,12 +1194,14 @@ object StalkerHlsProxyManager {
                     val myGen: Int
                     val resp: Response
                     val finalUrl: String
+                    val activeCall: Call
                     if (handed != null) {
                         if (sess.stopped ||
                             handed.generation != sess.upstreamGeneration.get() ||
                             sess.linkType != LinkType.RAW_TS
                         ) {
                             runCatching { handed.response.close() }
+                            sess.activeCalls.remove(handed.call)
                             sess.activePumpCall.compareAndSet(handed.call, null)
                             assembler.markDiscontinuity()
                             continue
@@ -1117,10 +1209,16 @@ object StalkerHlsProxyManager {
                         myGen = handed.generation
                         resp = handed.response
                         finalUrl = handed.finalUrl
+                        activeCall = handed.call
                         sess.activePumpCall.set(handed.call)
                     } else {
                         myGen = sess.upstreamGeneration.get()
                         if (!sleepForCooldown(sess, myGen)) continue
+                        if (!sess.hasServedFirstMedia.get() &&
+                            System.currentTimeMillis() - sess.createdAtMs >= OPEN_BUDGET_MS
+                        ) {
+                            break
+                        }
                         if (sess.isLinkExpired()) {
                             refreshStalkerUpstream(sess, forceRefresh = false)
                         }
@@ -1132,12 +1230,21 @@ object StalkerHlsProxyManager {
                             null
                         }
                         if (sess.stopped || myGen != sess.upstreamGeneration.get() || sess.linkType != LinkType.RAW_TS) {
-                            opened?.first?.let { runCatching { it.close() } }
+                            opened?.let { o ->
+                                runCatching { o.response.close() }
+                                sess.activeCalls.remove(o.call)
+                                sess.activePumpCall.compareAndSet(o.call, null)
+                            }
                             assembler.markDiscontinuity()
                             continue
                         }
                         if (opened == null) {
                             failures++
+                            if (!sess.hasServedFirstMedia.get() &&
+                                System.currentTimeMillis() - sess.createdAtMs >= OPEN_REFRESH_CUTOFF_MS
+                            ) {
+                                break
+                            }
                             if (hit407) {
                                 markThrottleOrAuthHit(sess, 407)
                                 refreshStalkerUpstream(sess, forceRefresh = true)
@@ -1148,75 +1255,79 @@ object StalkerHlsProxyManager {
                             }
                             continue
                         }
-                        resp = opened.first
-                        finalUrl = opened.second
+                        resp = opened.response
+                        finalUrl = opened.finalUrl
+                        activeCall = opened.call
                     }
 
                     var switchedToHls = false
                     var bytesReadConn = 0L
-                    resp.use { r ->
-                        if (!r.isSuccessful) {
-                            failures++
-                            if (isHardThrottleOrAuthStatus(r.code)) {
-                                markThrottleOrAuthHit(sess, r.code)
-                                refreshStalkerUpstream(sess, forceRefresh = true)
+                    try {
+                        resp.use { r ->
+                            if (!r.isSuccessful) {
+                                failures++
+                                if (isHardThrottleOrAuthStatus(r.code)) {
+                                    markThrottleOrAuthHit(sess, r.code)
+                                    refreshStalkerUpstream(sess, forceRefresh = true)
+                                    return@use
+                                }
+                                refreshStalkerUpstream(sess, r.code in setOf(401, 403, 410, 458) || failures >= 2)
+                                if (!sess.stopped) Thread.sleep((200L * failures.coerceAtMost(5)))
                                 return@use
                             }
-                            refreshStalkerUpstream(sess, r.code in setOf(401, 403, 410, 458) || failures >= 2)
-                            Thread.sleep((200L * failures.coerceAtMost(5)))
-                            return@use
-                        }
-                        clearThrottleState(sess)
-                        val ct = r.header("Content-Type").orEmpty().lowercase(Locale.US)
-                        if (handed == null && (ct.contains("mpegurl") || ct.contains("x-mpegurl"))) {
-                            sess.currentUrl = finalUrl
-                            sess.linkType = LinkType.UPSTREAM_HLS
-                            switchedToHls = true
-                            return@use
-                        }
-                        failures = 0
-                        val stream = handed?.stream ?: r.body?.byteStream() ?: return@use
-
-                        if (handed != null && handed.initialRead > 0) {
-                            bytesReadConn += handed.initialRead
-                            val readyInit = assembler.push(handed.initialBuf, handed.initialRead)
-                            if (readyInit.isNotEmpty()) {
-                                sess.touch()
-                                pushSegmentsLocked(sess, readyInit, fromFlush = false)
+                            clearThrottleState(sess)
+                            val ct = r.header("Content-Type").orEmpty().lowercase(Locale.US)
+                            if (handed == null && (ct.contains("mpegurl") || ct.contains("x-mpegurl"))) {
+                                sess.currentUrl = finalUrl
+                                sess.linkType = LinkType.UPSTREAM_HLS
+                                switchedToHls = true
+                                return@use
                             }
-                        }
+                            failures = 0
+                            val stream = handed?.stream ?: r.body?.byteStream() ?: return@use
 
-                        while (!sess.stopped &&
-                            myGen == sess.upstreamGeneration.get() &&
-                            sess.linkType == LinkType.RAW_TS &&
-                            System.currentTimeMillis() - sess.lastAccessMs <= IDLE_SESSION_TIMEOUT_MS
-                        ) {
-                            val n = try {
-                                stream.read(buf)
-                            } catch (_: Throwable) {
-                                -1
-                            }
-                            if (n <= 0) break
-                            if (myGen != sess.upstreamGeneration.get() || sess.stopped) break
-                            if (bytesReadConn == 0L && n >= 7) {
-                                val head = String(buf, 0, minOf(n, 32), Charsets.UTF_8).trimStart()
-                                if (head.startsWith("#EXTM3U")) {
-                                    sess.currentUrl = finalUrl
-                                    sess.linkType = LinkType.UPSTREAM_HLS
-                                    switchedToHls = true
-                                    break
+                            if (handed != null && handed.initialRead > 0) {
+                                bytesReadConn += handed.initialRead
+                                val readyInit = assembler.push(handed.initialBuf, handed.initialRead)
+                                if (readyInit.isNotEmpty()) {
+                                    sess.touch()
+                                    pushSegmentsLocked(sess, readyInit, fromFlush = false)
                                 }
                             }
-                            bytesReadConn += n
-                            val ready = assembler.push(buf, n)
-                            if (ready.isNotEmpty()) {
-                                sess.touch()
-                                pushSegmentsLocked(sess, ready, fromFlush = false)
+
+                            while (!sess.stopped &&
+                                myGen == sess.upstreamGeneration.get() &&
+                                sess.linkType == LinkType.RAW_TS &&
+                                System.currentTimeMillis() - sess.lastAccessMs <= IDLE_SESSION_TIMEOUT_MS
+                            ) {
+                                val n = try {
+                                    stream.read(buf)
+                                } catch (_: Throwable) {
+                                    -1
+                                }
+                                if (n <= 0) break
+                                if (myGen != sess.upstreamGeneration.get() || sess.stopped) break
+                                if (bytesReadConn == 0L && n >= 7) {
+                                    val head = String(buf, 0, minOf(n, 32), Charsets.UTF_8).trimStart()
+                                    if (head.startsWith("#EXTM3U")) {
+                                        sess.currentUrl = finalUrl
+                                        sess.linkType = LinkType.UPSTREAM_HLS
+                                        switchedToHls = true
+                                        break
+                                    }
+                                }
+                                bytesReadConn += n
+                                val ready = assembler.push(buf, n)
+                                if (ready.isNotEmpty()) {
+                                    sess.touch()
+                                    pushSegmentsLocked(sess, ready, fromFlush = false)
+                                }
                             }
                         }
+                    } finally {
+                        sess.activeCalls.remove(activeCall)
+                        sess.activePumpCall.compareAndSet(activeCall, null)
                     }
-
-                    sess.activePumpCall.set(null)
                     if (myGen == sess.upstreamGeneration.get()) {
                         assembler.flushReady()?.let { flushed ->
                             pushSegmentsLocked(sess, listOf(flushed), fromFlush = true)
@@ -1231,11 +1342,19 @@ object StalkerHlsProxyManager {
                     if (bytesReadConn < 32 * 1024) {
                         failures++
                     }
+                    if (!sess.hasServedFirstMedia.get() &&
+                        System.currentTimeMillis() - sess.createdAtMs >= OPEN_REFRESH_CUTOFF_MS
+                    ) {
+                        break
+                    }
                     refreshStalkerUpstream(sess, forceRefresh = failures >= 2)
-                    Thread.sleep(120L)
+                    if (!sess.stopped) Thread.sleep(120L)
                 }
             } finally {
-                pendingPreOpened?.let { runCatching { it.response.close() } }
+                pendingPreOpened?.let {
+                    runCatching { it.response.close() }
+                    sess.activeCalls.remove(it.call)
+                }
                 sess.activePumpCall.set(null)
                 synchronized(sess.ringLock) {
                     sess.pumpRunning = false
@@ -1248,7 +1367,12 @@ object StalkerHlsProxyManager {
 
         private fun serveTsPlaylist(sess: SessionState, host: String, out: OutputStream) {
             ensureTsPumpStarted(sess)
-            val deadline = System.currentTimeMillis() + 6_000L
+            val nowStart = System.currentTimeMillis()
+            val deadline = if (sess.hasServedFirstMedia.get()) {
+                nowStart + 6_000L
+            } else {
+                minOf(nowStart + OPEN_BUDGET_MS, sess.createdAtMs + OPEN_BUDGET_MS)
+            }
             var initialSingleSegDeadline = 0L
             while (!sess.stopped) {
                 if (sess.linkType != LinkType.RAW_TS) {
@@ -1305,6 +1429,7 @@ object StalkerHlsProxyManager {
                             append("http://$host/live/${sess.id}/seg/${seg.seq}.ts\n")
                         }
                     }
+                    sess.hasServedFirstMedia.set(true)
                     writeResponse(out, 200, "application/vnd.apple.mpegurl; charset=utf-8", m3u8.toByteArray(Charsets.UTF_8))
                     return
                 }
@@ -1338,6 +1463,7 @@ object StalkerHlsProxyManager {
                 if (cachedProbe != null) {
                     val (rawText, finalUrl) = cachedProbe
                     val rewritten = rewritePlaylistContinuous(sess, rawText, finalUrl, host)
+                    sess.hasServedFirstMedia.set(true)
                     writeResponse(
                         out,
                         200,
@@ -1352,10 +1478,16 @@ object StalkerHlsProxyManager {
                 }
             }
             var target = explicitUrl ?: sess.currentUrl
-            for (attempt in 0..2) {
+            val maxAttempts = if (sess.hasServedFirstMedia.get()) 3 else 1
+            for (attempt in 0 until maxAttempts) {
                 if (sess.stopped) {
                     writeSimpleStatus(out, 410)
                     return
+                }
+                if (!sess.hasServedFirstMedia.get() &&
+                    System.currentTimeMillis() - sess.createdAtMs >= OPEN_BUDGET_MS
+                ) {
+                    break
                 }
                 var hit407 = false
                 val opened = try {
@@ -1367,64 +1499,74 @@ object StalkerHlsProxyManager {
                 if (opened == null) {
                     if (hit407) {
                         markThrottleOrAuthHit(sess, 407)
-                        if (refreshStalkerUpstream(sess, forceRefresh = true) && explicitUrl == null) {
+                        if (attempt + 1 < maxAttempts && refreshStalkerUpstream(sess, forceRefresh = true) && explicitUrl == null) {
                             target = sess.currentUrl
                             continue
                         }
                         break
                     }
-                    if (refreshStalkerUpstream(sess, attempt >= 1) && explicitUrl == null) {
+                    if (attempt + 1 < maxAttempts && refreshStalkerUpstream(sess, attempt >= 1) && explicitUrl == null) {
                         target = sess.currentUrl
                     }
-                    Thread.sleep(120)
+                    if (attempt + 1 < maxAttempts && !sess.stopped) Thread.sleep(120)
                     continue
                 }
-                val (resp, finalUrl) = opened
+                val resp = opened.response
+                val finalUrl = opened.finalUrl
+                val trackedCall = opened.call
                 var stopLoop = false
-                resp.use { r ->
-                    if (r.isSuccessful) {
-                        clearThrottleState(sess)
-                        val bytes = runCatching { r.body?.bytes() }.getOrNull()
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            val text = String(bytes, Charsets.UTF_8)
-                            if (text.contains("#EXTM3U")) {
-                                if (explicitUrl == null) {
+                try {
+                    resp.use { r ->
+                        if (r.isSuccessful) {
+                            clearThrottleState(sess)
+                            val bytes = runCatching { r.body?.bytes() }.getOrNull()
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val text = String(bytes, Charsets.UTF_8)
+                                if (text.contains("#EXTM3U")) {
+                                    if (explicitUrl == null) {
+                                        sess.currentUrl = finalUrl
+                                    }
+                                    val rewritten = if (explicitUrl == null) {
+                                        rewritePlaylistContinuous(sess, text, finalUrl, host)
+                                    } else {
+                                        rewritePlaylistRaw(text, finalUrl, sess.id, host, false, null)
+                                    }
+                                    sess.hasServedFirstMedia.set(true)
+                                    writeResponse(
+                                        out,
+                                        200,
+                                        "application/vnd.apple.mpegurl; charset=utf-8",
+                                        rewritten.toByteArray(Charsets.UTF_8)
+                                    )
+                                    return
+                                }
+                                if (bytes[0] == 0x47.toByte()) {
                                     sess.currentUrl = finalUrl
+                                    sess.linkType = LinkType.RAW_TS
+                                    serveTsPlaylist(sess, host, out)
+                                    return
                                 }
-                                val rewritten = if (explicitUrl == null) {
-                                    rewritePlaylistContinuous(sess, text, finalUrl, host)
-                                } else {
-                                    rewritePlaylistRaw(text, finalUrl, sess.id, host, false, null)
-                                }
-                                writeResponse(
-                                    out,
-                                    200,
-                                    "application/vnd.apple.mpegurl; charset=utf-8",
-                                    rewritten.toByteArray(Charsets.UTF_8)
-                                )
-                                return
-                            }
-                            if (bytes[0] == 0x47.toByte()) {
-                                sess.currentUrl = finalUrl
-                                sess.linkType = LinkType.RAW_TS
-                                serveTsPlaylist(sess, host, out)
-                                return
                             }
                         }
-                    }
-                    if (isHardThrottleOrAuthStatus(r.code)) {
-                        markThrottleOrAuthHit(sess, r.code)
-                        if (refreshStalkerUpstream(sess, forceRefresh = true) && explicitUrl == null) {
-                            target = sess.currentUrl
-                        } else {
-                            stopLoop = true
+                        if (isHardThrottleOrAuthStatus(r.code)) {
+                            markThrottleOrAuthHit(sess, r.code)
+                            if (attempt + 1 < maxAttempts && refreshStalkerUpstream(sess, forceRefresh = true) && explicitUrl == null) {
+                                target = sess.currentUrl
+                            } else {
+                                stopLoop = true
+                            }
+                        } else if (r.code in setOf(401, 403, 404, 410, 458) || r.code >= 500) {
+                            if (attempt + 1 < maxAttempts &&
+                                refreshStalkerUpstream(sess, r.code in setOf(401, 403, 458) || attempt >= 1) &&
+                                explicitUrl == null
+                            ) {
+                                target = sess.currentUrl
+                            }
+                            if (attempt + 1 < maxAttempts && !sess.stopped) Thread.sleep(120)
                         }
-                    } else if (r.code in setOf(401, 403, 404, 410, 458) || r.code >= 500) {
-                        if (refreshStalkerUpstream(sess, r.code in setOf(401, 403, 458) || attempt >= 1) && explicitUrl == null) {
-                            target = sess.currentUrl
-                        }
-                        Thread.sleep(120)
                     }
+                } finally {
+                    sess.activeCalls.remove(trackedCall)
                 }
                 if (stopLoop) break
             }
@@ -1440,11 +1582,14 @@ object StalkerHlsProxyManager {
                 }
             }
             if (cached != null) {
+                sess.hasServedFirstMedia.set(true)
                 writeResponse(out, 200, "application/vnd.apple.mpegurl; charset=utf-8", cached.toByteArray(Charsets.UTF_8))
             } else {
-                executeSafely {
-                    if (!sess.stopped) {
-                        refreshStalkerUpstream(sess, forceRefresh = true)
+                if (sess.hasServedFirstMedia.get() && !sess.stopped) {
+                    executeSafely {
+                        if (!sess.stopped) {
+                            refreshStalkerUpstream(sess, forceRefresh = true)
+                        }
                     }
                 }
                 writeSimpleStatus(out, 503, "Retry-After: 1\r\n")
@@ -1492,15 +1637,27 @@ object StalkerHlsProxyManager {
             startUrl: String,
             client: OkHttpClient = playlistHttpClient,
             trackAsPumpCall: Boolean = false
-        ): Pair<Response, String> {
+        ): OpenedUpstream {
             val ctx = sess.playbackCtx
             val portalHost = runCatching {
                 URI(ctx.endpointUrl ?: ctx.portalUrl).host?.lowercase(Locale.US)
             }.getOrNull()
             val startHost = runCatching { URI(startUrl).host?.lowercase(Locale.US) }.getOrNull()
+            val effectiveClient = if (!sess.hasServedFirstMedia.get()) {
+                when {
+                    client === streamPumpClient -> startupStreamPumpClient
+                    client === playlistHttpClient -> startupPlaylistHttpClient
+                    else -> client
+                }
+            } else {
+                client
+            }
 
             var current = startUrl
             for (hop in 0..15) {
+                if (sess.stopped) {
+                    throw IllegalStateException("Session stopped")
+                }
                 val parsedCur = runCatching { URI(current) }.getOrNull()
                 val curHost = parsedCur?.host?.lowercase(Locale.US)
                 val sameOrigin = curHost != null && (
@@ -1534,31 +1691,42 @@ object StalkerHlsProxyManager {
                     reqBuilder.header("User-Agent", sess.headers["User-Agent"] ?: "Lavf/58.76.100")
                     reqBuilder.header("Accept", "*/*")
                 }
-                val call = client.newCall(reqBuilder.build())
+                val call = effectiveClient.newCall(reqBuilder.build())
+                sess.activeCalls.add(call)
                 if (trackAsPumpCall) {
                     sess.activePumpCall.set(call)
-                    if (sess.stopped) {
-                        call.cancel()
-                        sess.activePumpCall.compareAndSet(call, null)
-                        throw IllegalStateException("Session stopped")
-                    }
+                }
+                if (sess.stopped) {
+                    call.cancel()
+                    sess.activeCalls.remove(call)
+                    if (trackAsPumpCall) sess.activePumpCall.compareAndSet(call, null)
+                    throw IllegalStateException("Session stopped")
                 }
                 val resp = try {
                     call.execute()
                 } catch (t: Throwable) {
+                    sess.activeCalls.remove(call)
                     if (trackAsPumpCall) sess.activePumpCall.compareAndSet(call, null)
                     throw t
+                }
+                if (sess.stopped) {
+                    runCatching { resp.close() }
+                    call.cancel()
+                    sess.activeCalls.remove(call)
+                    if (trackAsPumpCall) sess.activePumpCall.compareAndSet(call, null)
+                    throw IllegalStateException("Session stopped")
                 }
                 if (resp.isRedirect) {
                     val loc = resp.header("Location")
                     resp.close()
+                    sess.activeCalls.remove(call)
                     if (trackAsPumpCall) sess.activePumpCall.compareAndSet(call, null)
                     if (!loc.isNullOrBlank()) {
                         current = runCatching { URI(current).resolve(loc).toString() }.getOrDefault(loc)
                         continue
                     }
                 }
-                return resp to current
+                return OpenedUpstream(resp, current, call)
             }
             throw IllegalStateException("Too many redirects")
         }
@@ -1593,7 +1761,11 @@ object StalkerHlsProxyManager {
 
         private fun refreshStalkerUpstream(sess: SessionState, forceRefresh: Boolean): Boolean {
             synchronized(sess.refreshLock) {
+                if (sess.stopped) return false
                 val now = System.currentTimeMillis()
+                if (!sess.hasServedFirstMedia.get() && now - sess.createdAtMs >= OPEN_REFRESH_CUTOFF_MS) {
+                    return false
+                }
                 if (sess.lastRefreshAttemptMs > 0L && now - sess.lastRefreshAttemptMs < REFRESH_COOLDOWN_MS) {
                     return false
                 }
@@ -1604,14 +1776,17 @@ object StalkerHlsProxyManager {
                 val preferM3u8 = sess.preferHls ||
                     sess.linkType == LinkType.UPSTREAM_HLS ||
                     LiveHlsUrlResolver.isProbablyHlsUrl(sess.currentUrl)
-                val (updatedPortal, freshUrl) = runCatching {
-                    sharedPortalClient.resolvePlaybackUrl(
-                        portal = portal,
-                        item = item,
-                        forceSessionRefresh = forceRefresh,
-                        preferLiveM3u8 = preferM3u8
-                    )
-                }.getOrNull() ?: return false
+                val (updatedPortal, freshUrl) = StalkerPortalClient.withCancellationHandle(sess.portalCancelHandle) {
+                    runCatching {
+                        sharedPortalClient.resolvePlaybackUrl(
+                            portal = portal,
+                            item = item,
+                            forceSessionRefresh = forceRefresh,
+                            preferLiveM3u8 = preferM3u8
+                        )
+                    }.getOrNull()
+                } ?: return false
+                if (sess.stopped) return false
                 if (freshUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
                     return false
                 }
@@ -1621,16 +1796,23 @@ object StalkerHlsProxyManager {
                     includeLiveSessionAuth = true
                 )
                 val effectiveUrl = if (preferM3u8) {
+                    val hlsBudget = if (sess.hasServedFirstMedia.get()) {
+                        2_500L
+                    } else {
+                        (OPEN_BUDGET_MS - (System.currentTimeMillis() - sess.createdAtMs)).coerceIn(200L, 1_800L)
+                    }
                     runCatching {
                         LiveHlsUrlResolver.resolveWithTsFallbackBlocking(
                             originalUrl = freshUrl,
                             headers = seedHeaders,
-                            fullHlsEnabled = true
+                            fullHlsEnabled = true,
+                            totalBudgetMs = hlsBudget
                         ).url
                     }.getOrDefault(freshUrl)
                 } else {
                     freshUrl
                 }
+                if (sess.stopped) return false
                 val freshHeaders = if (effectiveUrl == freshUrl) {
                     seedHeaders
                 } else {
@@ -2281,6 +2463,8 @@ object StalkerHlsProxyManager {
 
         companion object {
             // Matching github.com/kidpoleon/stalkerhek/hls/channel.go
+            private const val OPEN_BUDGET_MS = 4_500L
+            private const val OPEN_REFRESH_CUTOFF_MS = 3_800L
             private const val HLS_LINK_TTL_MS = 180_000L
             private const val MEDIA_LINK_TTL_MS = 45_000L
             private const val IDLE_SESSION_TIMEOUT_MS = 120_000L

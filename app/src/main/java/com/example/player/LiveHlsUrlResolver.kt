@@ -6,10 +6,12 @@ import com.example.data.network.NetworkClients
 import com.example.data.stalker.StalkerPortalClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -20,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.coroutines.coroutineContext
 
 /**
  * Resolves Live TV streams into HLS (`.m3u8` / `.m3u` / `hls`) playlists when Full HLS Mode
@@ -302,10 +305,11 @@ object LiveHlsUrlResolver {
     suspend fun resolveWithTsFallback(
         originalUrl: String,
         headers: Map<String, String> = emptyMap(),
-        fullHlsEnabled: Boolean
+        fullHlsEnabled: Boolean,
+        totalBudgetMs: Long = TOTAL_PROBE_BUDGET_MS
     ): ResolvedLiveTarget {
         val clean = originalUrl.trim()
-        if (!fullHlsEnabled || clean.isEmpty() || !isHttpOrHttps(clean) || isLocalProxyUrl(clean)) {
+        if (!fullHlsEnabled || clean.isEmpty() || !isHttpOrHttps(clean) || isLocalProxyUrl(clean) || totalBudgetMs <= 0L) {
             return ResolvedLiveTarget(
                 url = clean,
                 isHls = isProbablyHlsUrl(clean),
@@ -324,18 +328,32 @@ object LiveHlsUrlResolver {
             )
         }
 
+        val startMs = System.currentTimeMillis()
         val strategyKey = buildStrategyKey(clean)
         val cached = strategyKey?.let { key ->
-            strategyCache[key]?.takeIf { System.currentTimeMillis() - it.savedAtMs < CACHE_TTL_MS }
+            strategyCache[key]?.takeIf { startMs - it.savedAtMs < CACHE_TTL_MS }
         }
 
         // Fast-path: check cached winning strategy for this host + URL shape first (single request)
         if (cached != null) {
             val quickEntry = applyStrategy(clean, cached.strategy)
             if (quickEntry != null) {
-                val ok = withTimeoutOrNull(PROBE_READ_TIMEOUT_MS + 400L) {
-                    probeSingleCandidate(quickEntry, headers)
-                } == true
+                val quickActiveCalls = ConcurrentHashMap.newKeySet<Call>()
+                val quickCancelled = AtomicBoolean(false)
+                val quickBudget = minOf(PROBE_READ_TIMEOUT_MS + 400L, totalBudgetMs)
+                val ok = try {
+                    withTimeoutOrNull(quickBudget) {
+                        coroutineScope {
+                            val d = async(Dispatchers.IO) {
+                                probeSingleCandidate(quickEntry, headers, quickActiveCalls, quickCancelled)
+                            }
+                            d.await()
+                        }
+                    } == true
+                } finally {
+                    quickCancelled.set(true)
+                    quickActiveCalls.forEach { call -> runCatching { call.cancel() } }
+                }
                 if (ok) {
                     return ResolvedLiveTarget(
                         url = quickEntry.url,
@@ -349,12 +367,22 @@ object LiveHlsUrlResolver {
             }
         }
 
+        val remainingBudget = totalBudgetMs - (System.currentTimeMillis() - startMs)
+        if (remainingBudget <= 80L) {
+            return ResolvedLiveTarget(
+                url = clean,
+                isHls = isProbablyHlsUrl(clean),
+                usedFallbackTs = !isProbablyHlsUrl(clean),
+                originalUrl = clean
+            )
+        }
+
         // Filter out already-tested quick strategy if it failed, and cap total probes
         val toProbe = candidates
             .filter { cached == null || it.strategy != cached.strategy }
             .take(MAX_PROBE_CANDIDATES)
 
-        val winner = withTimeoutOrNull(TOTAL_PROBE_BUDGET_MS) {
+        val winner = withTimeoutOrNull(remainingBudget) {
             probeCandidatesInBatches(toProbe, headers)
         }
 
@@ -389,7 +417,8 @@ object LiveHlsUrlResolver {
     fun resolveWithTsFallbackBlocking(
         originalUrl: String,
         headers: Map<String, String> = emptyMap(),
-        fullHlsEnabled: Boolean
+        fullHlsEnabled: Boolean,
+        totalBudgetMs: Long = TOTAL_PROBE_BUDGET_MS
     ): ResolvedLiveTarget {
         val clean = originalUrl.trim()
         if (!fullHlsEnabled || clean.isEmpty() || !isHttpOrHttps(clean) || isLocalProxyUrl(clean)) {
@@ -437,32 +466,38 @@ object LiveHlsUrlResolver {
             .filter { cached == null || it.strategy != cached.strategy }
             .take(MAX_PROBE_CANDIDATES)
 
-        val deadlineMs = System.currentTimeMillis() + TOTAL_PROBE_BUDGET_MS
+        val deadlineMs = System.currentTimeMillis() + totalBudgetMs.coerceAtLeast(100L)
         val cancelled = AtomicBoolean(false)
+        val activeCalls = ConcurrentHashMap.newKeySet<Call>()
         var winner: CandidateEntry? = null
-        for (chunk in toProbe.chunked(PROBE_BATCH_SIZE)) {
-            val remainingMs = deadlineMs - System.currentTimeMillis()
-            if (remainingMs <= 0L || cancelled.get()) break
-            val futures = chunk.map { entry ->
-                blockingProbePool.submit(Callable {
-                    if (cancelled.get()) false else probeSingleCandidate(entry, headers)
-                })
-            }
-            for (i in chunk.indices) {
-                val left = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
-                val matched = runCatching {
-                    futures[i].get(left, TimeUnit.MILLISECONDS)
-                }.getOrDefault(false)
-                if (matched) {
-                    cancelled.set(true)
-                    winner = chunk[i]
-                    for (j in i + 1 until futures.size) {
-                        futures[j].cancel(true)
-                    }
-                    break
+        try {
+            for (chunk in toProbe.chunked(PROBE_BATCH_SIZE)) {
+                val remainingMs = deadlineMs - System.currentTimeMillis()
+                if (remainingMs <= 0L || cancelled.get()) break
+                val futures = chunk.map { entry ->
+                    blockingProbePool.submit(Callable {
+                        if (cancelled.get()) false else probeSingleCandidate(entry, headers, activeCalls, cancelled)
+                    })
                 }
+                for (i in chunk.indices) {
+                    val left = (deadlineMs - System.currentTimeMillis()).coerceAtLeast(1L)
+                    val matched = runCatching {
+                        futures[i].get(left, TimeUnit.MILLISECONDS)
+                    }.getOrDefault(false)
+                    if (matched) {
+                        cancelled.set(true)
+                        winner = chunk[i]
+                        for (j in i + 1 until futures.size) {
+                            futures[j].cancel(true)
+                        }
+                        break
+                    }
+                }
+                if (winner != null) break
             }
-            if (winner != null) break
+        } finally {
+            cancelled.set(true)
+            activeCalls.forEach { call -> runCatching { call.cancel() } }
         }
 
         if (winner != null) {
@@ -505,48 +540,66 @@ object LiveHlsUrlResolver {
     ): CandidateEntry? {
         if (entries.isEmpty()) return null
         val cancelled = AtomicBoolean(false)
-        for (chunk in entries.chunked(PROBE_BATCH_SIZE)) {
-            if (cancelled.get()) break
-            val results = coroutineScope {
-                chunk.map { entry ->
-                    async(Dispatchers.IO) {
-                        if (cancelled.get()) {
-                            false
-                        } else {
-                            probeSingleCandidate(entry, headers)
-                        }
-                    }
-                }.awaitAll()
-            }
-            val hitIdx = results.indexOfFirst { it }
-            if (hitIdx >= 0) {
-                cancelled.set(true)
-                return chunk[hitIdx]
-            }
+        val activeCalls = ConcurrentHashMap.newKeySet<Call>()
+        val cancelHook = coroutineContext[Job]?.invokeOnCompletion {
+            cancelled.set(true)
+            activeCalls.forEach { call -> runCatching { call.cancel() } }
         }
-        return null
+        try {
+            for (chunk in entries.chunked(PROBE_BATCH_SIZE)) {
+                if (cancelled.get()) break
+                val results = coroutineScope {
+                    chunk.map { entry ->
+                        async(Dispatchers.IO) {
+                            if (cancelled.get()) {
+                                false
+                            } else {
+                                probeSingleCandidate(entry, headers, activeCalls, cancelled)
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val hitIdx = results.indexOfFirst { it }
+                if (hitIdx >= 0) {
+                    cancelled.set(true)
+                    activeCalls.forEach { call -> runCatching { call.cancel() } }
+                    return chunk[hitIdx]
+                }
+            }
+            return null
+        } finally {
+            cancelled.set(true)
+            activeCalls.forEach { call -> runCatching { call.cancel() } }
+            cancelHook?.dispose()
+        }
     }
 
     private fun probeSingleCandidate(
         entry: CandidateEntry,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        activeCalls: MutableSet<Call>? = null,
+        cancelledFlag: AtomicBoolean? = null
     ): Boolean {
+        if (cancelledFlag?.get() == true) return false
         val override = testProbeOverride
         if (override != null) {
             return override(entry.url, headers)
         }
-        return executeHlsManifestProbe(entry.url, headers)
+        return executeHlsManifestProbe(entry.url, headers, activeCalls, cancelledFlag)
     }
 
     private fun executeHlsManifestProbe(
         candidateUrl: String,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        activeCalls: MutableSet<Call>? = null,
+        cancelledFlag: AtomicBoolean? = null
     ): Boolean {
         var current = candidateUrl
         val startOrigin = runCatching { URI(candidateUrl) }.getOrNull()
         val startHost = startOrigin?.host?.lowercase(Locale.US)
         try {
             for (hop in 0 until 4) {
+                if (cancelledFlag?.get() == true) return false
                 val parsed = runCatching { URI(current) }.getOrNull() ?: return false
                 val reqBuilder = Request.Builder()
                     .url(current)
@@ -582,14 +635,25 @@ object LiveHlsUrlResolver {
                     reqBuilder.header("User-Agent", "Lavf/58.76.100")
                 }
 
-                probeHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (resp.isRedirect) {
-                        val loc = resp.header("Location")?.trim()
-                        if (loc.isNullOrBlank()) return false
-                        current = runCatching { parsed.resolve(loc).toString() }.getOrDefault(loc)
-                        return@use
+                val call = probeHttpClient.newCall(reqBuilder.build())
+                activeCalls?.add(call)
+                if (cancelledFlag?.get() == true) {
+                    call.cancel()
+                    activeCalls?.remove(call)
+                    return false
+                }
+                try {
+                    call.execute().use { resp ->
+                        if (resp.isRedirect) {
+                            val loc = resp.header("Location")?.trim()
+                            if (loc.isNullOrBlank()) return false
+                            current = runCatching { parsed.resolve(loc).toString() }.getOrDefault(loc)
+                            return@use
+                        }
+                        return inspectHlsResponse(resp)
                     }
-                    return inspectHlsResponse(resp)
+                } finally {
+                    activeCalls?.remove(call)
                 }
             }
         } catch (ce: CancellationException) {

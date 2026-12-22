@@ -307,7 +307,8 @@ class SettingsManager(private val context: Context) {
         subtitleUrl: String? = null,
         stalkerContextJson: String? = null,
         forceLiveM3u8: Boolean = false,
-        fallbackTsUrl: String? = null
+        fallbackTsUrl: String? = null,
+        channelOpenDeadlineElapsedMs: Long = 0L
     ): Intent? {
         val cleanUrl = streamUrl.replace("\r", "").replace("\n", "").trim().replace(" ", "%20")
         if (cleanUrl.isEmpty()) return null
@@ -345,6 +346,12 @@ class SettingsManager(private val context: Context) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 putExtra(com.example.player.PlayerActivity.EXTRA_IS_VOD, isVod)
+                if (!isVod && channelOpenDeadlineElapsedMs > 0L) {
+                    putExtra(
+                        com.example.player.PlayerActivity.EXTRA_CHANNEL_OPEN_DEADLINE_ELAPSED_MS,
+                        channelOpenDeadlineElapsedMs
+                    )
+                }
                 if (!streamTitle.isNullOrBlank()) {
                     putExtra(com.example.player.PlayerActivity.EXTRA_TITLE, streamTitle)
                 }

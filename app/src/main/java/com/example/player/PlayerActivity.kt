@@ -130,6 +130,9 @@ class PlayerActivity : AppCompatActivity() {
     private var activeUpstreamUrl: String? = null
     private var fallbackLiveTsUrl: String? = null
     private var hasRenderedAnyLiveFrame = false
+    private var channelOpenDeadlineElapsedMs: Long = 0L
+    private var liveChannelOpenedSuccessfully = false
+    private val channelOpenTimeoutRunnable = Runnable { onChannelOpenTimeoutReached() }
     private val stalkerPortalClient by lazy { StalkerPortalClient() }
     private val sharedLiveCueBuffer = LiveCueCaptureBuffer()
 
@@ -211,6 +214,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun startPlaybackFromIntent(targetIntent: Intent?) {
+        mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
         matchResolveJob?.cancel()
         matchResolveJob = null
         matchHdExpandJob?.cancel()
@@ -225,6 +229,17 @@ class PlayerActivity : AppCompatActivity() {
             null
         }
         hasRenderedAnyLiveFrame = false
+        liveChannelOpenedSuccessfully = false
+        channelOpenDeadlineElapsedMs = if (!isMatchPlayback && !isVodPlayback) {
+            val passedDeadline = targetIntent?.getLongExtra(EXTRA_CHANNEL_OPEN_DEADLINE_ELAPSED_MS, 0L) ?: 0L
+            if (passedDeadline > 0L) {
+                passedDeadline
+            } else {
+                android.os.SystemClock.elapsedRealtime() + CHANNEL_OPEN_TIMEOUT_MS
+            }
+        } else {
+            0L
+        }
         activeTitle = targetIntent?.getStringExtra(EXTRA_TITLE)?.trim().orEmpty()
         activeExternalSubUrl = targetIntent?.getStringExtra(EXTRA_SUBTITLE_URL)?.trim()
         activeStalkerContext = StalkerPlaybackContext.fromJsonString(
@@ -1044,9 +1059,16 @@ class PlayerActivity : AppCompatActivity() {
             container.addView(overlay)
 
             exoPlayer.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) {
+                        markLiveChannelOpened()
+                    }
+                }
+
                 override fun onRenderedFirstFrame() {
                     firstLiveFrameRendered = true
                     hasRenderedAnyLiveFrame = true
+                    markLiveChannelOpened()
                     clearFreezeFrameOverlay()
                     if (currentVideoWidth > 0 && settings.autoFrameRate) {
                         val rawFps = exoPlayer.videoFormat?.frameRate ?: 0f
@@ -1078,11 +1100,64 @@ class PlayerActivity : AppCompatActivity() {
                 }
             })
 
+            scheduleLiveChannelOpenTimeout()
             val mediaItem = engine.buildMediaItem(streamUri)
             engine.playStream(mediaItem)
         } catch (_: Throwable) {
             // Silently ignored — no error popups or crashes
         }
+    }
+
+    private fun scheduleLiveChannelOpenTimeout() {
+        mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
+        if (isMatchPlayback || isVodPlayback || liveChannelOpenedSuccessfully) return
+        val deadline = channelOpenDeadlineElapsedMs.takeIf { it > 0L }
+            ?: (android.os.SystemClock.elapsedRealtime() + CHANNEL_OPEN_TIMEOUT_MS).also {
+                channelOpenDeadlineElapsedMs = it
+            }
+        val remainingMs = (deadline - android.os.SystemClock.elapsedRealtime())
+            .coerceIn(50L, CHANNEL_OPEN_TIMEOUT_MS)
+        mainHandler.postDelayed(channelOpenTimeoutRunnable, remainingMs)
+    }
+
+    private fun markLiveChannelOpened() {
+        if (!liveChannelOpenedSuccessfully) {
+            liveChannelOpenedSuccessfully = true
+            mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
+            streamEngine?.markChannelOpened()
+        }
+    }
+
+    private fun onChannelOpenTimeoutReached() {
+        if (isMatchPlayback || isVodPlayback || liveChannelOpenedSuccessfully || isFinishing || isDestroyed) {
+            return
+        }
+        Log.w(tag, "Live channel failed to open within ${CHANNEL_OPEN_TIMEOUT_MS}ms — cancelling stream & proxy")
+        val proxySid = activeProxySessionId
+        val stalkerCtx = activeStalkerContext
+        activeProxySessionId = null
+        activeUpstreamUrl = null
+        streamEngine?.cancelChannelOpenAndStop()
+        streamEngine = null
+        if (!proxySid.isNullOrBlank()) {
+            StalkerHlsProxyManager.stopSession(proxySid)
+        }
+        if (stalkerCtx != null && !stalkerCtx.endpointUrl.isNullOrBlank()) {
+            Thread({
+                runCatching {
+                    stalkerPortalClient.notifyPlaybackStopped(stalkerCtx.toPortal())
+                }
+            }, "ZenOpenTimeoutStop").apply {
+                isDaemon = true
+                start()
+            }
+        }
+        android.widget.Toast.makeText(
+            this,
+            R.string.channel_open_timeout_toast,
+            android.widget.Toast.LENGTH_SHORT
+        ).show()
+        closeAndFinishPlayer()
     }
 
     private fun releaseActiveEngines(container: FrameLayout) {
@@ -1538,6 +1613,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun releaseAllPlayers() {
+        mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
         matchResolveJob?.cancel()
         matchResolveJob = null
         matchHdExpandJob?.cancel()
@@ -1575,6 +1651,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
         com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(null)
         previousUncaughtHandler?.let { Thread.setDefaultUncaughtExceptionHandler(it) }
         previousUncaughtHandler = null
@@ -1582,6 +1659,8 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     companion object {
+        const val CHANNEL_OPEN_TIMEOUT_MS = 5_000L
+        const val EXTRA_CHANNEL_OPEN_DEADLINE_ELAPSED_MS = "extra_channel_open_deadline_elapsed_ms"
         const val EXTRA_IS_VOD = "extra_is_vod"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_SUBTITLE_URL = "extra_subtitle_url"

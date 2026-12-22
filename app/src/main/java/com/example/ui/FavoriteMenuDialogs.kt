@@ -1522,11 +1522,40 @@ internal object FavoriteMenuDialogs {
         val btnCancel = view.findViewById<Button>(R.id.btn_rename_cancel)
         val btnSave = view.findViewById<Button>(R.id.btn_rename_save)
 
+        val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
+        val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
+        val pad = px(spec.paddingDp)
+        val controlH = px(spec.controlHeightDp)
+        val btnMinW = px(spec.footerBtnMinWidthDp)
+
+        view.setPadding(pad, pad, pad, pad)
         tvTitle.text = dialogTitle
+        tvTitle.textSize = spec.formTitleSizeSp
+        tvTitle.letterSpacing = -0.02f
         tvLabel.text = inputLabel
+        tvLabel.textSize = spec.labelSizeSp
+        (tvLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(spec.headerToContentDp)
+
         etName.setText(currentName)
+        etName.textSize = spec.rowLabelSizeSp
+        (etName.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+            height = controlH
+            topMargin = px(spec.labelToFieldDp)
+        }
         com.example.ui.util.ArabicTypography.syncTypeface(etName, currentName, bold = false)
         etName.setSelection(currentName.length)
+
+        (btnSave.parent as? ViewGroup)?.let { btnRow ->
+            (btnRow.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(spec.footerTopGapDp)
+        }
+        listOf(btnCancel, btnSave).forEach { btn ->
+            btn.minWidth = btnMinW
+            btn.minimumWidth = btnMinW
+            btn.textSize = spec.buttonTextSizeSp
+            (btn.layoutParams as? ViewGroup.MarginLayoutParams)?.height = controlH
+        }
+        com.example.ui.util.FocusUtils.applyPressFeedback(btnCancel, pressScale = 0.96f)
+        com.example.ui.util.FocusUtils.applyPressFeedback(btnSave, pressScale = 0.96f)
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(view)
@@ -1560,7 +1589,7 @@ internal object FavoriteMenuDialogs {
         btnSave.setOnClickListener { submit() }
 
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 460, adjustResize = true)
+        styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), adjustResize = true, contentView = view)
         etName.requestFocus()
     }
 

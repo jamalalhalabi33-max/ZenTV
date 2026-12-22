@@ -3,4 +3,13 @@
     <item name="tag_non_arabic_typeface" type="id" />
     <item name="tag_zero_scale_anim" type="id" />
     <item name="tag_pending_predraw_anim" type="id" />
+    <item name="btn_portal_opt_rename" type="id" />
+    <item name="btn_portal_opt_change_url" type="id" />
+    <item name="btn_portal_opt_change_mac" type="id" />
+    <item name="btn_portal_opt_delete" type="id" />
+    <item name="btn_playlist_opt_rename" type="id" />
+    <item name="btn_playlist_opt_delete" type="id" />
+    <item name="et_portal_edit_value" type="id" />
+    <item name="btn_portal_edit_cancel" type="id" />
+    <item name="btn_portal_edit_save" type="id" />
 </resources>
