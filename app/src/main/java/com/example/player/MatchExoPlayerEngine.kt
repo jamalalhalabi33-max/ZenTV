@@ -387,6 +387,12 @@ class MatchExoPlayerEngine(
 
     private fun handleError(exo: ExoPlayer, error: PlaybackException) {
         Log.w(tag, "Match PlaybackException (${error.errorCodeName}): ${error.message}", error)
+        com.example.diagnostics.ZenLogRecorder.error(
+            com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_MATCHES,
+            tag,
+            "Match error (${error.errorCodeName}): ${error.message}",
+            error
+        )
 
         if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) {
             exo.seekToDefaultPosition()

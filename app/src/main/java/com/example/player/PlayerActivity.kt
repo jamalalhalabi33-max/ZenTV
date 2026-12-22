@@ -271,9 +271,15 @@ class PlayerActivity : AppCompatActivity() {
         sharedLiveCueBuffer.clear()
 
         if (isVodPlayback) {
+            com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(
+                com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_VOD
+            )
             activeRecoveryTier = 0
             startVodPlayback(streamUri, headers)
         } else {
+            com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(
+                com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_LIVE
+            )
             startLiveTvPlayback(streamUri, headers)
         }
     }
@@ -291,6 +297,9 @@ class PlayerActivity : AppCompatActivity() {
         useTextureView: Boolean = false,
         recoveryTier: Int = 0
     ) {
+        com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(
+            com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_MATCHES
+        )
         val container = rootContainer ?: return
         try {
             val prevController = matchUiController
@@ -1560,6 +1569,7 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(null)
         previousUncaughtHandler?.let { Thread.setDefaultUncaughtExceptionHandler(it) }
         previousUncaughtHandler = null
         releaseAllPlayers()

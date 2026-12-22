@@ -42,6 +42,11 @@ object RustEngineBridge {
     private fun safeLog(msg: String) {
         try {
             Log.i(TAG, msg)
+            com.example.diagnostics.ZenLogRecorder.warn(
+                com.example.diagnostics.ZenLogRecorder.LogCategory.PROXY,
+                TAG,
+                msg
+            )
         } catch (_: Throwable) {
         }
     }

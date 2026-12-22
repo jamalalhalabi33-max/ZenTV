@@ -3623,7 +3623,8 @@ class MainActivity : FragmentActivity() {
             onStalkerhekToggle = { enabled ->
                 settingsManager.setStalkerhekEnabled(enabled)
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
-            }
+            },
+            onLoggingClick = { toggleDiagnosticLogging() }
         )
         rvPlayers.adapter = playerAdapter
     }
@@ -8012,8 +8013,9 @@ class MainActivity : FragmentActivity() {
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
+        val isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false
         val query = currentSearchQuery.trim()
-        return "$currentPref|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$fullHlsEnabled|$stalkerhekEnabled|$query|${players.size}"
+        return "$currentPref|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$fullHlsEnabled|$stalkerhekEnabled|$isLogging|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -8068,8 +8070,46 @@ class MainActivity : FragmentActivity() {
                 beinCategoryName = beinCatName,
                 fullHlsModeEnabled = fullHlsEnabled,
                 stalkerhekEnabled = stalkerhekEnabled,
+                isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false,
                 query = query
             )
+        }
+    }
+
+    private fun toggleDiagnosticLogging() {
+        val recorder = com.example.diagnostics.ZenLogRecorder
+        if (!recorder.isLogging()) {
+            recorder.startLogging(applicationContext)
+            playerAdapter.updateLoggingState(true)
+            lastRenderedSettingsKey = buildCurrentSettingsKey()
+            android.widget.Toast.makeText(
+                this,
+                getString(R.string.setting_logging_started_toast),
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+            return
+        }
+        playerAdapter.updateLoggingState(false)
+        lastRenderedSettingsKey = buildCurrentSettingsKey()
+        val appCtx = applicationContext
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                recorder.stopLoggingAndSave(appCtx)
+            }
+            val msg = if (result.success) {
+                getString(
+                    R.string.setting_logging_saved_toast,
+                    result.locationLabel,
+                    result.errorCount,
+                    result.warningCount
+                )
+            } else {
+                getString(
+                    R.string.setting_logging_save_failed_toast,
+                    result.errorMessage ?: "Unknown error"
+                )
+            }
+            android.widget.Toast.makeText(this@MainActivity, msg, android.widget.Toast.LENGTH_LONG).show()
         }
     }
 

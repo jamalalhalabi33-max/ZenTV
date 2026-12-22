@@ -1,0 +1,278 @@
+name: Build Signed ZenTV LOG APK
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: build-zentv-log-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-rust:
+    name: Rust (${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: armeabi-v7a
+            rust_target: armv7-linux-androideabi
+          - abi: arm64-v8a
+            rust_target: aarch64-linux-android
+
+    steps:
+    - name: Checkout rust-core
+      uses: actions/checkout@v4.2.2
+      with:
+        fetch-depth: 1
+        sparse-checkout: rust-core
+
+    - name: Compute native cache key
+      id: so-key
+      run: |
+        KEY="rust-so-v2-${{ matrix.abi }}-${{ hashFiles('rust-core/Cargo.toml', 'rust-core/Cargo.lock', 'rust-core/build.rs', 'rust-core/src/**', 'rust-core/.cargo/**') }}"
+        echo "key=$KEY" >> "$GITHUB_OUTPUT"
+
+    - name: Restore cached native library
+      id: so-cache
+      uses: actions/cache/restore@v4
+      with:
+        path: app/src/main/jniLibs/${{ matrix.abi }}/libstalkerhek_engine.so
+        key: ${{ steps.so-key.outputs.key }}
+
+    - name: Set up Rust toolchain
+      if: steps.so-cache.outputs.cache-hit != 'true'
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: ${{ matrix.rust_target }}
+
+    - name: Cache Rust dependencies
+      if: steps.so-cache.outputs.cache-hit != 'true'
+      uses: Swatinem/rust-cache@v2
+      with:
+        workspaces: "rust-core"
+        shared-key: "stalkerhek-${{ matrix.abi }}"
+        cache-on-failure: false
+
+    - name: Install cargo-ndk
+      if: steps.so-cache.outputs.cache-hit != 'true'
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-ndk
+
+    - name: Build Rust engine
+      if: steps.so-cache.outputs.cache-hit != 'true'
+      run: |
+        set -euo pipefail
+        SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+        if [ -n "${ANDROID_NDK_ROOT:-}" ] && [ -d "$ANDROID_NDK_ROOT" ]; then
+          NDK_DIR="$ANDROID_NDK_ROOT"
+        elif [ -n "${ANDROID_NDK_LATEST_HOME:-}" ] && [ -d "$ANDROID_NDK_LATEST_HOME" ]; then
+          NDK_DIR="$ANDROID_NDK_LATEST_HOME"
+        else
+          NDK_DIR=$(find "$SDK_DIR/ndk" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)
+        fi
+        if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" >/dev/null
+          NDK_DIR="$SDK_DIR/ndk/27.2.12479018"
+        fi
+        export ANDROID_NDK_HOME="$NDK_DIR"
+        export ANDROID_NDK_ROOT="$NDK_DIR"
+
+        cd rust-core
+        cargo ndk -t "${{ matrix.abi }}" --platform 24 -o ../app/src/main/jniLibs -- build --lib --release --features android
+        test -s "../app/src/main/jniLibs/${{ matrix.abi }}/libstalkerhek_engine.so"
+
+    - name: Save native library to cache (no artifact storage)
+      if: steps.so-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: app/src/main/jniLibs/${{ matrix.abi }}/libstalkerhek_engine.so
+        key: ${{ steps.so-key.outputs.key }}
+
+  build-apk:
+    name: Build & Release Signed ZenTV LOG APK
+    needs: build-rust
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4.2.2
+      with:
+        fetch-depth: 1
+
+    - name: Set up JDK 21
+      uses: actions/setup-java@v4.7.0
+      with:
+        java-version: '21'
+        distribution: 'temurin'
+
+    - name: Setup Gradle
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        dependency-graph: disabled
+
+    - name: Restore armeabi-v7a native library from cache
+      uses: actions/cache/restore@v4
+      with:
+        path: app/src/main/jniLibs/armeabi-v7a/libstalkerhek_engine.so
+        key: rust-so-v2-armeabi-v7a-${{ hashFiles('rust-core/Cargo.toml', 'rust-core/Cargo.lock', 'rust-core/build.rs', 'rust-core/src/**', 'rust-core/.cargo/**') }}
+        fail-on-cache-miss: true
+
+    - name: Restore arm64-v8a native library from cache
+      uses: actions/cache/restore@v4
+      with:
+        path: app/src/main/jniLibs/arm64-v8a/libstalkerhek_engine.so
+        key: rust-so-v2-arm64-v8a-${{ hashFiles('rust-core/Cargo.toml', 'rust-core/Cargo.lock', 'rust-core/build.rs', 'rust-core/src/**', 'rust-core/.cargo/**') }}
+        fail-on-cache-miss: true
+
+    - name: Compute next ZenTV LOG version
+      id: version
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        if [ "${{ github.event_name }}" = "pull_request" ]; then
+          echo "name=1.0-pr" >> "$GITHUB_OUTPUT"
+          echo "code=1" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        LATEST_VER=$(gh release list --json tagName --limit 50 -q '.[].tagName' 2>/dev/null \
+          | grep -oE '^log-v[0-9]+\.[0-9]+$' \
+          | sed 's/^log-v//' \
+          | sort -V \
+          | tail -n 1 || true)
+        if [ -z "$LATEST_VER" ]; then
+          NEXT_MAJOR=1
+          NEXT_MINOR=1
+        else
+          NEXT_MAJOR=$(echo "$LATEST_VER" | cut -d. -f1)
+          NEXT_MINOR=$(( $(echo "$LATEST_VER" | cut -d. -f2) + 1 ))
+        fi
+        NEXT_VER="${NEXT_MAJOR}.${NEXT_MINOR}"
+        NEXT_CODE=$(( NEXT_MAJOR * 1000 + NEXT_MINOR ))
+        echo "Next ZenTV LOG release version: log-v${NEXT_VER} (versionCode=${NEXT_CODE})"
+        echo "name=${NEXT_VER}" >> "$GITHUB_OUTPUT"
+        echo "code=${NEXT_CODE}" >> "$GITHUB_OUTPUT"
+
+    - name: Prepare Permanent Signing Keystore
+      env:
+        SECRET_KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 || secrets.SIGNING_KEY || secrets.KEYSTORE || secrets.RELEASE_KEYSTORE }}
+        SECRET_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD }}
+        SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS || secrets.ALIAS }}
+        SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || secrets.KEY_PASS }}
+      run: |
+        set -euo pipefail
+        KEYSTORE_OUT="$RUNNER_TEMP/permanent-signing.keystore"
+        rm -f "$KEYSTORE_OUT"
+
+        if [ -n "$SECRET_KEYSTORE_BASE64" ]; then
+          printf '%s' "$SECRET_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KEYSTORE_OUT"
+        elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+          tr -d '\n\r ' < "$GITHUB_WORKSPACE/debug.keystore.base64" | base64 --decode > "$KEYSTORE_OUT"
+        elif [ -f "$GITHUB_WORKSPACE/debug.keystore" ]; then
+          cp "$GITHUB_WORKSPACE/debug.keystore" "$KEYSTORE_OUT"
+        else
+          echo "Error: No permanent signing keystore found."
+          exit 1
+        fi
+        test -s "$KEYSTORE_OUT"
+
+        PASSWORDS_TO_TRY=()
+        [ -n "$SECRET_STORE_PASSWORD" ] && PASSWORDS_TO_TRY+=("$SECRET_STORE_PASSWORD")
+        [ -n "$SECRET_KEY_PASSWORD" ] && PASSWORDS_TO_TRY+=("$SECRET_KEY_PASSWORD")
+        PASSWORDS_TO_TRY+=("android" "")
+
+        STORE_PASS=""
+        for P in "${PASSWORDS_TO_TRY[@]}"; do
+          if keytool -list -keystore "$KEYSTORE_OUT" -storepass "$P" > /dev/null 2>&1; then
+            STORE_PASS="$P"
+            break
+          fi
+        done
+        [ -n "$STORE_PASS" ] || { echo "Error: Could not open keystore with provided password."; exit 1; }
+
+        ALIASES=$(keytool -list -v -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" 2>/dev/null | grep "^Alias name:" | sed 's/^Alias name: //g' | xargs)
+        [ -n "$ALIASES" ] || { echo "Error: Keystore contains no entries."; exit 1; }
+
+        if [ -n "$SECRET_KEY_ALIAS" ] && echo "$ALIASES" | grep -qw "$SECRET_KEY_ALIAS"; then
+          TARGET_ALIAS="$SECRET_KEY_ALIAS"
+        else
+          TARGET_ALIAS=$(echo "$ALIASES" | awk '{print $1}')
+        fi
+
+        KEY_PASS=""
+        KEY_PASS_CANDIDATES=()
+        [ -n "$SECRET_KEY_PASSWORD" ] && KEY_PASS_CANDIDATES+=("$SECRET_KEY_PASSWORD")
+        KEY_PASS_CANDIDATES+=("$STORE_PASS" "android" "")
+        for KP in "${KEY_PASS_CANDIDATES[@]}"; do
+          if keytool -certreq -alias "$TARGET_ALIAS" -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" -keypass "$KP" -file /dev/null > /dev/null 2>&1; then
+            KEY_PASS="$KP"
+            break
+          fi
+        done
+        [ -n "$KEY_PASS" ] || KEY_PASS="$STORE_PASS"
+
+        if [ "$TARGET_ALIAS" != "upload" ]; then
+          keytool -changealias -alias "$TARGET_ALIAS" -destalias "upload" -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" -keypass "$KEY_PASS" 2>/dev/null || \
+          keytool -changealias -alias "$TARGET_ALIAS" -destalias "upload" -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" -keypass "$STORE_PASS"
+        fi
+
+        keytool -certreq -alias "upload" -keystore "$KEYSTORE_OUT" -storepass "$STORE_PASS" -keypass "$KEY_PASS" -file /dev/null
+        echo "KEYSTORE_PATH=$KEYSTORE_OUT" >> "$GITHUB_ENV"
+        echo "STORE_PASSWORD=$STORE_PASS" >> "$GITHUB_ENV"
+        echo "KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+
+    - name: Build & Verify Signed ZenTV LOG Release APK
+      run: |
+        set -euo pipefail
+        chmod +x ./gradlew
+        ./gradlew assembleRelease \
+          --parallel --build-cache --no-daemon --no-scan \
+          -PzenLog=true \
+          -PversionCodeOverride="${{ steps.version.outputs.code }}" \
+          -PversionNameOverride="${{ steps.version.outputs.name }}" \
+          -Pandroid.injected.signing.store.file="$KEYSTORE_PATH" \
+          -Pandroid.injected.signing.store.password="$STORE_PASSWORD" \
+          -Pandroid.injected.signing.key.alias="upload" \
+          -Pandroid.injected.signing.key.password="$KEY_PASSWORD"
+
+        APK_PATH=$(find app/build/outputs/apk/release -maxdepth 2 -name "*.apk" ! -name "*-unsigned.apk" | head -n 1)
+        [ -n "$APK_PATH" ] || { echo "Error: No signed release APK found."; exit 1; }
+        APKSIGNER=$(find "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"/build-tools -name apksigner 2>/dev/null | sort -V | tail -n 1)
+        if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+          "$APKSIGNER" verify "$APK_PATH"
+        fi
+        echo "APK_PATH=$APK_PATH" >> "$GITHUB_ENV"
+
+    - name: Clean Up Decoded Keystore
+      if: always()
+      run: rm -f "$RUNNER_TEMP/permanent-signing.keystore"
+
+    - name: Replace GitHub Release with New Signed ZenTV LOG APK
+      if: github.event_name != 'pull_request'
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        NEXT_VER="${{ steps.version.outputs.name }}"
+        TAG="log-v${NEXT_VER}"
+        OUT_APK="ZenTV-LOG-v${NEXT_VER}.apk"
+        cp "$APK_PATH" "$OUT_APK"
+
+        # Publish the new ZenTV LOG release first so Releases is never left empty if upload fails
+        gh release create "$TAG" "$OUT_APK" \
+          --title "ZenTV LOG v${NEXT_VER}" \
+          --notes "Signed ZenTV LOG release APK v${NEXT_VER} (${GITHUB_SHA::7}) — package com.zen.tv.log with monochrome icons and built-in Start/Stop error logger (saves log1.txt, log2.txt, ... to Downloads)." \
+          --latest=false || gh release upload "$TAG" "$OUT_APK" --clobber
+
+        # Delete every older ZenTV LOG release (log-v*) and its tag so only the latest LOG APK remains
+        # (does NOT touch standard ZenTV v* releases)
+        for OLD_TAG in $(gh release list --json tagName --limit 100 -q '.[].tagName'); do
+          if [ "$OLD_TAG" != "$TAG" ] && [ "${OLD_TAG#log-v}" != "$OLD_TAG" ]; then
+            gh release delete "$OLD_TAG" --yes --cleanup-tag || true
+          fi
+        done

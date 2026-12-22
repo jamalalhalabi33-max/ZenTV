@@ -109,4 +109,10 @@
     <string name="fav_copy_link_unavailable">No stream link available to copy</string>
     <string name="fav_opt_move_out">Move out to Favorites</string>
     <string name="fav_moved_out_toast">Moved to Favorites</string>
+    <string name="setting_logging_start">Start logging</string>
+    <string name="setting_logging_stop">Stop logging</string>
+    <string name="setting_logging_status_on">Recording…</string>
+    <string name="setting_logging_started_toast">Logging started</string>
+    <string name="setting_logging_saved_toast">Saved %1$s (%2$d errors, %3$d warnings)</string>
+    <string name="setting_logging_save_failed_toast">Could not save log: %1$s</string>
 </resources>

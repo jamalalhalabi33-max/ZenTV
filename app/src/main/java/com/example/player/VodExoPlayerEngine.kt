@@ -273,6 +273,12 @@ class VodExoPlayerEngine(
                 audioSinkError: Exception
             ) {
                 Log.w(tag, "VOD AudioSink error observed: ${audioSinkError.message}", audioSinkError)
+                com.example.diagnostics.ZenLogRecorder.warn(
+                    com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_VOD,
+                    tag,
+                    "VOD AudioSink error: ${audioSinkError.message}",
+                    audioSinkError
+                )
             }
 
             override fun onAudioCodecError(
@@ -280,6 +286,12 @@ class VodExoPlayerEngine(
                 audioCodecError: Exception
             ) {
                 Log.w(tag, "VOD AudioCodec error observed: ${audioCodecError.message}", audioCodecError)
+                com.example.diagnostics.ZenLogRecorder.warn(
+                    com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_VOD,
+                    tag,
+                    "VOD AudioCodec error: ${audioCodecError.message}",
+                    audioCodecError
+                )
             }
         })
 
@@ -426,9 +438,12 @@ class VodExoPlayerEngine(
 
     private fun handleVodError(exo: ExoPlayer, error: PlaybackException) {
         val httpCode = extractHttpStatusCode(error)
-        Log.w(
+        val errMsg = "VOD PlaybackException (${error.errorCodeName}, http=$httpCode, pos=${lastValidPosMs}ms, host=${currentStreamUri?.host}): ${error.message}"
+        Log.w(tag, errMsg, error)
+        com.example.diagnostics.ZenLogRecorder.error(
+            com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_VOD,
             tag,
-            "VOD PlaybackException (${error.errorCodeName}, http=$httpCode, pos=${lastValidPosMs}ms): ${error.message}",
+            errMsg,
             error
         )
 

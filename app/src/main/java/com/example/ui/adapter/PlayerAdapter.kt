@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.VideoPlayerApp
 import com.example.data.search.SearchMatcher
@@ -60,6 +61,11 @@ sealed class PlayerListRow {
         val enabled: Boolean,
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.BOTTOM
     ) : PlayerListRow()
+
+    data class LoggingSetting(
+        val isLogging: Boolean,
+        val groupPos: SettingsGroupPosition = SettingsGroupPosition.BOTTOM
+    ) : PlayerListRow()
 }
 
 class PlayerAdapter(
@@ -67,7 +73,9 @@ class PlayerAdapter(
     private val onStarterTabClick: () -> Unit = {},
     private val onMatchSourceClick: () -> Unit = {},
     private val onFullHlsModeToggle: (Boolean) -> Unit = {},
-    private val onStalkerhekToggle: (Boolean) -> Unit = {}
+    private val onStalkerhekToggle: (Boolean) -> Unit = {},
+    private val onLoggingClick: () -> Unit = {},
+    private val showLoggingRow: Boolean = BuildConfig.LOG_EDITION
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private val items = mutableListOf<PlayerListRow>()
@@ -78,6 +86,7 @@ class PlayerAdapter(
     private var beinCategoryName: String = ""
     private var fullHlsModeEnabled: Boolean = false
     private var stalkerhekEnabled: Boolean = true
+    private var isLoggingActive: Boolean = false
     private var searchQuery: String = ""
     private var boundContext: Context? = null
     private var lastRowClickAtMs: Long = Long.MIN_VALUE
@@ -94,6 +103,7 @@ class PlayerAdapter(
         internal const val VIEW_TYPE_FOOTER = 7
         internal const val VIEW_TYPE_SETTING_FULL_HLS = 8
         internal const val VIEW_TYPE_SETTING_STALKERHEK = 9
+        internal const val VIEW_TYPE_SETTING_LOGGING = 10
         private const val ROW_CLICK_DEBOUNCE_MS = 220L
 
         const val TAG_PLAYER_BUILTIN = "setting_player_builtin"
@@ -102,6 +112,7 @@ class PlayerAdapter(
         const val TAG_MATCH_SOURCE = "setting_matches_source"
         const val TAG_FULL_HLS_MODE = "setting_full_hls_mode"
         const val TAG_STALKERHEK = "setting_stalkerhek"
+        const val TAG_LOGGING = "setting_logging"
 
         private fun stableIdForRow(row: PlayerListRow): Long = when (row) {
             is PlayerListRow.SectionHeader -> (1L shl 32) or (row.titleRes.toLong() and 0xFFFFFFFFL)
@@ -118,6 +129,7 @@ class PlayerAdapter(
             is PlayerListRow.MatchSourceSetting -> 8L shl 32
             is PlayerListRow.FullHlsModeSetting -> 9L shl 32
             is PlayerListRow.StalkerhekSetting -> 10L shl 32
+            is PlayerListRow.LoggingSetting -> 11L shl 32
         }
     }
 
@@ -149,6 +161,7 @@ class PlayerAdapter(
             is PlayerListRow.MatchSourceSetting -> TAG_MATCH_SOURCE
             is PlayerListRow.FullHlsModeSetting -> TAG_FULL_HLS_MODE
             is PlayerListRow.StalkerhekSetting -> TAG_STALKERHEK
+            is PlayerListRow.LoggingSetting -> TAG_LOGGING
             is PlayerListRow.SectionHeader, is PlayerListRow.SectionFooter -> null
         }
     }
@@ -173,6 +186,7 @@ class PlayerAdapter(
         beinCategoryName: String = "",
         fullHlsModeEnabled: Boolean = false,
         stalkerhekEnabled: Boolean = true,
+        isLogging: Boolean = isLoggingActive,
         query: String = searchQuery
     ) {
         this.rawPlayers = newList
@@ -182,6 +196,7 @@ class PlayerAdapter(
         this.beinCategoryName = beinCategoryName
         this.fullHlsModeEnabled = fullHlsModeEnabled
         this.stalkerhekEnabled = stalkerhekEnabled
+        this.isLoggingActive = isLogging
         this.searchQuery = query.trim()
         dispatchDiffRebuild(boundContext)
     }
@@ -271,10 +286,17 @@ class PlayerAdapter(
             prepared.matches(
                 "${context.getString(R.string.setting_stalkerhek_title)} stalkerhek hls proxy"
             )
+        val showLogging = showLoggingRow && (
+            prepared == null || context == null ||
+                prepared.matches(
+                    "${context.getString(R.string.setting_logging_start)} ${context.getString(R.string.setting_logging_stop)} log error debug"
+                )
+            )
         val generalCount = (if (showStarter) 1 else 0) +
             (if (showMatchSource) 1 else 0) +
             (if (showFullHls) 1 else 0) +
-            (if (showStalkerhek) 1 else 0)
+            (if (showStalkerhek) 1 else 0) +
+            (if (showLogging) 1 else 0)
         if (generalCount > 0) {
             out.add(PlayerListRow.SectionHeader(R.string.settings_section_general))
             var idx = 0
@@ -307,6 +329,14 @@ class PlayerAdapter(
                 out.add(
                     PlayerListRow.StalkerhekSetting(
                         enabled = stalkerhekEnabled,
+                        groupPos = groupPositionFor(idx++, generalCount)
+                    )
+                )
+            }
+            if (showLogging) {
+                out.add(
+                    PlayerListRow.LoggingSetting(
+                        isLogging = isLoggingActive,
                         groupPos = groupPositionFor(idx, generalCount)
                     )
                 )
@@ -371,6 +401,18 @@ class PlayerAdapter(
         }
     }
 
+    fun updateLoggingState(isLogging: Boolean) {
+        this.isLoggingActive = isLogging
+        val idx = items.indexOfFirst { it is PlayerListRow.LoggingSetting }
+        if (idx >= 0) {
+            val prev = items[idx] as PlayerListRow.LoggingSetting
+            items[idx] = prev.copy(isLogging = isLogging)
+            notifyItemChanged(idx)
+        } else if (showLoggingRow) {
+            dispatchDiffRebuild(boundContext)
+        }
+    }
+
     override fun getItemViewType(position: Int): Int {
         return when (items[position]) {
             is PlayerListRow.SectionHeader -> VIEW_TYPE_HEADER
@@ -380,6 +422,7 @@ class PlayerAdapter(
             is PlayerListRow.MatchSourceSetting -> VIEW_TYPE_SETTING_MATCH_SOURCE
             is PlayerListRow.FullHlsModeSetting -> VIEW_TYPE_SETTING_FULL_HLS
             is PlayerListRow.StalkerhekSetting -> VIEW_TYPE_SETTING_STALKERHEK
+            is PlayerListRow.LoggingSetting -> VIEW_TYPE_SETTING_LOGGING
         }
     }
 
@@ -405,6 +448,9 @@ class PlayerAdapter(
             VIEW_TYPE_SETTING_STALKERHEK -> StalkerhekViewHolder(
                 inflater.inflate(R.layout.item_player_toggle_row, parent, false)
             )
+            VIEW_TYPE_SETTING_LOGGING -> LoggingViewHolder(
+                inflater.inflate(R.layout.item_player_row, parent, false)
+            )
             else -> PlayerViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
             )
@@ -420,6 +466,7 @@ class PlayerAdapter(
             is PlayerListRow.MatchSourceSetting -> (holder as MatchSourceViewHolder).bind(row)
             is PlayerListRow.FullHlsModeSetting -> (holder as FullHlsModeViewHolder).bind(row)
             is PlayerListRow.StalkerhekSetting -> (holder as StalkerhekViewHolder).bind(row)
+            is PlayerListRow.LoggingSetting -> (holder as LoggingViewHolder).bind(row)
         }
     }
 
@@ -793,6 +840,46 @@ class PlayerAdapter(
             if (lastBoundEnabled != row.enabled) {
                 lastBoundEnabled = row.enabled
                 swToggle.isChecked = row.enabled
+            }
+        }
+    }
+
+    inner class LoggingViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val ivIcon: ImageView = itemView.findViewById(R.id.iv_player_icon)
+        private val tvName: TextView = itemView.findViewById(R.id.tv_player_name)
+        private val tvValue: TextView = itemView.findViewById(R.id.tv_player_selected)
+        private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
+        private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
+        private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
+        private val goldColor = ContextCompat.getColor(itemView.context, R.color.zen_gold)
+        private val recordingColor = 0xFFFF6B6B.toInt()
+        private var lastGroupPos: SettingsGroupPosition? = null
+
+        init {
+            installRowFeedback(itemView)
+            ivIcon.setImageResource(R.drawable.ic_log_record)
+            ivCheck.visibility = View.GONE
+            ivChevron.visibility = View.GONE
+            itemView.tag = TAG_LOGGING
+            itemView.setOnClickListener {
+                if (!consumeRowClick()) return@setOnClickListener
+                onLoggingClick()
+            }
+        }
+
+        fun bind(row: PlayerListRow.LoggingSetting) {
+            lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
+            if (row.isLogging) {
+                ivIcon.setColorFilter(recordingColor)
+                tvName.setText(R.string.setting_logging_stop)
+                tvValue.visibility = View.VISIBLE
+                tvValue.setText(R.string.setting_logging_status_on)
+                tvValue.setTextColor(recordingColor)
+            } else {
+                ivIcon.setColorFilter(goldColor)
+                tvName.setText(R.string.setting_logging_start)
+                tvValue.visibility = View.GONE
+                tvValue.text = ""
             }
         }
     }

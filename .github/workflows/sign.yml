@@ -1,10 +1,6 @@
 name: Build Signed Release APK
 
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
   workflow_dispatch:
 
 concurrency:
@@ -272,9 +268,9 @@ jobs:
           --notes "Signed release APK ${TAG} (${GITHUB_SHA::7}) built with parallel Rust Stalkerhek engine (armeabi-v7a + arm64-v8a)." \
           --latest || gh release upload "$TAG" "$OUT_APK" --clobber
 
-        # Delete every older release and its tag so only the latest APK remains
+        # Delete every older ZenTV release and its tag so only the latest APK remains (preserve ZenTV LOG log-v* releases)
         for OLD_TAG in $(gh release list --json tagName --limit 100 -q '.[].tagName'); do
-          if [ "$OLD_TAG" != "$TAG" ]; then
+          if [ "$OLD_TAG" != "$TAG" ] && [ "${OLD_TAG#log-v}" = "$OLD_TAG" ]; then
             gh release delete "$OLD_TAG" --yes --cleanup-tag || true
           fi
         done

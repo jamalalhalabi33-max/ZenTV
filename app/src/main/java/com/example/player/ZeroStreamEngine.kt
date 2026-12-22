@@ -1008,6 +1008,12 @@ class ZeroStreamEngine(
 
             override fun onPlayerError(error: PlaybackException) {
                 Log.w(tag, "Player error (${error.errorCodeName}): ${error.message}", error)
+                com.example.diagnostics.ZenLogRecorder.error(
+                    com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_LIVE,
+                    tag,
+                    "Live TV error (${error.errorCodeName}, host=${currentStreamUri?.host}): ${error.message}",
+                    error
+                )
 
                 if (error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
                     error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ||

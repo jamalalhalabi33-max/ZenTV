@@ -7,18 +7,29 @@ plugins {
 }
 
 android {
+  val isZenLogBuild = (project.findProperty("zenLog") as String?)?.toBoolean() == true
+
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
     applicationId = "com.zen.tv"
+    if (isZenLogBuild) {
+      applicationIdSuffix = ".log"
+    }
     minSdk = 24
     targetSdk = 36
     versionCode = (project.findProperty("versionCodeOverride") as String?)?.toIntOrNull() ?: 1
     versionName = (project.findProperty("versionNameOverride") as String?)?.takeIf { it.isNotBlank() } ?: "1.0"
     buildConfigField("boolean", "RUST_BACKEND_ENABLED", "false")
+    buildConfigField("boolean", "LOG_EDITION", if (isZenLogBuild) "true" else "false")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+  }
+
+  if (isZenLogBuild) {
+    sourceSets.getByName("debug").res.srcDirs("src/log/res")
+    sourceSets.getByName("release").res.srcDirs("src/log/res")
   }
 
   // Keep signingConfigs intact for debug and release APK/AAB packaging.

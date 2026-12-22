@@ -1,5 +1,7 @@
 package com.example.data.network
 
+import com.example.BuildConfig
+import com.example.diagnostics.ZenLogRecorder
 import com.example.player.FastDns
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
@@ -7,8 +9,10 @@ import okhttp3.CookieJar
 import okhttp3.Dispatcher
 import okhttp3.Dns
 import okhttp3.HttpUrl
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
+import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -56,6 +60,7 @@ object NetworkClients {
             .dns(FastDns)
             .dispatcher(sharedDispatcher)
             .connectionPool(sharedConnectionPool)
+            .apply { if (BuildConfig.LOG_EDITION) addInterceptor(logErrorInterceptor(ZenLogRecorder.LogCategory.SERVER, "OkHttp/Base")) }
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -70,6 +75,7 @@ object NetworkClients {
             .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
+            .apply { if (BuildConfig.LOG_EDITION) addInterceptor(logErrorInterceptor(ZenLogRecorder.LogCategory.SERVER, "OkHttp/Portal")) }
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -89,6 +95,7 @@ object NetworkClients {
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(12, TimeUnit.SECONDS)
             .callTimeout(0, TimeUnit.MILLISECONDS)
+            .apply { if (BuildConfig.LOG_EDITION) addInterceptor(logErrorInterceptor(ZenLogRecorder.LogCategory.PLAYBACK_VOD, "OkHttp/VOD")) }
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -122,6 +129,7 @@ object NetworkClients {
             .dns(FastDns)
             .dispatcher(liveDispatcher)
             .connectionPool(liveConnectionPool)
+            .apply { if (BuildConfig.LOG_EDITION) addInterceptor(logErrorInterceptor(ZenLogRecorder.LogCategory.PLAYBACK_LIVE, "OkHttp/Live")) }
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -150,6 +158,7 @@ object NetworkClients {
             .readTimeout(35, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .protocols(listOf(Protocol.HTTP_1_1))
+            .apply { if (BuildConfig.LOG_EDITION) addInterceptor(logErrorInterceptor(ZenLogRecorder.LogCategory.PROXY, "OkHttp/ProxyPlaylist")) }
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -165,6 +174,7 @@ object NetworkClients {
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .protocols(listOf(Protocol.HTTP_1_1))
+            .apply { if (BuildConfig.LOG_EDITION) addInterceptor(logErrorInterceptor(ZenLogRecorder.LogCategory.PROXY, "OkHttp/ProxyPump")) }
             .retryOnConnectionFailure(true)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -210,6 +220,31 @@ object NetworkClients {
     }
 
     fun isPoolInitialized(): Boolean = poolInitialized
+
+    private fun logErrorInterceptor(
+        category: ZenLogRecorder.LogCategory,
+        source: String
+    ): Interceptor = Interceptor { chain ->
+        val req = chain.request()
+        val urlSummary = "${req.method} ${req.url.host}${req.url.encodedPath}"
+        try {
+            val resp = chain.proceed(req)
+            if (resp.code >= 400 && ZenLogRecorder.isLogging()) {
+                val msg = "HTTP ${resp.code} ${resp.message} ($urlSummary)"
+                if (resp.code >= 500 || resp.code == 401 || resp.code == 403 || resp.code == 404 || resp.code == 410) {
+                    ZenLogRecorder.error(category, source, msg)
+                } else {
+                    ZenLogRecorder.warn(category, source, msg)
+                }
+            }
+            resp
+        } catch (io: IOException) {
+            if (ZenLogRecorder.isLogging()) {
+                ZenLogRecorder.error(category, source, "Network IO failure ($urlSummary): ${io.message}", io)
+            }
+            throw io
+        }
+    }
 
     /** Evicts only the shared background/UI pool; never tears down active portal, live, proxy, or VOD sockets. */
     fun evictAllIfInitialized() {

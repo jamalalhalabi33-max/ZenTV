@@ -195,6 +195,12 @@ object StalkerHlsProxyManager {
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "Failed parsing native register response: ${e.message}")
+                    com.example.diagnostics.ZenLogRecorder.warn(
+                        com.example.diagnostics.ZenLogRecorder.LogCategory.PROXY,
+                        TAG,
+                        "Failed parsing native register response: ${e.message}",
+                        e
+                    )
                 }
             }
         }
