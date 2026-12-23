@@ -49,8 +49,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import com.example.ui.util.ZenToast
 import org.robolectric.shadows.ShadowSystemClock
-import org.robolectric.shadows.ShadowToast
 import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
@@ -105,11 +105,9 @@ class SourceMenusAndOpenTimeoutTest {
             val playlist = testPlaylist()
             val stalkerMenuCalls = mutableListOf<String>()
             val m3uMenuCalls = mutableListOf<String>()
-            val m3uDeleteCalls = mutableListOf<String>()
 
             val homeAdapter = HomeSourceAdapter(
                 onM3uClick = {},
-                onM3uDelete = { m3uDeleteCalls.add(it.id) },
                 onM3uLongClick = { m3uMenuCalls.add(it.id) },
                 onStalkerClick = {},
                 onStalkerLongClick = { stalkerMenuCalls.add(it.id) }
@@ -130,13 +128,13 @@ class SourceMenusAndOpenTimeoutTest {
             val m3uCard = rv.findViewHolderForAdapterPosition(0)!!.itemView
             val stalkerCard = rv.findViewHolderForAdapterPosition(1)!!.itemView
 
-            assertNotNull(m3uCard.findViewById<ImageButton>(R.id.btn_delete_playlist))
+            val m3uDelId = activity.resources.getIdentifier("btn_delete_playlist", "id", activity.packageName)
+            assertEquals(0, m3uDelId)
             val delId = activity.resources.getIdentifier("btn_delete_portal", "id", activity.packageName)
             assertEquals(0, delId)
 
             assertTrue(m3uCard.performLongClick())
             assertTrue(stalkerCard.performLongClick())
-            m3uCard.findViewById<ImageButton>(R.id.btn_delete_playlist).performClick()
 
             assertTrue("stalkerCard must be focusable on TV/keyboard", stalkerCard.requestFocus())
             val dpadDown = KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, 0)
@@ -155,7 +153,6 @@ class SourceMenusAndOpenTimeoutTest {
             assertTrue("Expected KeyEvent.isLongPress=true", dpadLongUp.isLongPress)
             assertTrue(stalkerCard.dispatchKeyEvent(dpadLongUp))
             assertEquals(listOf("m3u_1"), m3uMenuCalls)
-            assertEquals(listOf("m3u_1"), m3uDeleteCalls)
             assertEquals(listOf("portal_1", "portal_1"), stalkerMenuCalls)
 
             // Also verify StalkerBrowseAdapter PortalRow fires onPortalLongClick
@@ -497,7 +494,7 @@ class SourceMenusAndOpenTimeoutTest {
             )
             assertEquals(
                 activity.getString(R.string.channel_open_timeout_toast),
-                ShadowToast.getTextOfLatestToast()
+                ZenToast.lastShownMessage
             )
         } finally {
             controller.pause().stop().destroy()

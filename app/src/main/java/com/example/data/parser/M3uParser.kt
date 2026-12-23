@@ -72,7 +72,7 @@ object M3uParser {
         ) -> Unit
     ): Int {
         val groupPool = HashMap<String, String>(128)
-        val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 128 * 1024)
+        val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 256 * 1024)
         val scratch = ExtInfScratch()
         val idBuilder = StringBuilder(playlistId.length + 24)
         val idPrefix = "${playlistId}_"

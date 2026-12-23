@@ -4,7 +4,6 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageButton
 import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
@@ -15,7 +14,6 @@ import com.example.ui.util.FocusUtils
 
 class PlaylistAdapter(
     private val onPlaylistClick: (Playlist) -> Unit,
-    private val onPlaylistDelete: (Playlist) -> Unit,
     private val onPlaylistRename: (Playlist) -> Unit
 ) : ListAdapter<Playlist, PlaylistAdapter.PlaylistViewHolder>(PLAYLIST_DIFF) {
 
@@ -44,16 +42,12 @@ class PlaylistAdapter(
 
     inner class PlaylistViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvName: TextView = itemView.findViewById(R.id.tv_playlist_name)
-        private val btnDelete: ImageButton = itemView.findViewById(R.id.btn_delete_playlist)
 
         private var boundPlaylist: Playlist? = null
 
         init {
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(itemView, pressScale = 0.97f)
-            FocusUtils.applyFocusHighlight(btnDelete, scale = 1.0f, elevationDp = 0f)
-            FocusUtils.applyPressFeedback(btnDelete, pressScale = 0.90f)
-            FocusUtils.applyDpadPressFeedback(btnDelete, pressFactor = 0.90f)
 
             itemView.setOnClickListener {
                 boundPlaylist?.let(onPlaylistClick)
@@ -75,10 +69,6 @@ class PlaylistAdapter(
                     }
                 }
                 false
-            }
-
-            btnDelete.setOnClickListener {
-                boundPlaylist?.let(onPlaylistDelete)
             }
         }
 

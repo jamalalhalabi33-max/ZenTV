@@ -3799,7 +3799,6 @@ class ExampleRobolectricTest {
         val longClickedPortals = mutableListOf<String>()
         val adapter = com.example.ui.adapter.HomeSourceAdapter(
             onM3uClick = {},
-            onM3uDelete = {},
             onM3uLongClick = {},
             onStalkerClick = {},
             onStalkerLongClick = { longClickedPortals.add(it.id) }
@@ -9079,7 +9078,6 @@ class ExampleRobolectricTest {
         // 1. M3U home card redesign & channel count removal across adapters
         val homeAdapter = com.example.ui.adapter.HomeSourceAdapter(
             onM3uClick = {},
-            onM3uDelete = {},
             onM3uLongClick = {},
             onStalkerClick = {},
             onStalkerLongClick = {}

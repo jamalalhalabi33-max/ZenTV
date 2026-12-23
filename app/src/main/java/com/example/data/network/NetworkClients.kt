@@ -231,7 +231,9 @@ object NetworkClients {
             val resp = chain.proceed(req)
             if (resp.code >= 400 && ZenLogRecorder.isLogging()) {
                 val msg = "HTTP ${resp.code} ${resp.message} ($urlSummary)"
-                if (resp.code >= 500 || resp.code == 401 || resp.code == 403 || resp.code == 404 || resp.code == 410) {
+                if (resp.code >= 500 || resp.code == 401 || resp.code == 403 || resp.code == 404 || resp.code == 410 ||
+                    resp.code == 456 || resp.code == 458 || resp.code == 461 || resp.code == 462
+                ) {
                     ZenLogRecorder.error(category, source, msg)
                 } else {
                     ZenLogRecorder.warn(category, source, msg)

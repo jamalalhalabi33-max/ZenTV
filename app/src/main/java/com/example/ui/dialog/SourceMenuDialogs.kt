@@ -546,7 +546,7 @@ internal object SourceMenuDialogs {
         val submit = {
             val validated = transformAndValidate(etInput.text.toString())
             if (validated == null) {
-                Toast.makeText(activity, invalidToastRes, Toast.LENGTH_SHORT).show()
+                com.example.ui.util.ZenToast.show(activity, invalidToastRes, com.example.ui.util.ZenToast.LENGTH_SHORT)
             } else {
                 dialog.dismiss()
                 if (hasChanged(validated)) {

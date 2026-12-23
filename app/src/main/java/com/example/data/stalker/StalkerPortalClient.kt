@@ -1473,7 +1473,7 @@ class StalkerPortalClient(
             return ""
         }
 
-        private fun isPlayPhpEndpoint(url: String): Boolean {
+        internal fun isPlayPhpEndpoint(url: String): Boolean {
             val lower = url.lowercase()
             return lower.contains("/play/live.php") ||
                 lower.contains("/play/movie.php") ||

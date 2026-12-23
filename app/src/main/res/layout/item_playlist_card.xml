@@ -34,7 +34,7 @@
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:layout_marginStart="14dp"
-        android:layout_marginEnd="12dp"
+        android:layout_marginEnd="4dp"
         android:layout_weight="1"
         android:ellipsize="end"
         android:fontFamily="@font/space_grotesk"
@@ -43,15 +43,5 @@
         android:textColor="@color/zen_text_primary"
         android:textSize="16sp"
         android:textStyle="bold" />
-
-    <ImageButton
-        android:id="@+id/btn_delete_playlist"
-        android:layout_width="48dp"
-        android:layout_height="48dp"
-        android:background="@drawable/bg_button_secondary"
-        android:contentDescription="Delete"
-        android:focusable="true"
-        android:padding="12dp"
-        android:src="@drawable/ic_delete" />
 
 </LinearLayout>

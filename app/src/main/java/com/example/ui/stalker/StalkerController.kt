@@ -903,7 +903,8 @@ class StalkerController(
     fun openPortal(
         portal: StalkerPortal,
         restoreSectionType: StalkerMediaType? = null,
-        preserveSearch: Boolean = false
+        preserveSearch: Boolean = false,
+        animateOpen: Boolean = true
     ) {
         if (!preserveSearch) {
             resetSearchForNavigation()
@@ -944,7 +945,20 @@ class StalkerController(
         )
         unfilteredSections = sections
         val isBackToPortal = restoreSectionType != null
-        prepareDrillTransition(forward = !isBackToPortal)
+        if (animateOpen) {
+            prepareDrillTransition(forward = !isBackToPortal)
+        } else {
+            pendingDrillForward = null
+            ZenMotion.cancelPendingPreDrawAnim(rvStalker)
+            ZenMotion.cancelViewZeroScale(rvStalker)
+            rvStalker.animate().cancel()
+            rvStalker.translationX = 0f
+            rvStalker.translationY = 0f
+            rvStalker.scaleX = 1f
+            rvStalker.scaleY = 1f
+            rvStalker.alpha = 1f
+            rvStalker.itemAnimator = null
+        }
         onContentFocusLockStart?.invoke()
         val displaySections = sections
         layoutEmpty.visibility = View.GONE
@@ -994,7 +1008,8 @@ class StalkerController(
         mediaType: StalkerMediaType,
         restoreCategoryId: String? = null,
         restoreCategoryPos: Int = RecyclerView.NO_POSITION,
-        preserveSearch: Boolean = false
+        preserveSearch: Boolean = false,
+        animateOpen: Boolean = true
     ) {
         val portal = activePortal ?: return
         if (!preserveSearch) {
@@ -1023,7 +1038,20 @@ class StalkerController(
         loadingMore = false
         (rvStalker.layoutManager as? GridLayoutManager)?.spanSizeLookup?.invalidateSpanIndexCache()
         val isBackToSection = restoreCategoryId != null || restoreCategoryPos != RecyclerView.NO_POSITION
-        prepareDrillTransition(forward = !isBackToSection)
+        if (animateOpen) {
+            prepareDrillTransition(forward = !isBackToSection)
+        } else {
+            pendingDrillForward = null
+            ZenMotion.cancelPendingPreDrawAnim(rvStalker)
+            ZenMotion.cancelViewZeroScale(rvStalker)
+            rvStalker.animate().cancel()
+            rvStalker.translationX = 0f
+            rvStalker.translationY = 0f
+            rvStalker.scaleX = 1f
+            rvStalker.scaleY = 1f
+            rvStalker.alpha = 1f
+            rvStalker.itemAnimator = null
+        }
         onBadgeUpdate(null)
         onTopBarUpdate()
         onStateChanged?.invoke()
@@ -3269,11 +3297,11 @@ class StalkerController(
                     com.example.player.StalkerHlsProxyManager.stopSession(createdProxySessionId)
                     progressLoading.visibility = View.GONE
                     if (timedOut && !activity.isFinishing && !activity.isDestroyed) {
-                        android.widget.Toast.makeText(
+                        com.example.ui.util.ZenToast.show(
                             activity,
                             R.string.channel_open_timeout_toast,
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                            com.example.ui.util.ZenToast.LENGTH_SHORT
+                        )
                     }
                     Log.w("StalkerController", "Could not resolve stream link for '${item.name}' (timedOut=$timedOut)")
                     return@launch
@@ -4008,21 +4036,21 @@ class StalkerController(
                         db.addStalkerItemToFavoriteCategory(dest.favCategoryId, portal, item)
                     }
                     if (addRes.alreadyExists) {
-                        android.widget.Toast.makeText(
+                        com.example.ui.util.ZenToast.show(
                             activity,
                             activity.getString(R.string.fav_already_in_category_toast, dest.title),
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                            com.example.ui.util.ZenToast.LENGTH_SHORT
+                        )
                         return@launch
                     }
                     if (addRes.added) {
                         invalidateMemoryCaches(favCatId = dest.favCategoryId)
                         onFavoritesDirty()
-                        android.widget.Toast.makeText(
+                        com.example.ui.util.ZenToast.show(
                             activity,
                             activity.getString(R.string.fav_added_to_category_toast, dest.title),
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
+                            com.example.ui.util.ZenToast.LENGTH_SHORT
+                        )
                         val loader = TvImageLoader.get(activity)
                         val headers = StalkerPortalClient.buildImageHeaders(portal)
                         loader.cacheFavoriteLogo(activity, addRes.logoUrl)
@@ -4137,11 +4165,11 @@ class StalkerController(
                                 if (updated) {
                                     invalidateMemoryCaches(favCatId = favCatId)
                                     onFavoritesDirty()
-                                    android.widget.Toast.makeText(
+                                    com.example.ui.util.ZenToast.show(
                                         activity,
                                         R.string.fav_url_updated_toast,
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
+                                        com.example.ui.util.ZenToast.LENGTH_SHORT
+                                    )
                                     displayCachedFavoriteCategory(
                                         favCatId = favCatId,
                                         focusGrid = true,
@@ -4168,11 +4196,11 @@ class StalkerController(
                                 if (moved) {
                                     invalidateMemoryCaches(favCatId = favCatId)
                                     onFavoritesDirty()
-                                    android.widget.Toast.makeText(
+                                    com.example.ui.util.ZenToast.show(
                                         activity,
                                         R.string.fav_moved_out_toast,
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
+                                        com.example.ui.util.ZenToast.LENGTH_SHORT
+                                    )
                                     displayCachedFavoriteCategory(
                                         favCatId = favCatId,
                                         focusGrid = true,
@@ -4276,11 +4304,11 @@ class StalkerController(
                 activePortal = withContext(Dispatchers.IO) { db.getStalkerPortalById(portal.id) }
             }
             onFavoritesDirty()
-            android.widget.Toast.makeText(
+            com.example.ui.util.ZenToast.show(
                 activity,
                 R.string.portal_url_updated_toast,
-                android.widget.Toast.LENGTH_SHORT
-            ).show()
+                com.example.ui.util.ZenToast.LENGTH_SHORT
+            )
             if (unifiedHomeMode) {
                 onPortalsChanged?.invoke(portal.id)
             } else {
@@ -4300,11 +4328,11 @@ class StalkerController(
                 activePortal = withContext(Dispatchers.IO) { db.getStalkerPortalById(portal.id) }
             }
             onFavoritesDirty()
-            android.widget.Toast.makeText(
+            com.example.ui.util.ZenToast.show(
                 activity,
                 R.string.portal_mac_updated_toast,
-                android.widget.Toast.LENGTH_SHORT
-            ).show()
+                com.example.ui.util.ZenToast.LENGTH_SHORT
+            )
             if (unifiedHomeMode) {
                 onPortalsChanged?.invoke(portal.id)
             } else {
@@ -4661,7 +4689,7 @@ class StalkerController(
                     resetToRoot()
                     onReturnToFavorites()
                 } else {
-                    openPortal(portal, restoreSectionType = lastSectionType, preserveSearch = true)
+                    openPortal(portal, restoreSectionType = lastSectionType, preserveSearch = true, animateOpen = false)
                 }
                 2 -> if (effectiveReturnFav) {
                     resetToRoot()
@@ -4671,7 +4699,8 @@ class StalkerController(
                         mediaType = mediaType,
                         restoreCategoryId = lastCategoryId,
                         restoreCategoryPos = if (lastCategoryPos >= 0) lastCategoryPos else effectivePos,
-                        preserveSearch = true
+                        preserveSearch = true,
+                        animateOpen = false
                     )
                 }
                 3 -> {

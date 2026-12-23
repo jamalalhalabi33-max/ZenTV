@@ -918,7 +918,8 @@ class MainActivity : FragmentActivity() {
             if (::mainContentContainer.isInitialized) {
                 beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
             }
-            restoreLastPlayedFocus()
+            cancelActiveGridAnimationsForReturn()
+            restoreLastPlayedFocus(isPlayerReturn = true)
         }
         if (currentTab == TAB_MATCHES && (matchesTickerJob == null || matchesTickerJob?.isActive == false)) {
             startMatchesAutoUpdateTicker()
@@ -1084,16 +1085,19 @@ class MainActivity : FragmentActivity() {
         cancelMatchesWork()
         stopAllSkeletons()
         if (awaitingPlayerReturn) {
-            // Release Favorites image cache & DB scratch buffers safely without mutating active RecyclerView pools
-            TvImageLoader.get(this).releaseForPlayback()
-            trimActivityMemoryCaches(fullTrim = true, keepActiveFav = true)
-            if (NetworkClients.isPoolInitialized()) {
-                Thread { NetworkClients.evictAllIfInitialized() }.apply {
-                    isDaemon = true
-                    start()
+            // Only trim aggressive caches on genuinely low-RAM devices; on normal TV/mobile keeping
+            // already-decoded visible posters avoids reload flicker/popping on channel exit.
+            if (isLowRamDevice) {
+                TvImageLoader.get(this).releaseForPlayback()
+                trimActivityMemoryCaches(fullTrim = true, keepActiveFav = true)
+                if (NetworkClients.isPoolInitialized()) {
+                    Thread { NetworkClients.evictAllIfInitialized() }.apply {
+                        isDaemon = true
+                        start()
+                    }
                 }
+                SQLiteDatabase.releaseMemory()
             }
-            SQLiteDatabase.releaseMemory()
         }
     }
 
@@ -3462,7 +3466,6 @@ class MainActivity : FragmentActivity() {
     private fun setupAdapters() {
         homeSourceAdapter = HomeSourceAdapter(
             onM3uClick = { playlist -> openPlaylist(playlist) },
-            onM3uDelete = { playlist -> deletePlaylist(playlist) },
             onM3uLongClick = { playlist -> showM3uPlaylistOptionsMenu(playlist) },
             onStalkerClick = { portal -> openStalkerPortalFromHome(portal) },
             onStalkerLongClick = { portal -> showStalkerPortalOptionsMenu(portal) }
@@ -5450,7 +5453,8 @@ class MainActivity : FragmentActivity() {
         playlist: Playlist,
         restoreCategoryPos: Int = RecyclerView.NO_POSITION,
         restoreCategoryName: String? = null,
-        preserveSearch: Boolean = false
+        preserveSearch: Boolean = false,
+        animateOpen: Boolean = true
     ) {
         if (!preserveSearch) {
             resetSearchQuerySilently()
@@ -5512,8 +5516,12 @@ class MainActivity : FragmentActivity() {
                 restoreCategoryPos = targetCatPos,
                 restoreCategoryName = targetCatName
             )
-            val isTvNow = MobileScreenHelper.isTelevisionDevice(this@MainActivity)
-            ZenMotion.animateDrillWhenReady(rvCategories, isTvNow, forward = true)
+            if (animateOpen) {
+                val isTvNow = MobileScreenHelper.isTelevisionDevice(this@MainActivity)
+                ZenMotion.animateDrillWhenReady(rvCategories, isTvNow, forward = true)
+            } else {
+                cancelActiveGridAnimationsForReturn()
+            }
         }
     }
 
@@ -6300,14 +6308,15 @@ class MainActivity : FragmentActivity() {
                     val request = Request.Builder()
                         .url(url)
                         .header("User-Agent", "ZenTV/1.0 (Android TV)")
+                        .header("Connection", "keep-alive")
                         .build()
-                    httpClient.newCall(request).execute().use { response ->
+                    com.example.data.network.NetworkClients.downloadClient.newCall(request).execute().use { response ->
                         if (!response.isSuccessful) {
                             throw Exception("HTTP ${response.code}")
                         }
                         val body = response.body ?: throw Exception("Empty response body")
                         val newId = existingPlaylistId ?: UUID.randomUUID().toString()
-                        body.byteStream().use { stream ->
+                        java.io.BufferedInputStream(body.byteStream(), 256 * 1024).use { stream ->
                             db.insertPlaylistStreaming(
                                 playlistId = newId,
                                 name = name,
@@ -6325,6 +6334,11 @@ class MainActivity : FragmentActivity() {
             } catch (e: Exception) {
                 Log.w("ZenTV", "URL playlist import failed: ${e.message}")
                 progressLoading.visibility = View.GONE
+                com.example.ui.util.ZenToast.show(
+                    this@MainActivity,
+                    e.message?.takeIf { it.isNotBlank() } ?: "Failed to add playlist URL",
+                    com.example.ui.util.ZenToast.LENGTH_LONG
+                )
             }
         }
     }
@@ -7019,7 +7033,7 @@ class MainActivity : FragmentActivity() {
                         }
                         if (updated) {
                             favoritesDirty = true
-                            Toast.makeText(this@MainActivity, R.string.fav_url_updated_toast, Toast.LENGTH_SHORT).show()
+                            com.example.ui.util.ZenToast.show(this@MainActivity, R.string.fav_url_updated_toast, com.example.ui.util.ZenToast.LENGTH_SHORT)
                             loadFavorites(
                                 focusGrid = true,
                                 restorePosition = position,
@@ -7124,7 +7138,7 @@ class MainActivity : FragmentActivity() {
                             }
                             if (updated) {
                                 invalidateFavoriteMemoryCaches(favCat.id)
-                                Toast.makeText(this@MainActivity, R.string.fav_url_updated_toast, Toast.LENGTH_SHORT).show()
+                                com.example.ui.util.ZenToast.show(this@MainActivity, R.string.fav_url_updated_toast, com.example.ui.util.ZenToast.LENGTH_SHORT)
                                 displayCachedM3uFavoriteCategory(
                                     favCat = favCat,
                                     focusGrid = true,
@@ -7147,7 +7161,7 @@ class MainActivity : FragmentActivity() {
                                 }
                                 if (moved) {
                                     invalidateFavoriteMemoryCaches(favCat.id)
-                                    Toast.makeText(this@MainActivity, R.string.fav_moved_out_toast, Toast.LENGTH_SHORT).show()
+                                    com.example.ui.util.ZenToast.show(this@MainActivity, R.string.fav_moved_out_toast, com.example.ui.util.ZenToast.LENGTH_SHORT)
                                     displayCachedM3uFavoriteCategory(
                                         favCat = favCat,
                                         focusGrid = true,
@@ -7356,7 +7370,7 @@ class MainActivity : FragmentActivity() {
                             }
                             if (updated) {
                                 invalidateFavoriteMemoryCaches()
-                                Toast.makeText(this@MainActivity, R.string.fav_url_updated_toast, Toast.LENGTH_SHORT).show()
+                                com.example.ui.util.ZenToast.show(this@MainActivity, R.string.fav_url_updated_toast, com.example.ui.util.ZenToast.LENGTH_SHORT)
                                 loadFavorites(
                                     focusGrid = true,
                                     restorePosition = position,
@@ -7454,15 +7468,15 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }
-            Toast.makeText(
+            com.example.ui.util.ZenToast.show(
                 this@MainActivity,
                 if (removedCount > 0) {
                     getString(R.string.fav_removed_4k_8k_toast, removedCount)
                 } else {
                     getString(R.string.fav_no_4k_8k_toast)
                 },
-                Toast.LENGTH_SHORT
-            ).show()
+                com.example.ui.util.ZenToast.LENGTH_SHORT
+            )
             if (removedCount > 0) {
                 invalidateFavoriteMemoryCaches(favCat.id)
                 loadFavorites(focusGrid = true, restoreChannelId = favCat.id)
@@ -7487,15 +7501,15 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             }
-            Toast.makeText(
+            com.example.ui.util.ZenToast.show(
                 this@MainActivity,
                 if (removedCount > 0) {
                     getString(R.string.fav_removed_4k_8k_toast, removedCount)
                 } else {
                     getString(R.string.fav_no_4k_8k_toast)
                 },
-                Toast.LENGTH_SHORT
-            ).show()
+                com.example.ui.util.ZenToast.LENGTH_SHORT
+            )
             if (removedCount > 0) {
                 stalkerController.invalidateMemoryCaches(portalId = fav.portalId, favCatId = fav.id)
                 invalidateFavoriteMemoryCaches()
@@ -7557,11 +7571,11 @@ class MainActivity : FragmentActivity() {
                         db.addM3uChannelToFavoriteCategory(dest.favCategoryId, channel)
                     }
                     if (addRes.alreadyExists) {
-                        Toast.makeText(
+                        com.example.ui.util.ZenToast.show(
                             this@MainActivity,
                             getString(R.string.fav_already_in_category_toast, dest.title),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                            com.example.ui.util.ZenToast.LENGTH_SHORT
+                        )
                         return@launch
                     }
                     if (addRes.added) {
@@ -7569,11 +7583,11 @@ class MainActivity : FragmentActivity() {
                             stalkerController.invalidateMemoryCaches(favCatId = dest.favCategoryId)
                         }
                         invalidateFavoriteMemoryCaches(dest.favCategoryId)
-                        Toast.makeText(
+                        com.example.ui.util.ZenToast.show(
                             this@MainActivity,
                             getString(R.string.fav_added_to_category_toast, dest.title),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                            com.example.ui.util.ZenToast.LENGTH_SHORT
+                        )
                         val loader = TvImageLoader.get(this@MainActivity)
                         loader.cacheFavoriteLogo(this@MainActivity, addRes.logoUrl)
                         lifecycleScope.launch(Dispatchers.IO) {
@@ -7953,11 +7967,11 @@ class MainActivity : FragmentActivity() {
                         if (isFinishing || isDestroyed) return@launch
                         progressLoading.visibility = View.GONE
                         if (resolved == null) {
-                            android.widget.Toast.makeText(
+                            com.example.ui.util.ZenToast.show(
                                 this@MainActivity,
                                 R.string.channel_open_timeout_toast,
-                                android.widget.Toast.LENGTH_SHORT
-                            ).show()
+                                com.example.ui.util.ZenToast.LENGTH_SHORT
+                            )
                             return@launch
                         }
                         val intent = settingsManager.buildStreamIntent(
@@ -8054,11 +8068,11 @@ class MainActivity : FragmentActivity() {
                                 portalCancel.cancel()
                                 com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
                                 if (timedOut) {
-                                    android.widget.Toast.makeText(
+                                    com.example.ui.util.ZenToast.show(
                                         this@MainActivity,
                                         R.string.channel_open_timeout_toast,
-                                        android.widget.Toast.LENGTH_SHORT
-                                    ).show()
+                                        com.example.ui.util.ZenToast.LENGTH_SHORT
+                                    )
                                 } else {
                                     launchDefaultMatch(match, position)
                                 }
@@ -8204,11 +8218,11 @@ class MainActivity : FragmentActivity() {
             recorder.startLogging(applicationContext)
             playerAdapter.updateLoggingState(true)
             lastRenderedSettingsKey = buildCurrentSettingsKey()
-            android.widget.Toast.makeText(
+            com.example.ui.util.ZenToast.show(
                 this,
                 getString(R.string.setting_logging_started_toast),
-                android.widget.Toast.LENGTH_SHORT
-            ).show()
+                com.example.ui.util.ZenToast.LENGTH_SHORT
+            )
             return
         }
         playerAdapter.updateLoggingState(false)
@@ -8231,7 +8245,7 @@ class MainActivity : FragmentActivity() {
                     result.errorMessage ?: "Unknown error"
                 )
             }
-            android.widget.Toast.makeText(this@MainActivity, msg, android.widget.Toast.LENGTH_LONG).show()
+            com.example.ui.util.ZenToast.show(this@MainActivity, msg, com.example.ui.util.ZenToast.LENGTH_LONG)
         }
     }
 
@@ -8428,11 +8442,11 @@ class MainActivity : FragmentActivity() {
                 if (isFinishing || isDestroyed) return@launch
                 progressLoading.visibility = View.GONE
                 if (resolved == null) {
-                    android.widget.Toast.makeText(
+                    com.example.ui.util.ZenToast.show(
                         this@MainActivity,
                         R.string.channel_open_timeout_toast,
-                        android.widget.Toast.LENGTH_SHORT
-                    ).show()
+                        com.example.ui.util.ZenToast.LENGTH_SHORT
+                    )
                     return@launch
                 }
                 launchChannelIntent(
@@ -8866,7 +8880,8 @@ class MainActivity : FragmentActivity() {
                     playlist = playlist,
                     restoreCategoryPos = lastSelectedCategoryPos,
                     restoreCategoryName = lastSelectedCategoryName,
-                    preserveSearch = savedSearch.isNotEmpty()
+                    preserveSearch = savedSearch.isNotEmpty(),
+                    animateOpen = false
                 )
             } else {
                 val restoredFavCat = if (restoredShowingFavCatId != null) {
@@ -8889,12 +8904,14 @@ class MainActivity : FragmentActivity() {
                 rvChannels.visibility = View.VISIBLE
                 layoutPlaylistEmpty.visibility = View.GONE
                 updateContentTopBar()
+                cancelActiveGridAnimationsForReturn()
                 if (restoredFavCat != null) {
                     displayCachedM3uFavoriteCategory(
                         favCat = restoredFavCat,
                         focusGrid = true,
                         restorePosition = channelPos,
-                        restoreChannelId = channelId
+                        restoreChannelId = channelId,
+                        animateOpen = false
                     )
                 } else {
                     loadChannelsForActiveSelection(
@@ -8908,10 +8925,35 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun restoreLastPlayedFocus() {
+    private fun cancelActiveGridAnimationsForReturn() {
+        val activeRv = when {
+            currentTab == TAB_MATCHES -> rvMatches
+            currentTab == TAB_FAVORITES -> rvFavorites
+            currentTab == TAB_HOME && homeMode == HomeMode.STALKER -> rvStalker
+            currentTab == TAB_HOME && browseLevel == 2 -> rvChannels
+            currentTab == TAB_HOME && browseLevel == 1 -> rvCategories
+            else -> rvPlaylists
+        }
+        ZenMotion.cancelPendingPreDrawAnim(activeRv)
+        ZenMotion.cancelViewZeroScale(activeRv)
+        activeRv.animate().cancel()
+        activeRv.translationX = 0f
+        activeRv.translationY = 0f
+        activeRv.scaleX = 1f
+        activeRv.scaleY = 1f
+        activeRv.alpha = 1f
+        activeRv.itemAnimator = null
+    }
+
+    private fun restoreLastPlayedFocus(isPlayerReturn: Boolean = false) {
         val targetId = lastPlayedChannelId
         if (lastPlayedInMatches && currentTab == TAB_MATCHES) {
-            loadTodayMatches(focusGrid = true, restorePosition = lastPlayedMatchPos)
+            if (isPlayerReturn && matchesAdapter.itemCount > 0) {
+                val safePos = lastPlayedMatchPos.coerceIn(0, matchesAdapter.itemCount - 1)
+                scrollToPositionAndFocus(rvMatches, safePos)
+            } else {
+                loadTodayMatches(focusGrid = true, restorePosition = lastPlayedMatchPos)
+            }
         } else if (currentTab == TAB_HOME && homeMode == HomeMode.STALKER && rvStalker.visibility == View.VISIBLE &&
             (lastPlayedInStalker || stalkerController.returnToFavoritesOnBack)
         ) {
@@ -8965,26 +9007,52 @@ class MainActivity : FragmentActivity() {
             }
         }
         rv.scrollToPosition(position)
-        rv.post {
+        val tryFocusAndUnlock: (Boolean) -> Boolean = { allowFallback ->
             if (isFinishing || isDestroyed || !rv.isAttachedToWindow) {
                 endContentFocusLock()
-                return@post
-            }
-            val holder = rv.findViewHolderForAdapterPosition(position)
-            if (holder != null) {
-                holder.itemView.requestFocus()
-                endContentFocusLock()
+                true
             } else {
-                rv.layoutManager?.scrollToPosition(position)
-                rv.post {
-                    if (isFinishing || isDestroyed || !rv.isAttachedToWindow) {
+                val holder = rv.findViewHolderForAdapterPosition(position)
+                val targetView = holder?.itemView
+                if (targetView != null && targetView.isFocusable) {
+                    val focused = targetView.hasFocus() || targetView.requestFocus()
+                    if (focused || allowFallback) {
+                        if (!focused) rv.requestFocus()
                         endContentFocusLock()
-                        return@post
+                        true
+                    } else {
+                        false
                     }
-                    rv.findViewHolderForAdapterPosition(position)?.itemView?.requestFocus() ?: rv.requestFocus()
+                } else if (allowFallback) {
+                    rv.requestFocus()
                     endContentFocusLock()
+                    true
+                } else {
+                    false
                 }
             }
+        }
+        rv.post {
+            if (tryFocusAndUnlock(false)) return@post
+            rv.layoutManager?.scrollToPosition(position)
+            var finished = false
+            lateinit var layoutListener: View.OnLayoutChangeListener
+            val timeoutRunnable = Runnable {
+                if (finished) return@Runnable
+                finished = true
+                rv.removeOnLayoutChangeListener(layoutListener)
+                tryFocusAndUnlock(true)
+            }
+            layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (finished) return@OnLayoutChangeListener
+                if (tryFocusAndUnlock(false)) {
+                    finished = true
+                    rv.removeOnLayoutChangeListener(layoutListener)
+                    rv.removeCallbacks(timeoutRunnable)
+                }
+            }
+            rv.addOnLayoutChangeListener(layoutListener)
+            rv.postDelayed(timeoutRunnable, 220L)
         }
     }
 

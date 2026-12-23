@@ -4,7 +4,6 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageButton
 import android.widget.TextView
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
@@ -28,7 +27,6 @@ sealed class HomeSourceItem {
 
 class HomeSourceAdapter(
     private val onM3uClick: (Playlist) -> Unit,
-    private val onM3uDelete: (Playlist) -> Unit,
     private val onM3uLongClick: (Playlist) -> Unit,
     private val onStalkerClick: (StalkerPortal) -> Unit,
     private val onStalkerLongClick: (StalkerPortal) -> Unit
@@ -82,16 +80,12 @@ class HomeSourceAdapter(
 
     inner class M3uPlaylistViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val tvName: TextView = itemView.findViewById(R.id.tv_playlist_name)
-        private val btnDelete: ImageButton = itemView.findViewById(R.id.btn_delete_playlist)
         private var boundPlaylist: Playlist? = null
         private var lastBoundName: String? = null
 
         init {
             FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(itemView, pressScale = 0.97f)
-            FocusUtils.applyFocusHighlight(btnDelete, scale = 1.0f, elevationDp = 0f)
-            FocusUtils.applyPressFeedback(btnDelete, pressScale = 0.90f)
-            FocusUtils.applyDpadPressFeedback(btnDelete, pressFactor = 0.90f)
 
             itemView.setOnClickListener { boundPlaylist?.let(onM3uClick) }
             itemView.setOnLongClickListener {
@@ -110,7 +104,6 @@ class HomeSourceAdapter(
                 }
                 false
             }
-            btnDelete.setOnClickListener { boundPlaylist?.let(onM3uDelete) }
         }
 
         fun bind(playlist: Playlist) {

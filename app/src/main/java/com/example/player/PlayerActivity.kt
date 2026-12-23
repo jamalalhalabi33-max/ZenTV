@@ -416,11 +416,11 @@ class PlayerActivity : AppCompatActivity() {
                         Log.w(tag, "Match playback error: $msg")
                         if (!isFinishing && !isDestroyed) {
                             controller.setConnecting(false)
-                            android.widget.Toast.makeText(
+                            com.example.ui.util.ZenToast.show(
                                 this,
                                 msg.ifBlank { "Unable to play this match server." },
-                                android.widget.Toast.LENGTH_LONG
-                            ).show()
+                                com.example.ui.util.ZenToast.LENGTH_LONG
+                            )
                         }
                     }
                 ).also { createdEngine ->
@@ -477,11 +477,11 @@ class PlayerActivity : AppCompatActivity() {
                             ?: "No playable stream servers found for this match."
                         Log.w(tag, "Match resolve returned 0 servers for $watchUrl: $reason")
                         controller.setConnecting(false)
-                        android.widget.Toast.makeText(
+                        com.example.ui.util.ZenToast.show(
                             this@PlayerActivity,
                             reason,
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
+                            com.example.ui.util.ZenToast.LENGTH_LONG
+                        )
                     } else {
                         resolvedMatchServers = result.servers
                         activeMatchServerIdx = 0
@@ -506,12 +506,12 @@ class PlayerActivity : AppCompatActivity() {
                     Log.w(tag, "Match resolve failed for $watchUrl", t)
                     if (!isFinishing && !isDestroyed) {
                         controller.setConnecting(false)
-                        android.widget.Toast.makeText(
+                        com.example.ui.util.ZenToast.show(
                             this@PlayerActivity,
                             t.localizedMessage?.takeIf { it.isNotBlank() }
                                 ?: "Failed to load match streams.",
-                            android.widget.Toast.LENGTH_LONG
-                        ).show()
+                            com.example.ui.util.ZenToast.LENGTH_LONG
+                        )
                     }
                 }
             }
@@ -636,8 +636,9 @@ class PlayerActivity : AppCompatActivity() {
                         FrameLayout.LayoutParams.MATCH_PARENT
                     )
                     setBackgroundColor(Color.BLACK)
-                    isFocusable = true
-                    isFocusableInTouchMode = true
+                    descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    isFocusable = false
+                    isFocusableInTouchMode = false
                     keepScreenOn = true
                     useController = false
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
@@ -732,7 +733,7 @@ class PlayerActivity : AppCompatActivity() {
                                 val freshHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
                                     portal = updatedPortal,
                                     streamUrl = freshUrl,
-                                    includeLiveSessionAuth = false
+                                    includeLiveSessionAuth = StalkerPortalClient.isPlayPhpEndpoint(freshUrl)
                                 )
                                 activeStalkerContext = currentCtx.copy(
                                     endpointUrl = updatedPortal.endpointUrl,
@@ -1152,11 +1153,11 @@ class PlayerActivity : AppCompatActivity() {
                 start()
             }
         }
-        android.widget.Toast.makeText(
+        com.example.ui.util.ZenToast.show(
             this,
             R.string.channel_open_timeout_toast,
-            android.widget.Toast.LENGTH_SHORT
-        ).show()
+            com.example.ui.util.ZenToast.LENGTH_SHORT
+        )
         closeAndFinishPlayer()
     }
 

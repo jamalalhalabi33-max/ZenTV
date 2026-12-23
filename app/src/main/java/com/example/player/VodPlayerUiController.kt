@@ -35,6 +35,7 @@ import com.example.ai.TimedSubtitleCue
 import com.example.ui.util.ArabicTypography
 import com.example.ui.util.MobileScreenHelper
 import com.example.ui.util.ZenMotion
+import com.example.ui.util.ZenToast
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -116,6 +117,11 @@ class VodPlayerUiController(
     init {
         legacyErrorOverlay.visibility = View.GONE
         btnDecoder.visibility = View.GONE
+        controllerRoot.isFocusable = false
+        controllerRoot.isFocusableInTouchMode = false
+        hudGroup.isClickable = false
+        hudGroup.isFocusable = false
+        makePlayerViewNonFocusable(playerView)
         ArabicTypography.setText(tvTitle, streamTitle.ifBlank { activity.getString(R.string.app_name) }, bold = true)
         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
         configureSubtitleViewAppearance(aiSubtitleView)
@@ -224,8 +230,44 @@ class VodPlayerUiController(
         subView.setApplyEmbeddedStyles(false)
     }
 
+    private fun makePlayerViewNonFocusable(pv: PlayerView) {
+        pv.isFocusable = false
+        pv.isFocusableInTouchMode = false
+        (pv as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+    }
+
+    private fun isFocusInsideHud(): Boolean {
+        val focused = activity.currentFocus ?: activity.window?.decorView?.findFocus() ?: return false
+        var cur: View? = focused
+        while (cur != null) {
+            if (cur === hudGroup) return cur.isShown
+            cur = cur.parent as? View
+        }
+        return false
+    }
+
+    private fun focusDefaultHudControl(): Boolean {
+        val candidates = arrayOf(btnPlayPause, btnRew, btnFfwd, timeBar, btnBack, btnSoundtrack, btnSubtitles, btnTranslate)
+        for (v in candidates) {
+            if (v.visibility == View.VISIBLE && v.isEnabled && v.isFocusable) {
+                if (v.requestFocus()) return true
+            }
+        }
+        return false
+    }
+
+    private fun ensureHudFocusOnTv(forcePlayPause: Boolean) {
+        val isTvOrLandscape = MobileScreenHelper.isTelevisionDevice(activity) || !MobileScreenHelper.isPortrait(activity)
+        if (!isTvOrLandscape) return
+        if (!isHudVisible || hudGroup.visibility != View.VISIBLE) return
+        if (forcePlayPause || !isFocusInsideHud()) {
+            focusDefaultHudControl()
+        }
+    }
+
     fun updatePlayerView(newPlayerView: PlayerView) {
         this.playerView = newPlayerView
+        makePlayerViewNonFocusable(newPlayerView)
         newPlayerView.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
         configureSubtitleViewAppearance(newPlayerView.subtitleView)
         newPlayerView.subtitleView?.visibility = View.GONE
@@ -243,12 +285,23 @@ class VodPlayerUiController(
         p?.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePlayPauseIcon()
-                if (isPlaying) resetHideTimer() else showController(focusPlayPause = false)
+                if (isPlaying) {
+                    resetHideTimer()
+                } else {
+                    // Always place focus onto a real HUD button when playback pauses/stalls on TV
+                    showController(focusPlayPause = true)
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     pendingSeekTargetMs = null
+                } else if (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_ENDED) {
+                    if (playbackState == Player.STATE_ENDED) {
+                        showController(focusPlayPause = true)
+                    } else if (isControllerVisible()) {
+                        ensureHudFocusOnTv(forcePlayPause = false)
+                    }
                 }
                 updatePlayPauseIcon()
                 updateProgressAndTime()
@@ -332,35 +385,40 @@ class VodPlayerUiController(
         isHudVisible = true
         hudGroup.animate().cancel()
         ZenMotion.cancelViewZeroScale(hudGroup)
+        val shouldFocus = focusPlayPause || !isFocusInsideHud()
         if (hudGroup.isLaidOut) {
             if (hudGroup.visibility != View.VISIBLE) {
                 hudGroup.alpha = 0f
                 hudGroup.visibility = View.VISIBLE
             }
+            // Request focus immediately so rapid D-pad presses never hit a dead surface mid-fade
+            if (shouldFocus) {
+                ensureHudFocusOnTv(forcePlayPause = focusPlayPause)
+            }
             if (ValueAnimator.areAnimatorsEnabled()) {
                 hudGroup.animate()
                     .alpha(1f)
-                    .setDuration(200L)
+                    .setDuration(180L)
                     .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
                     .withEndAction {
                         hudGroup.alpha = 1f
-                        if (focusPlayPause && (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))) {
-                            btnPlayPause.requestFocus()
+                        if (shouldFocus) {
+                            ensureHudFocusOnTv(forcePlayPause = focusPlayPause)
                         }
                     }
                     .start()
             } else {
                 val startAlpha = hudGroup.alpha
                 val anim = ZenMotion.animateZeroScale(
-                    durationMs = 200L,
+                    durationMs = 180L,
                     interpolator = ZenMotion.EASE_OUT_INTERPOLATOR,
                     onUpdate = { _, p ->
                         hudGroup.alpha = startAlpha + (1f - startAlpha) * p
                     },
                     onEnd = {
                         hudGroup.alpha = 1f
-                        if (focusPlayPause && (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))) {
-                            btnPlayPause.requestFocus()
+                        if (shouldFocus) {
+                            ensureHudFocusOnTv(forcePlayPause = focusPlayPause)
                         }
                     }
                 )
@@ -369,8 +427,8 @@ class VodPlayerUiController(
         } else {
             hudGroup.alpha = 1f
             hudGroup.visibility = View.VISIBLE
-            if (focusPlayPause && (!MobileScreenHelper.isPortrait(activity) || MobileScreenHelper.isTelevisionDevice(activity))) {
-                btnPlayPause.requestFocus()
+            if (shouldFocus) {
+                ensureHudFocusOnTv(forcePlayPause = focusPlayPause)
             }
         }
         resetHideTimer()
@@ -469,19 +527,27 @@ class VodPlayerUiController(
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (!isControllerVisible()) {
                         performRelativeSeek(-10_000L)
-                        showController(focusPlayPause = false)
+                        showController(focusPlayPause = true)
                         return true
                     }
                     resetHideTimer()
+                    if (!isFocusInsideHud()) {
+                        focusDefaultHudControl()
+                        return true
+                    }
                     return false
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     if (!isControllerVisible()) {
                         performRelativeSeek(10_000L)
-                        showController(focusPlayPause = false)
+                        showController(focusPlayPause = true)
                         return true
                     }
                     resetHideTimer()
+                    if (!isFocusInsideHud()) {
+                        focusDefaultHudControl()
+                        return true
+                    }
                     return false
                 }
                 KeyEvent.KEYCODE_DPAD_UP,
@@ -494,6 +560,10 @@ class VodPlayerUiController(
                         return true
                     }
                     resetHideTimer()
+                    if (!isFocusInsideHud()) {
+                        focusDefaultHudControl()
+                        return true
+                    }
                     return false
                 }
             }
@@ -502,14 +572,18 @@ class VodPlayerUiController(
     }
 
     /**
-     * Shows a clean native Obsidian Gold error dialog with a single Dismiss button
-     * without ever crashing or closing PlayerActivity.
+     * Shows a consistent Obsidian Gold in-app error notification without ever crashing
+     * or blocking D-pad navigation inside PlayerActivity.
      */
-    @Suppress("UNUSED_PARAMETER")
     fun showErrorDialog(message: String) {
         runCatching { activeErrorDialog?.dismiss() }
         activeErrorDialog = null
         isDialogOpen = false
+        showController(focusPlayPause = true)
+        val clean = message.trim()
+        if (clean.isNotEmpty()) {
+            ZenToast.show(activity, clean, ZenToast.LENGTH_LONG)
+        }
     }
 
     fun getCurrentErrorDialog(): AlertDialog? = activeErrorDialog

@@ -129,6 +129,23 @@ class VodExoPlayerEngine(
     private var isRefreshingSource: Boolean = false
     private var lastReadyAtMs: Long = 0L
     private var isReleased: Boolean = false
+    private var vodStreamProxy: VodStreamProxy? = null
+    private var sessionOkHttpClient: OkHttpClient? = null
+    private var lastRawStreamUri: Uri? = null
+
+    private val sessionCookieJar = object : okhttp3.CookieJar {
+        private val store = ConcurrentHashMap<String, List<okhttp3.Cookie>>()
+        override fun saveFromResponse(url: okhttp3.HttpUrl, cookies: List<okhttp3.Cookie>) {
+            if (cookies.isNotEmpty()) {
+                store[url.host.lowercase(Locale.US)] = cookies
+            }
+        }
+
+        override fun loadForRequest(url: okhttp3.HttpUrl): List<okhttp3.Cookie> =
+            store[url.host.lowercase(Locale.US)] ?: emptyList()
+
+        fun clear() = store.clear()
+    }
 
     val subtitleHttpClient: OkHttpClient by lazy {
         sharedSubtitleOkHttpClient
@@ -149,6 +166,8 @@ class VodExoPlayerEngine(
             .build()
 
         val vodOkHttp = sharedVodOkHttpClient.newBuilder()
+            .cookieJar(sessionCookieJar)
+            .connectionPool(okhttp3.ConnectionPool(2, 10, java.util.concurrent.TimeUnit.SECONDS))
             .addInterceptor { chain ->
                 val override = dynamicHeaderOverride
                 val req = if (override != null && override.isNotEmpty()) {
@@ -168,6 +187,7 @@ class VodExoPlayerEngine(
                 resp
             }
             .build()
+        sessionOkHttpClient = vodOkHttp
 
         val httpDataSourceFactory = OkHttpDataSource.Factory(vodOkHttp)
             .setUserAgent(userAgent)
@@ -187,6 +207,14 @@ class VodExoPlayerEngine(
 
         val vodLoadErrorPolicy = object : DefaultLoadErrorHandlingPolicy(MAX_VOD_LOAD_RETRIES) {
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                val cause = loadErrorInfo.exception
+                if (cause is HttpDataSource.InvalidResponseCodeException &&
+                    VodStreamProxy.isRecoverableVodHttpStatus(cause.responseCode)
+                ) {
+                    // Never hammer a dead 401/403/404/410/456/458/461/462 URL with blind retries;
+                    // escalate immediately to handleVodError() for header fallback / create_link refresh.
+                    return C.TIME_UNSET
+                }
                 val base = super.getRetryDelayMsFor(loadErrorInfo)
                 if (base == C.TIME_UNSET) return C.TIME_UNSET
                 return (250L * loadErrorInfo.errorCount.coerceAtLeast(1)).coerceAtMost(2_500L)
@@ -462,8 +490,14 @@ class VodExoPlayerEngine(
         }.getOrDefault(lastValidPosMs).coerceAtLeast(0L)
         lastValidPosMs = resumePos
 
-        // If clean browser headers were rejected with 401/403, retry once with the original portal headers
-        if ((httpCode == 401 || httpCode == 403) &&
+        if (httpCode != null && VodStreamProxy.isRecoverableVodHttpStatus(httpCode)) {
+            runCatching { sessionOkHttpClient?.connectionPool?.evictAll() }
+            sessionCookieJar.clear()
+        }
+
+        // If clean browser headers were rejected with 401/403/456/458/461/462, retry once with original portal headers
+        if (httpCode != null &&
+            (httpCode == 401 || httpCode == 403 || httpCode == 456 || httpCode == 458 || httpCode == 461 || httpCode == 462) &&
             !usePortalHeaders &&
             !portalHeaderFallbackTried &&
             !recoveryTriggered &&
@@ -488,7 +522,7 @@ class VodExoPlayerEngine(
             return
         }
 
-        val isExpiredOrDeniedHttp = httpCode == 401 || httpCode == 403 || httpCode == 404 || httpCode == 410
+        val isExpiredOrDeniedHttp = httpCode != null && VodStreamProxy.isRecoverableVodHttpStatus(httpCode)
         if (isExpiredOrDeniedHttp && attemptVodSourceRefresh(exo, resumePos, error, "HTTP $httpCode")) {
             return
         }
@@ -593,14 +627,28 @@ class VodExoPlayerEngine(
         val item = currentMediaItem
         if (isTransientIo && item != null && ioRetryCount < MAX_TRANSIENT_IO_RETRIES) {
             ioRetryCount++
+            runCatching { sessionOkHttpClient?.connectionPool?.evictAll() }
+            // Reuse the post-redirect resolved CDN URL when retrying directly so single-use play_token URLs
+            // are never hammered twice.
+            val retryItem = if (vodStreamProxy == null) {
+                val resolved = latestStreamMetadata?.resolvedUrl
+                val orig = lastRawStreamUri?.toString()
+                if (!resolved.isNullOrBlank() && resolved != orig && (resolved.startsWith("http://") || resolved.startsWith("https://"))) {
+                    buildMediaItemDirect(Uri.parse(resolved))
+                } else {
+                    item
+                }
+            } else {
+                item
+            }
             Log.i(tag, "Retrying VOD stream after transient error (#$ioRetryCount, http=$httpCode) at ${resumePos}ms")
             handler.postDelayed({
                 if (player == exo && !isReleased) {
                     runCatching {
                         if (resumePos > 0L) {
-                            exo.setMediaItem(item, resumePos)
+                            exo.setMediaItem(retryItem, resumePos)
                         } else {
-                            exo.setMediaItem(item)
+                            exo.setMediaItem(retryItem)
                         }
                         exo.prepare()
                         exo.playWhenReady = true
@@ -683,10 +731,49 @@ class VodExoPlayerEngine(
     }
 
     fun buildMediaItem(uri: Uri): MediaItem {
-        currentStreamUri = uri
+        lastRawStreamUri = uri
         latestStreamMetadata = null
+        val scheme = uri.scheme?.lowercase(Locale.US)
+        val host = uri.host?.lowercase(Locale.US)
+        val shouldProxy = (scheme == "http" || scheme == "https") &&
+            !host.isNullOrBlank() &&
+            host != "127.0.0.1" &&
+            host != "localhost" &&
+            !isReleased
+
+        val playbackUri = if (shouldProxy) {
+            vodStreamProxy?.stop()
+            val proxy = VodStreamProxy(
+                initialUrl = uri.toString(),
+                initialHeaders = sanitizedHeaders,
+                preferOriginalHeaders = usePortalHeaders,
+                onRefreshSource = onRefreshVodSource?.let { refresher ->
+                    {
+                        kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                            refresher.invoke()?.let { (u, h) -> u.toString() to h }
+                        }
+                    }
+                }
+            )
+            val proxiedUri = proxy.start()
+            if (proxiedUri != null) {
+                vodStreamProxy = proxy
+                proxiedUri
+            } else {
+                vodStreamProxy = null
+                uri
+            }
+        } else {
+            uri
+        }
+
+        currentStreamUri = playbackUri
         uri.host?.let { FastDns.prewarm(it) }
-        val uriStr = uri.toString().lowercase(Locale.US)
+        return buildMediaItemDirect(playbackUri, originalHintUri = uri)
+    }
+
+    private fun buildMediaItemDirect(uri: Uri, originalHintUri: Uri = uri): MediaItem {
+        val uriStr = originalHintUri.toString().lowercase(Locale.US)
         val builder = MediaItem.Builder().setUri(uri)
         when {
             uriStr.endsWith(".m3u8") ||
@@ -873,6 +960,11 @@ class VodExoPlayerEngine(
     fun release() {
         isReleased = true
         handler.removeCallbacksAndMessages(null)
+        vodStreamProxy?.stop()
+        vodStreamProxy = null
+        runCatching { sessionOkHttpClient?.connectionPool?.evictAll() }
+        sessionOkHttpClient = null
+        sessionCookieJar.clear()
         runCatching { player?.release() }
         player = null
         currentMediaItem = null

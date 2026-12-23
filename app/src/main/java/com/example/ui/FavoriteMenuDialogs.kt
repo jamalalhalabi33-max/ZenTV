@@ -37,16 +37,16 @@ internal object FavoriteMenuDialogs {
                 cleaned.startsWith("mms://", ignoreCase = true)
             )
         if (!isPlayable) {
-            Toast.makeText(context, R.string.fav_copy_link_unavailable, Toast.LENGTH_SHORT).show()
+            com.example.ui.util.ZenToast.show(context, R.string.fav_copy_link_unavailable, com.example.ui.util.ZenToast.LENGTH_SHORT)
             return
         }
         val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
         if (cm == null) {
-            Toast.makeText(context, R.string.fav_copy_link_unavailable, Toast.LENGTH_SHORT).show()
+            com.example.ui.util.ZenToast.show(context, R.string.fav_copy_link_unavailable, com.example.ui.util.ZenToast.LENGTH_SHORT)
             return
         }
         cm.setPrimaryClip(android.content.ClipData.newPlainText("Channel Link", cleaned))
-        Toast.makeText(context, R.string.fav_copy_link_success, Toast.LENGTH_SHORT).show()
+        com.example.ui.util.ZenToast.show(context, R.string.fav_copy_link_success, com.example.ui.util.ZenToast.LENGTH_SHORT)
     }
 
     fun showOptionsMenu(
@@ -753,7 +753,7 @@ internal object FavoriteMenuDialogs {
         val submit = {
             val parsed = FavoriteCategoryPalette.parseCustomHexColor(etHex.text.toString())
             if (parsed == null) {
-                Toast.makeText(activity, R.string.fav_hex_invalid, Toast.LENGTH_SHORT).show()
+                com.example.ui.util.ZenToast.show(activity, R.string.fav_hex_invalid, com.example.ui.util.ZenToast.LENGTH_SHORT)
             } else {
                 val key = FavoriteCategoryPalette.formatHexKey(parsed)
                 dialog.dismiss()
@@ -1000,7 +1000,7 @@ internal object FavoriteMenuDialogs {
         onSelect: (com.example.data.db.FavoriteCategoryDestination) -> Unit
     ) {
         if (destinations.isEmpty()) {
-            Toast.makeText(activity, R.string.fav_add_category_empty, Toast.LENGTH_LONG).show()
+            com.example.ui.util.ZenToast.show(activity, R.string.fav_add_category_empty, com.example.ui.util.ZenToast.LENGTH_LONG)
             return
         }
         showCategoryPickerDialog(
@@ -1020,7 +1020,7 @@ internal object FavoriteMenuDialogs {
         onSelect: (com.example.data.db.FavoriteCategoryDestination) -> Unit
     ) {
         if (destinations.isEmpty() && onMoveOut == null) {
-            Toast.makeText(activity, R.string.fav_move_no_other_categories, Toast.LENGTH_SHORT).show()
+            com.example.ui.util.ZenToast.show(activity, R.string.fav_move_no_other_categories, com.example.ui.util.ZenToast.LENGTH_SHORT)
             return
         }
         showCategoryPickerDialog(
@@ -1478,7 +1478,7 @@ internal object FavoriteMenuDialogs {
                 .cleanCommandPrefix(etUrl.text.toString())
                 .trim()
             if (!com.example.data.db.ZenDatabaseHelper.isPlayableStreamUrl(cleaned)) {
-                Toast.makeText(activity, R.string.fav_url_invalid, Toast.LENGTH_SHORT).show()
+                com.example.ui.util.ZenToast.show(activity, R.string.fav_url_invalid, com.example.ui.util.ZenToast.LENGTH_SHORT)
             } else {
                 dialog.dismiss()
                 onSaveStreamUrl(cleaned)
@@ -1633,7 +1633,7 @@ internal object FavoriteMenuDialogs {
             val raw = etUrl.text.toString()
             val normalized = TvImageLoader.normalizeImageUrl(raw)
             if (normalized == null || !loader.isSupportedImageUrl(normalized)) {
-                Toast.makeText(activity, R.string.fav_image_invalid_url, Toast.LENGTH_SHORT).show()
+                com.example.ui.util.ZenToast.show(activity, R.string.fav_image_invalid_url, com.example.ui.util.ZenToast.LENGTH_SHORT)
             } else {
                 onSaveImageUrl(normalized)
                 dialog.dismiss()
