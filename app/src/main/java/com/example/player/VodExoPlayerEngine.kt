@@ -1116,16 +1116,16 @@ class VodExoPlayerEngine(
     companion object {
         const val VOD_MIN_BUFFER_MS = 30_000
         const val VOD_MAX_BUFFER_MS = 60_000
-        const val VOD_PLAYBACK_START_BUFFER_MS = 1_500
-        const val VOD_PLAYBACK_REBUFFER_MS = 2_500
+        const val VOD_PLAYBACK_START_BUFFER_MS = 1_000
+        const val VOD_PLAYBACK_REBUFFER_MS = 1_500
         const val VOD_TARGET_BUFFER_BYTES = 48 * 1024 * 1024
         const val VOD_BACK_BUFFER_MS = 10_000
         const val VOD_PRIORITIZE_TIME_OVER_SIZE = true
 
         const val LOW_RAM_MIN_BUFFER_MS = 12_000
         const val LOW_RAM_MAX_BUFFER_MS = 60_000
-        const val LOW_RAM_PLAYBACK_START_BUFFER_MS = 1_500
-        const val LOW_RAM_PLAYBACK_REBUFFER_MS = 2_500
+        const val LOW_RAM_PLAYBACK_START_BUFFER_MS = 1_000
+        const val LOW_RAM_PLAYBACK_REBUFFER_MS = 1_500
         const val LOW_RAM_TARGET_BUFFER_BYTES = 16 * 1024 * 1024
         const val LOW_RAM_BACK_BUFFER_MS = 5_000
 

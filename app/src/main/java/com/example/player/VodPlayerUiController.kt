@@ -3,6 +3,8 @@ package com.example.player
 import android.animation.ValueAnimator
 import android.graphics.Color
 import android.graphics.Typeface
+import android.util.TypedValue
+import androidx.core.content.res.ResourcesCompat
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -89,6 +91,17 @@ class VodPlayerUiController(
     private var lastKnownDurationMs: Long = 0L
     private var pendingSeekTargetMs: Long? = null
     private var pendingSeekSetAtMs: Long = 0L
+    private var pendingDispatchedSeekMs: Long? = null
+    private var lastSubtitleWasArabic: Boolean = false
+
+    private val dispatchPendingSeekRunnable = Runnable {
+        val target = pendingDispatchedSeekMs ?: return@Runnable
+        pendingDispatchedSeekMs = null
+        val currentEngine = engine ?: return@Runnable
+        val p = attachedPlayer ?: return@Runnable
+        currentEngine.onSeekInitiated()
+        runCatching { p.seekTo(target) }
+    }
 
     private var activeLanguage: SubtitleLanguage? = null
     private var rawTimedCues: List<TimedSubtitleCue> = emptyList()
@@ -173,6 +186,8 @@ class VodPlayerUiController(
             override fun onScrubStop(timeBar: TimeBar, position: Long, canceled: Boolean) {
                 isScrubbing = false
                 if (!canceled) {
+                    handler.removeCallbacks(dispatchPendingSeekRunnable)
+                    pendingDispatchedSeekMs = null
                     pendingSeekTargetMs = position.coerceAtLeast(0L)
                     pendingSeekSetAtMs = android.os.SystemClock.elapsedRealtime()
                     engine?.onSeekInitiated()
@@ -209,8 +224,47 @@ class VodPlayerUiController(
         showController(focusPlayPause = true)
     }
 
+    fun refreshSubtitleAppearance() {
+        val useArabic = activeLanguage == SubtitleLanguage.ARABIC || lastSubtitleWasArabic
+        configureSubtitleViewAppearance(aiSubtitleView, useArabicFont = useArabic)
+        configureSubtitleViewAppearance(playerView.subtitleView, useArabicFont = useArabic)
+    }
+
     private fun configureSubtitleViewAppearance(subView: SubtitleView?, useArabicFont: Boolean = false) {
         if (subView == null) return
+        lastSubtitleWasArabic = useArabicFont
+        val isPhonePortrait = !MobileScreenHelper.isTelevisionDevice(activity) &&
+            MobileScreenHelper.isPortrait(activity)
+
+        if (isPhonePortrait) {
+            val typeface = if (useArabicFont) {
+                ArabicTypography.getCairoBold(activity) ?: Typeface.DEFAULT_BOLD
+            } else {
+                runCatching { ResourcesCompat.getFont(activity, R.font.space_grotesk) }.getOrNull()
+                    ?.let { Typeface.create(it, Typeface.BOLD) }
+                    ?: Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            }
+            subView.setStyle(
+                CaptionStyleCompat(
+                    0xFFF4F1EA.toInt(),
+                    Color.TRANSPARENT,
+                    Color.TRANSPARENT,
+                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                    0xE6000000.toInt(),
+                    typeface
+                )
+            )
+            // In portrait phone mode, SubtitleView fractional sizing scales against full screen height
+            // (~2400px), producing giant text. Use crisp fixed sp sizing with comfortable margins instead.
+            subView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (useArabicFont) 17f else 15f)
+            subView.setBottomPaddingFraction(0.16f)
+            val hPadPx = (24f * activity.resources.displayMetrics.density).toInt()
+            subView.setPadding(hPadPx, 0, hPadPx, 0)
+            subView.setApplyEmbeddedStyles(false)
+            return
+        }
+
+        // Keep TV & phone landscape subtitle styling untouched
         val typeface = if (useArabicFont) {
             ArabicTypography.getCairoBold(activity) ?: Typeface.DEFAULT_BOLD
         } else {
@@ -227,6 +281,8 @@ class VodPlayerUiController(
             )
         )
         subView.setFractionalTextSize(SubtitleView.DEFAULT_TEXT_SIZE_FRACTION * 1.08f)
+        subView.setBottomPaddingFraction(SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION)
+        subView.setPadding(0, 0, 0, 0)
         subView.setApplyEmbeddedStyles(false)
     }
 
@@ -595,28 +651,27 @@ class VodPlayerUiController(
 
     private fun performRelativeSeek(deltaMs: Long) {
         val currentEngine = engine ?: return
+        val p = attachedPlayer ?: return
         val basePos = pendingSeekTargetMs
-            ?: runCatching { attachedPlayer?.currentPosition?.coerceAtLeast(0L) }.getOrNull()
+            ?: runCatching { p.currentPosition.coerceAtLeast(0L) }.getOrNull()
             ?: 0L
-        val maxDur = lastKnownDurationMs
-        val target = currentEngine.seekSafely(deltaMs, knownDurationMs = maxDur, basePosMs = basePos) ?: run {
-            val p = attachedPlayer ?: return@run null
-            val fallbackMax = if (maxDur > 1000L) maxDur - 1000L else maxDur.coerceAtLeast(0L)
-            if (fallbackMax > 0L) {
-                val computed = (basePos + deltaMs).coerceIn(0L, fallbackMax)
-                currentEngine.onSeekInitiated()
-                runCatching { p.seekTo(computed) }
-                computed
-            } else {
-                null
-            }
+        val rawDur = runCatching { p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L }.getOrDefault(0L)
+        val maxDur = if (rawDur > 0L) rawDur else lastKnownDurationMs
+        if (!currentEngine.canSafelySeek() && maxDur <= 0L) return
+        val maxTarget = when {
+            maxDur > 1000L -> maxDur - 1000L
+            maxDur > 0L -> maxDur
+            else -> Long.MAX_VALUE
         }
-        if (target != null) {
-            pendingSeekTargetMs = target
-            pendingSeekSetAtMs = android.os.SystemClock.elapsedRealtime()
-            tvPosition.text = formatTimeMs(target)
-            timeBar.setPosition(target)
-        }
+        val target = (basePos + deltaMs).coerceIn(0L, maxTarget)
+        pendingSeekTargetMs = target
+        pendingSeekSetAtMs = android.os.SystemClock.elapsedRealtime()
+        pendingDispatchedSeekMs = target
+        tvPosition.text = formatTimeMs(target)
+        timeBar.setPosition(target)
+        // Coalesce rapid forward/backward taps so we fire one clean HTTP Range seek instead of thrashing sockets
+        handler.removeCallbacks(dispatchPendingSeekRunnable)
+        handler.postDelayed(dispatchPendingSeekRunnable, SEEK_COALESCE_DELAY_MS)
         updateProgressAndTime()
         updateTranslatedSubtitleCueForCurrentPos()
     }
@@ -1053,6 +1108,7 @@ class VodPlayerUiController(
     }
 
     fun release() {
+        pendingDispatchedSeekMs = null
         translationJob?.cancel()
         liveSyncJob?.cancel()
         runCatching { activeErrorDialog?.dismiss() }
@@ -1063,6 +1119,7 @@ class VodPlayerUiController(
     companion object {
         private const val HUD_TIMEOUT_MS = 4500L
         private const val TICK_INTERVAL_MS = 100L
+        private const val SEEK_COALESCE_DELAY_MS = 120L
         private const val LOOKAHEAD_WINDOW_US = 25_000_000L
 
         /**

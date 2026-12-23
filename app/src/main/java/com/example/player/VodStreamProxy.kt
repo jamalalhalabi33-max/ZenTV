@@ -120,7 +120,7 @@ class VodStreamProxy(
         .dns(Dns.SYSTEM)
         .cookieJar(sessionCookieJar)
         .connectionPool(pool)
-        .connectTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(35, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
@@ -281,9 +281,11 @@ class VodStreamProxy(
                 val prevCall = activeUpstreamCall.getAndSet(null)
                 if (prevCall != null) {
                     runCatching { prevCall.cancel() }
+                    // Bail out in 0ms if a newer seek superseded this one during rapid forward/back spam
+                    if (closed.get() || requestSeq.get() != mySeq) return
                     runCatching { pool.evictAll() }
-                    // Brief pause for single-socket servers to release TCP FIN
-                    runCatching { Thread.sleep(40L) }
+                    val pauseMs = if (resolvedUpstreamUrl != null) 15L else 40L
+                    runCatching { Thread.sleep(pauseMs) }
                 }
 
                 if (closed.get() || requestSeq.get() != mySeq) return
@@ -335,12 +337,20 @@ class VodStreamProxy(
 
                     if (method != "HEAD" && code in 200..299) {
                         val bodyStream = resp.body?.byteStream() ?: return
-                        val buf = ByteArray(64 * 1024)
+                        val fastBuf = ByteArray(16 * 1024)
+                        val bulkBuf = ByteArray(64 * 1024)
                         var streamedBytes = 0L
                         while (!closed.get() && requestSeq.get() == mySeq) {
+                            // Flush smaller 16KB chunks for the first 128KB so ExoPlayer's extractor
+                            // starts decoding keyframes immediately after a 40-50min forward seek.
+                            val inFastStart = streamedBytes < 128 * 1024
+                            val buf = if (inFastStart) fastBuf else bulkBuf
                             val read = bodyStream.read(buf)
                             if (read <= 0) break
                             output.write(buf, 0, read)
+                            if (inFastStart) {
+                                output.flush()
+                            }
                             streamedBytes += read
                             if (streamedBytes >= 64 * 1024 && lastHealthyBytesAtMs == 0L) {
                                 lastHealthyBytesAtMs = System.currentTimeMillis()

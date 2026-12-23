@@ -304,4 +304,66 @@ class VodStabilityAndUiPolishTest {
         val arabic = db.getChannels(plId, null, "الاخباريه")
         assertEquals(listOf("الجزيرة الإخبارية"), arabic.map { it.name })
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp-port")
+    fun `Phone portrait VOD subtitles use compact fixed sp size, borderless shadow, and side padding`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val intent = Intent(ctx, PlayerActivity::class.java).apply {
+            data = Uri.parse("http://127.0.0.1:9/movie.mp4")
+            putExtra(PlayerActivity.EXTRA_IS_VOD, true)
+            putExtra(PlayerActivity.EXTRA_TITLE, "Portrait Movie")
+        }
+        val controller = Robolectric.buildActivity(PlayerActivity::class.java, intent).setup()
+        val activity = controller.get()
+        try {
+            ShadowLooper.idleMainLooper()
+            val pv = activity.findViewById<androidx.media3.ui.PlayerView>(R.id.vod_player_view)
+            val subView = pv.subtitleView!!
+            assertTrue("Portrait subtitles must use horizontal padding", subView.paddingLeft > 0 && subView.paddingRight > 0)
+
+            val fieldType = androidx.media3.ui.SubtitleView::class.java.getDeclaredField("defaultTextSizeType").apply { isAccessible = true }
+            val fieldSize = androidx.media3.ui.SubtitleView::class.java.getDeclaredField("defaultTextSize").apply { isAccessible = true }
+            val fieldStyle = androidx.media3.ui.SubtitleView::class.java.getDeclaredField("style").apply { isAccessible = true }
+            val sizeType = fieldType.getInt(subView)
+            val sizeVal = fieldSize.getFloat(subView)
+            val style = fieldStyle.get(subView) as androidx.media3.ui.CaptionStyleCompat
+
+            assertEquals(androidx.media3.common.text.Cue.TEXT_SIZE_TYPE_ABSOLUTE, sizeType)
+            assertTrue("Portrait subtitle px size should be compact (~15sp), got $sizeVal", sizeVal in 13f..20f)
+            assertEquals(android.graphics.Color.TRANSPARENT, style.backgroundColor)
+        } finally {
+            controller.pause().stop().destroy()
+            ShadowLooper.idleMainLooper()
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w891dp-h411dp-land")
+    fun `Phone landscape VOD subtitles remain untouched with fractional sizing and dark box`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val intent = Intent(ctx, PlayerActivity::class.java).apply {
+            data = Uri.parse("http://127.0.0.1:9/movie.mp4")
+            putExtra(PlayerActivity.EXTRA_IS_VOD, true)
+            putExtra(PlayerActivity.EXTRA_TITLE, "Landscape Movie")
+        }
+        val controller = Robolectric.buildActivity(PlayerActivity::class.java, intent).setup()
+        val activity = controller.get()
+        try {
+            ShadowLooper.idleMainLooper()
+            val pv = activity.findViewById<androidx.media3.ui.PlayerView>(R.id.vod_player_view)
+            val subView = pv.subtitleView!!
+            assertEquals(0, subView.paddingLeft)
+            assertEquals(0, subView.paddingRight)
+
+            val fieldStyle = androidx.media3.ui.SubtitleView::class.java.getDeclaredField("style").apply { isAccessible = true }
+            val style = fieldStyle.get(subView) as androidx.media3.ui.CaptionStyleCompat
+            assertEquals(android.graphics.Color.argb(170, 12, 12, 12), style.backgroundColor)
+            assertEquals(1_000, com.example.player.VodExoPlayerEngine.VOD_PLAYBACK_START_BUFFER_MS)
+            assertEquals(1_500, com.example.player.VodExoPlayerEngine.VOD_PLAYBACK_REBUFFER_MS)
+        } finally {
+            controller.pause().stop().destroy()
+            ShadowLooper.idleMainLooper()
+        }
+    }
 }

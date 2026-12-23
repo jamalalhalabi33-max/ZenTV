@@ -1361,6 +1361,7 @@ class PlayerActivity : AppCompatActivity() {
         if (!MobileScreenHelper.isTelevisionDevice(this)) {
             setupCleanEdgeToEdge()
             applyMobileContainScalingNow()
+            vodUiController?.refreshSubtitleAppearance()
         }
     }
 
