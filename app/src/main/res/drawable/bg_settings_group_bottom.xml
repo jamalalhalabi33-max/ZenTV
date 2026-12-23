@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<selector xmlns:android="http://schemas.android.com/apk/res/android">
+<selector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:enterFadeDuration="0"
+    android:exitFadeDuration="110">
     <item android:state_focused="true">
         <shape android:shape="rectangle">
             <solid android:color="#26231D" />
@@ -15,13 +17,13 @@
         <layer-list>
             <item android:top="-2dp">
                 <shape android:shape="rectangle">
-                    <solid android:color="#23201B" />
+                    <solid android:color="#211F1A" />
                     <corners
                         android:topLeftRadius="0dp"
                         android:topRightRadius="0dp"
                         android:bottomLeftRadius="16dp"
                         android:bottomRightRadius="16dp" />
-                    <stroke android:width="1dp" android:color="#2B2823" />
+                    <stroke android:width="1dp" android:color="#353029" />
                 </shape>
             </item>
         </layer-list>

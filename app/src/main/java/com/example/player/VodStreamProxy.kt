@@ -120,9 +120,9 @@ class VodStreamProxy(
         .dns(Dns.SYSTEM)
         .cookieJar(sessionCookieJar)
         .connectionPool(pool)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
-        .writeTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(7, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
@@ -159,6 +159,7 @@ class VodStreamProxy(
         }
         .build()
 
+    private val refreshLock = Any()
     private var serverSocket: ServerSocket? = null
     private var acceptExecutor: ExecutorService? = null
     private var workerExecutor: ExecutorService? = null
@@ -200,6 +201,7 @@ class VodStreamProxy(
         resolvedUpstreamUrl = null
         baseHeaders = newHeaders
         headerFallbackTried = false
+        refreshAttempts = 0
         sessionCookieJar.clear()
         cancelActiveUpstreamAndEvict()
     }
@@ -238,7 +240,7 @@ class VodStreamProxy(
             }
             runCatching {
                 clientSock.tcpNoDelay = true
-                clientSock.soTimeout = 30_000
+                clientSock.soTimeout = 45_000
                 worker.execute { handleClientSocket(clientSock) }
             }.onFailure {
                 runCatching { clientSock.close() }
@@ -275,6 +277,7 @@ class VodStreamProxy(
                         }
                     }
                 }
+                val parsedReqRange = parseByteRangeHeader(rangeHeader)
 
                 // Close/cancel any previous upstream socket BEFORE opening a new one so single-connection
                 // IPTV servers (like play/movie.php returning HTTP 462) never see overlapping sockets.
@@ -290,74 +293,240 @@ class VodStreamProxy(
 
                 if (closed.get() || requestSeq.get() != mySeq) return
 
-                val response = openUpstreamWithRecovery(
+                val initialResponse = openUpstreamWithRecovery(
                     method = method,
                     rangeHeader = rangeHeader,
                     seq = mySeq
                 )
-                if (response == null) {
+                if (initialResponse == null) {
                     if (!closed.get() && requestSeq.get() == mySeq) {
                         writeSimpleError(output, 502, "Bad Gateway")
                     }
                     return
                 }
 
-                response.use { resp ->
-                    val code = resp.code
-                    val msg = resp.message.ifBlank { statusReason(code) }
-                    val ctype = resp.header("Content-Type")?.takeIf { it.isNotBlank() } ?: lastContentType
-                    if (code in 200..299) {
-                        lastContentType = ctype
-                        val total = VodExoPlayerEngine.parseTotalContentLength(
-                            contentRangeHeader = resp.header("Content-Range"),
-                            contentLengthHeader = resp.header("Content-Length"),
-                            statusCode = code
-                        )
-                        if (total > 0L) lastTotalLength = total
-                    }
+                val code = initialResponse.code
+                val msg = initialResponse.message.ifBlank { statusReason(code) }
+                val ctype = initialResponse.header("Content-Type")?.takeIf { it.isNotBlank() } ?: lastContentType
+                val contentRangeHdr = initialResponse.header("Content-Range")
+                val contentLengthHdr = initialResponse.header("Content-Length")
+                if (code in 200..299) {
+                    lastContentType = ctype
+                    refreshAttempts = 0
+                    val total = VodExoPlayerEngine.parseTotalContentLength(
+                        contentRangeHeader = contentRangeHdr,
+                        contentLengthHeader = contentLengthHdr,
+                        statusCode = code
+                    )
+                    if (total > 0L) lastTotalLength = total
+                }
 
-                    val headerBuf = StringBuilder(256)
-                    headerBuf.append("HTTP/1.1 ").append(code).append(' ').append(msg).append("\r\n")
-                    headerBuf.append("Content-Type: ").append(ctype).append("\r\n")
-                    resp.header("Content-Length")?.let {
-                        headerBuf.append("Content-Length: ").append(it).append("\r\n")
-                    }
-                    resp.header("Content-Range")?.let {
-                        headerBuf.append("Content-Range: ").append(it).append("\r\n")
-                    }
-                    val acceptRanges = resp.header("Accept-Ranges")
-                    if (!acceptRanges.isNullOrBlank()) {
-                        headerBuf.append("Accept-Ranges: ").append(acceptRanges).append("\r\n")
-                    } else if (code == 206 || lastTotalLength > 0L) {
-                        headerBuf.append("Accept-Ranges: bytes\r\n")
-                    }
-                    headerBuf.append("Connection: close\r\n\r\n")
-                    output.write(headerBuf.toString().toByteArray(Charsets.ISO_8859_1))
-                    output.flush()
+                val headerBuf = StringBuilder(320)
+                headerBuf.append("HTTP/1.1 ").append(code).append(' ').append(msg).append("\r\n")
+                headerBuf.append("Content-Type: ").append(ctype).append("\r\n")
+                headerBuf.append("Cache-Control: no-cache, no-store, must-revalidate\r\n")
+                headerBuf.append("Pragma: no-cache\r\n")
+                if (code == 462 || code == 401) {
+                    headerBuf.append("X-Token-Expired: true\r\n")
+                }
+                contentLengthHdr?.let {
+                    headerBuf.append("Content-Length: ").append(it).append("\r\n")
+                }
+                contentRangeHdr?.let {
+                    headerBuf.append("Content-Range: ").append(it).append("\r\n")
+                }
+                val acceptRanges = initialResponse.header("Accept-Ranges")
+                if (!acceptRanges.isNullOrBlank()) {
+                    headerBuf.append("Accept-Ranges: ").append(acceptRanges).append("\r\n")
+                } else if (code == 206 || lastTotalLength > 0L) {
+                    headerBuf.append("Accept-Ranges: bytes\r\n")
+                }
+                headerBuf.append("Connection: close\r\n\r\n")
+                output.write(headerBuf.toString().toByteArray(Charsets.ISO_8859_1))
+                output.flush()
 
-                    if (method != "HEAD" && code in 200..299) {
-                        val bodyStream = resp.body?.byteStream() ?: return
-                        val fastBuf = ByteArray(16 * 1024)
-                        val bulkBuf = ByteArray(64 * 1024)
-                        var streamedBytes = 0L
-                        while (!closed.get() && requestSeq.get() == mySeq) {
-                            // Flush smaller 16KB chunks for the first 128KB so ExoPlayer's extractor
-                            // starts decoding keyframes immediately after a 40-50min forward seek.
-                            val inFastStart = streamedBytes < 128 * 1024
-                            val buf = if (inFastStart) fastBuf else bulkBuf
-                            val read = bodyStream.read(buf)
-                            if (read <= 0) break
-                            output.write(buf, 0, read)
-                            if (inFastStart) {
-                                output.flush()
+                if (method == "HEAD" || code !in 200..299) {
+                    initialResponse.close()
+                    return
+                }
+
+                val initialParsedRange = parseContentRangeHeader(contentRangeHdr)
+                val responseStartOffset = when {
+                    code == 206 && initialParsedRange != null -> initialParsedRange.first
+                    code == 206 && parsedReqRange != null -> parsedReqRange.first
+                    else -> 0L
+                }
+                val expectedBodyBytes = when {
+                    !contentLengthHdr.isNullOrBlank() -> contentLengthHdr.trim().toLongOrNull() ?: -1L
+                    code == 206 && initialParsedRange != null && initialParsedRange.second >= initialParsedRange.first ->
+                        (initialParsedRange.second - initialParsedRange.first + 1L)
+                    else -> -1L
+                }
+                val canResumeByRange = code == 206 ||
+                    lastTotalLength > 0L ||
+                    acceptRanges?.contains("bytes", ignoreCase = true) == true
+
+                if (expectedBodyBytes == 0L) {
+                    initialResponse.close()
+                    return
+                }
+
+                var currentResp: Response? = initialResponse
+                var currentBodyStream = initialResponse.body?.byteStream()
+                var currentSegmentOpenedAtMs = System.currentTimeMillis()
+                var streamedBytes = 0L
+                var seamlessReconnects = 0
+                var consecutiveZeroProgressReconnects = 0
+                val fastBuf = ByteArray(16 * 1024)
+                val bulkBuf = ByteArray(64 * 1024)
+
+                try {
+                    while (!closed.get() && requestSeq.get() == mySeq) {
+                        val bodyStream = currentBodyStream
+                        var upstreamReadFailed = false
+                        var bytesThisSegment = 0L
+
+                        if (bodyStream != null) {
+                            while (!closed.get() && requestSeq.get() == mySeq) {
+                                // Flush smaller 16KB chunks for the first 128KB so ExoPlayer's extractor
+                                // starts decoding keyframes immediately after a 40-50min forward seek.
+                                val inFastStart = streamedBytes < 128 * 1024
+                                val buf = if (inFastStart) fastBuf else bulkBuf
+                                val maxToRead = if (expectedBodyBytes > 0L) {
+                                    minOf(buf.size.toLong(), expectedBodyBytes - streamedBytes).toInt()
+                                } else {
+                                    buf.size
+                                }
+                                if (maxToRead <= 0) break
+
+                                val read = try {
+                                    bodyStream.read(buf, 0, maxToRead)
+                                } catch (io: IOException) {
+                                    if (!closed.get() && requestSeq.get() == mySeq) {
+                                        upstreamReadFailed = true
+                                        Log.w(tag, "VodStreamProxy upstream read interrupted at offset ${responseStartOffset + streamedBytes}: ${io.message}")
+                                    }
+                                    -1
+                                }
+                                if (read <= 0) break
+
+                                // Throws IOException directly out of loop if ExoPlayer closed the local socket
+                                output.write(buf, 0, read)
+                                if (inFastStart) {
+                                    output.flush()
+                                }
+                                streamedBytes += read
+                                bytesThisSegment += read
+                                refreshAttempts = 0
+                                if (streamedBytes >= 64 * 1024) {
+                                    lastHealthyBytesAtMs = System.currentTimeMillis()
+                                }
+                                if (expectedBodyBytes > 0L && streamedBytes >= expectedBodyBytes) {
+                                    break
+                                }
                             }
-                            streamedBytes += read
-                            if (streamedBytes >= 64 * 1024 && lastHealthyBytesAtMs == 0L) {
-                                lastHealthyBytesAtMs = System.currentTimeMillis()
-                            }
+                        } else {
+                            upstreamReadFailed = true
                         }
-                        output.flush()
+
+                        runCatching { currentResp?.close() }
+                        currentResp = null
+                        currentBodyStream = null
+
+                        if (closed.get() || requestSeq.get() != mySeq) break
+                        if (expectedBodyBytes >= 0L && streamedBytes >= expectedBodyBytes) break
+                        if (expectedBodyBytes < 0L && !upstreamReadFailed) {
+                            // Unbounded 200 OK stream ended cleanly without Content-Length
+                            break
+                        }
+                        if (!canResumeByRange && parsedReqRange == null && expectedBodyBytes <= 0L) {
+                            break
+                        }
+                        if (sock.isClosed || sock.isOutputShutdown) break
+
+                        if (bytesThisSegment > 0L) {
+                            consecutiveZeroProgressReconnects = 0
+                        } else {
+                            consecutiveZeroProgressReconnects++
+                        }
+                        if (consecutiveZeroProgressReconnects >= 3 || seamlessReconnects >= MAX_SEAMLESS_CONTINUATIONS) {
+                            break
+                        }
+                        seamlessReconnects++
+
+                        val resumeOffset = responseStartOffset + streamedBytes
+                        val reqEnd = parsedReqRange?.second
+                        if (reqEnd != null && resumeOffset > reqEnd) break
+                        val nextRange = if (reqEnd != null) {
+                            "bytes=$resumeOffset-$reqEnd"
+                        } else {
+                            "bytes=$resumeOffset-"
+                        }
+
+                        val prevActive = activeUpstreamCall.getAndSet(null)
+                        if (prevActive != null) {
+                            runCatching { prevActive.cancel() }
+                        }
+                        runCatching { pool.evictAll() }
+
+                        // If upstream stopped unexpectedly mid-transfer without progressing (or after a long token window),
+                        // drop cached CDN URL & refresh source proactively so a killed 30s token never repeats.
+                        val segmentAgeMs = System.currentTimeMillis() - currentSegmentOpenedAtMs
+                        val forceTokenRefresh = consecutiveZeroProgressReconnects >= 1 ||
+                            seamlessReconnects >= 2 ||
+                            segmentAgeMs >= 18_000L
+                        if (forceTokenRefresh) {
+                            resolvedUpstreamUrl = null
+                            tryRefreshSourceLocked(force = true)
+                        }
+
+                        Log.i(tag, "VodStreamProxy seamlessly continuing stream #$seamlessReconnects at $nextRange (tokenRefresh=$forceTokenRefresh)")
+                        val nextResp = openUpstreamWithRecovery(
+                            method = "GET",
+                            rangeHeader = nextRange,
+                            seq = mySeq
+                        ) ?: break
+
+                        if (nextResp.code !in 200..299 || closed.get() || requestSeq.get() != mySeq) {
+                            nextResp.close()
+                            break
+                        }
+
+                        val nextContentRange = parseContentRangeHeader(nextResp.header("Content-Range"))
+                        val nextStart = when {
+                            nextResp.code == 206 && nextContentRange != null -> nextContentRange.first
+                            nextResp.code == 206 -> resumeOffset
+                            else -> 0L
+                        }
+                        if (nextStart > resumeOffset) {
+                            Log.w(tag, "VodStreamProxy seamless resume mismatch: expected <= $resumeOffset, got $nextStart")
+                            nextResp.close()
+                            break
+                        }
+
+                        val skipBytes = resumeOffset - nextStart
+                        if (skipBytes > 512L * 1024L && nextResp.code == 200) {
+                            // Server ignored Range and restarted from byte 0 far into the file; abort instead of downloading megabytes
+                            nextResp.close()
+                            break
+                        }
+                        val nextStream = nextResp.body?.byteStream()
+                        if (nextStream == null) {
+                            nextResp.close()
+                            break
+                        }
+                        if (skipBytes > 0L && !skipExactBytes(nextStream, skipBytes, seq = mySeq)) {
+                            nextResp.close()
+                            break
+                        }
+
+                        currentResp = nextResp
+                        currentBodyStream = nextStream
+                        currentSegmentOpenedAtMs = System.currentTimeMillis()
                     }
+                    runCatching { output.flush() }
+                } finally {
+                    runCatching { currentResp?.close() }
                 }
             }
         } catch (_: IOException) {
@@ -371,13 +540,29 @@ class VodStreamProxy(
         }
     }
 
+    private fun skipExactBytes(stream: java.io.InputStream, bytesToSkip: Long, seq: Long): Boolean {
+        var remaining = bytesToSkip
+        val scratch = ByteArray(16 * 1024)
+        while (remaining > 0L && !closed.get() && requestSeq.get() == seq) {
+            val chunk = minOf(remaining, scratch.size.toLong()).toInt()
+            val n = try {
+                stream.read(scratch, 0, chunk)
+            } catch (_: IOException) {
+                return false
+            }
+            if (n <= 0) return false
+            remaining -= n
+        }
+        return remaining == 0L
+    }
+
     private fun openUpstreamWithRecovery(
         method: String,
         rangeHeader: String?,
         seq: Long
     ): Response? {
         var attempt = 0
-        val maxAttempts = 4
+        val maxAttempts = 5
         var lastResponse: Response? = null
 
         while (attempt < maxAttempts && !closed.get() && requestSeq.get() == seq) {
@@ -400,15 +585,17 @@ class VodStreamProxy(
             } catch (io: IOException) {
                 if (closed.get() || requestSeq.get() != seq) return null
                 Log.w(tag, "VodStreamProxy IO on attempt #$attempt ($targetUrl): ${io.message}")
-                // If cached CDN URL died with IO error, retry initial URL or refresh source
                 if (resolvedUpstreamUrl != null) {
                     resolvedUpstreamUrl = null
                     pool.evictAll()
-                    if (tryRefreshSourceLocked()) continue
+                    if (tryRefreshSourceLocked(force = false)) continue
+                } else {
+                    pool.evictAll()
+                    if (tryRefreshSourceLocked(force = false)) continue
                 }
                 if (attempt < maxAttempts) {
                     pool.evictAll()
-                    runCatching { Thread.sleep(200L * attempt) }
+                    runCatching { Thread.sleep(150L * attempt) }
                     continue
                 }
                 return null
@@ -417,6 +604,7 @@ class VodStreamProxy(
             val code = resp.code
             if (code in 200..299 || code == 416) {
                 lastResponse?.close()
+                refreshAttempts = 0
                 return resp
             }
 
@@ -426,31 +614,45 @@ class VodStreamProxy(
                 lastResponse = resp
                 pool.evictAll()
 
-                // 1) Try alternate header profile once if portal headers differ
+                val isTokenExpiryCode = (code == 462 || code == 401 || code == 410 || code == 403)
+                if (isTokenExpiryCode && onRefreshSource != null) {
+                    // Token expired on play/*.php or edge CDN: refresh play_token / create_link FIRST!
+                    val didRefresh = tryRefreshSourceLocked(force = false)
+                    if (didRefresh) {
+                        resp.close()
+                        lastResponse = null
+                        runCatching { Thread.sleep(120L) }
+                        continue
+                    }
+                }
+
+                // Fallback header profile toggle if portal headers differ and refresh either wasn't needed or failed
                 if (!headerFallbackTried && VodExoPlayerEngine.hasPortalSpecificHeaders(baseHeaders)) {
                     headerFallbackTried = true
                     useOriginalHeadersMode = !useOriginalHeadersMode
                     resp.close()
                     lastResponse = null
-                    runCatching { Thread.sleep(120L) }
+                    runCatching { Thread.sleep(100L) }
                     continue
                 }
 
-                // 2) If a cached final CDN URL expired (401/403/404/410/462), drop it & refresh create_link
-                val didRefresh = tryRefreshSourceLocked()
-                if (didRefresh) {
-                    resp.close()
-                    lastResponse = null
-                    runCatching { Thread.sleep(180L) }
-                    continue
+                // General refresh fallback for other recoverable codes (404/456/458/461)
+                if (!isTokenExpiryCode && onRefreshSource != null) {
+                    val didRefresh = tryRefreshSourceLocked(force = false)
+                    if (didRefresh) {
+                        resp.close()
+                        lastResponse = null
+                        runCatching { Thread.sleep(150L) }
+                        continue
+                    }
                 }
 
-                // 3) If refresh isn't available and we were using a stale cached URL, try initial URL once
+                // Final fallback: drop cached CDN URL and retry initial upstream URL once
                 if (resolvedUpstreamUrl != null && attempt < maxAttempts) {
                     resolvedUpstreamUrl = null
                     resp.close()
                     lastResponse = null
-                    runCatching { Thread.sleep(180L) }
+                    runCatching { Thread.sleep(150L) }
                     continue
                 }
                 return resp
@@ -462,29 +664,33 @@ class VodStreamProxy(
         return lastResponse
     }
 
-    private fun tryRefreshSourceLocked(): Boolean {
+    private fun tryRefreshSourceLocked(force: Boolean): Boolean {
         val refresher = onRefreshSource ?: return false
-        val now = System.currentTimeMillis()
-        if (lastHealthyBytesAtMs > 0L && now - lastHealthyBytesAtMs >= 15_000L) {
-            refreshAttempts = 0
-        }
-        if (refreshAttempts >= MAX_PROXY_REFRESH_ATTEMPTS) return false
-        refreshAttempts++
-        lastHealthyBytesAtMs = 0L
-        val refreshed = runCatching { refresher.invoke() }.getOrNull() ?: return false
-        val (freshUrl, freshHeaders) = refreshed
-        if (freshUrl.isBlank()) return false
-        synchronized(activeUpstreamLock) {
-            initialUpstreamUrl = freshUrl
-            resolvedUpstreamUrl = null
-            if (freshHeaders.isNotEmpty()) {
-                baseHeaders = freshHeaders
+        val beforeUrl = initialUpstreamUrl
+        synchronized(refreshLock) {
+            if (closed.get()) return false
+            // If another thread already refreshed initialUpstreamUrl while we waited, reuse it immediately
+            if (!force && initialUpstreamUrl != beforeUrl) {
+                resolvedUpstreamUrl = null
+                return true
             }
-            headerFallbackTried = false
-            sessionCookieJar.clear()
+            if (refreshAttempts >= MAX_CONSECUTIVE_REFRESH_FAILURES) return false
+            refreshAttempts++
+            val refreshed = runCatching { refresher.invoke() }.getOrNull() ?: return false
+            val (freshUrl, freshHeaders) = refreshed
+            if (freshUrl.isBlank()) return false
+            synchronized(activeUpstreamLock) {
+                initialUpstreamUrl = freshUrl
+                resolvedUpstreamUrl = null
+                if (freshHeaders.isNotEmpty()) {
+                    baseHeaders = freshHeaders
+                }
+                headerFallbackTried = false
+                sessionCookieJar.clear()
+            }
+            pool.evictAll()
+            return true
         }
-        pool.evictAll()
-        return true
     }
 
     private fun executeFollowingRedirectsOnce(
@@ -518,9 +724,16 @@ class VodStreamProxy(
             if (!rangeHeader.isNullOrBlank()) {
                 rb.header("Range", rangeHeader)
             }
-            // Force close on initial play.php resolution so portal never holds open a duplicate slot
-            if (!isUsingCachedFinalUrl && !isRedirectHop && currentUrl.contains("play/", ignoreCase = true)) {
+            val isPlayPhp = com.example.data.stalker.StalkerPortalClient.isPlayPhpEndpoint(currentUrl) ||
+                currentUrl.contains("play/", ignoreCase = true)
+            // Force close on initial play.php resolution so portal never holds open a duplicate slot;
+            // send keep-alive + no-cache on media CDN requests so playback stays hot.
+            if (!isUsingCachedFinalUrl && !isRedirectHop && isPlayPhp) {
                 rb.header("Connection", "close")
+            } else {
+                rb.header("Connection", "keep-alive")
+                rb.header("Cache-Control", "no-cache")
+                rb.header("Pragma", "no-cache")
             }
 
             val call = client.newCall(rb.build())
@@ -541,8 +754,11 @@ class VodStreamProxy(
             }
 
             if (resp.code in 200..299) {
-                // Cache the final resolved CDN URL so future seeks/reconnects NEVER re-hit play/movie.php!
-                resolvedUpstreamUrl = currentUrl
+                // Cache the final resolved CDN URL when redirected (or non-play.php) so future seeks NEVER re-hit play_token!
+                // Never cache a raw /play/*.php endpoint as "resolved" when no redirect happened (hops == 0).
+                if (isRedirectHop || !com.example.data.stalker.StalkerPortalClient.isPlayPhpEndpoint(currentUrl)) {
+                    resolvedUpstreamUrl = currentUrl
+                }
             }
             return resp
         }
@@ -572,7 +788,12 @@ class VodStreamProxy(
     private fun writeSimpleError(out: OutputStream, code: Int, reason: String) {
         runCatching {
             val body = "$code $reason\n".toByteArray(Charsets.UTF_8)
-            val head = "HTTP/1.1 $code $reason\r\nContent-Type: text/plain\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+            val head = "HTTP/1.1 $code $reason\r\n" +
+                "Content-Type: text/plain\r\n" +
+                "Cache-Control: no-cache, no-store, must-revalidate\r\n" +
+                "Pragma: no-cache\r\n" +
+                "Content-Length: ${body.size}\r\n" +
+                "Connection: close\r\n\r\n"
             out.write(head.toByteArray(Charsets.ISO_8859_1))
             out.write(body)
             out.flush()
@@ -615,8 +836,40 @@ class VodStreamProxy(
 
     companion object {
         private const val MAX_REDIRECT_HOPS = 6
-        private const val MAX_PROXY_REFRESH_ATTEMPTS = 4
+        private const val MAX_CONSECUTIVE_REFRESH_FAILURES = 6
+        private const val MAX_SEAMLESS_CONTINUATIONS = 64
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+
+        internal fun parseByteRangeHeader(rangeHeader: String?): Pair<Long, Long?>? {
+            if (rangeHeader.isNullOrBlank()) return null
+            val trimmed = rangeHeader.trim()
+            if (!trimmed.startsWith("bytes=", ignoreCase = true)) return null
+            val spec = trimmed.substring(6).substringBefore(',').trim()
+            if (spec.isEmpty() || spec.startsWith('-')) return null
+            val dash = spec.indexOf('-')
+            if (dash < 0) return null
+            val start = spec.substring(0, dash).trim().toLongOrNull() ?: return null
+            val endPart = spec.substring(dash + 1).trim()
+            val end = if (endPart.isEmpty()) null else endPart.toLongOrNull() ?: return null
+            if (start < 0L || (end != null && end < start)) return null
+            return start to end
+        }
+
+        internal fun parseContentRangeHeader(contentRangeHeader: String?): Triple<Long, Long, Long?>? {
+            if (contentRangeHeader.isNullOrBlank()) return null
+            val trimmed = contentRangeHeader.trim()
+            if (!trimmed.startsWith("bytes ", ignoreCase = true)) return null
+            val spec = trimmed.substring(6).trim()
+            val slash = spec.indexOf('/')
+            val rangePart = if (slash >= 0) spec.substring(0, slash).trim() else spec
+            val totalPart = if (slash >= 0) spec.substring(slash + 1).trim() else ""
+            val dash = rangePart.indexOf('-')
+            if (dash < 0) return null
+            val start = rangePart.substring(0, dash).trim().toLongOrNull() ?: return null
+            val end = rangePart.substring(dash + 1).trim().toLongOrNull() ?: return null
+            val total = totalPart.toLongOrNull()
+            return Triple(start, end, total)
+        }
 
         internal fun isRecoverableVodHttpStatus(code: Int): Boolean =
             code == 401 || code == 403 || code == 404 || code == 410 ||

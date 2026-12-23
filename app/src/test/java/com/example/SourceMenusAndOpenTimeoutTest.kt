@@ -492,8 +492,8 @@ class SourceMenusAndOpenTimeoutTest {
                 "Proxy session must be cancelled on 5s open timeout",
                 StalkerHlsProxyManager.hasActiveFallbackSessionForTest(proxied.sessionId)
             )
-            assertEquals(
-                activity.getString(R.string.channel_open_timeout_toast),
+            assertNull(
+                "All in-app alerts including channel timeout must be disabled",
                 ZenToast.lastShownMessage
             )
         } finally {

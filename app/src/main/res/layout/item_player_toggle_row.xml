@@ -85,11 +85,10 @@
             android:src="@drawable/ic_chevron_right"
             android:visibility="gone" />
 
-        <com.google.android.material.materialswitch.MaterialSwitch
+        <com.example.ui.view.ZenRiveSwitchView
             android:id="@+id/sw_setting_toggle"
-            style="@style/Widget.Material3.CompoundButton.MaterialSwitch"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            android:layout_width="54dp"
+            android:layout_height="36dp"
             android:layout_marginStart="8dp"
             android:clickable="false"
             android:focusable="false"

@@ -132,6 +132,61 @@ class VodExoPlayerEngine(
     private var vodStreamProxy: VodStreamProxy? = null
     private var sessionOkHttpClient: OkHttpClient? = null
     private var lastRawStreamUri: Uri? = null
+    private var stallWatchPosMs: Long = -1L
+    private var stallWatchBufferedMs: Long = -1L
+    private var stallWatchTicks: Int = 0
+    private var stallRecoveryCycles: Int = 0
+
+    private val resetHealthyCountersRunnable = Runnable {
+        if (!isReleased) {
+            vodRefreshAttempts = 0
+            stallRecoveryCycles = 0
+        }
+    }
+
+    private val vodStallWatchdogRunnable = object : Runnable {
+        override fun run() {
+            if (isReleased) return
+            val exo = player ?: return
+            if (exo.playWhenReady && exo.playbackState == Player.STATE_BUFFERING) {
+                val pos = runCatching { exo.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                val buf = runCatching { exo.bufferedPosition.coerceAtLeast(0L) }.getOrDefault(0L)
+                if (pos > 0L) lastValidPosMs = pos
+                if (pos == stallWatchPosMs && buf == stallWatchBufferedMs) {
+                    stallWatchTicks++
+                } else {
+                    stallWatchPosMs = pos
+                    stallWatchBufferedMs = buf
+                    stallWatchTicks = 0
+                }
+                if (stallWatchTicks >= VOD_STALL_WATCHDOG_TICKS && !isRefreshingSource) {
+                    stallWatchTicks = 0
+                    val resumePos = pos.takeIf { it > 0L } ?: lastValidPosMs
+                    if (stallRecoveryCycles < MAX_VOD_SOURCE_REFRESHES) {
+                        stallRecoveryCycles++
+                        Log.w(tag, "VOD buffering stall detected for ${VOD_STALL_WATCHDOG_TICKS * 2}s at ${resumePos}ms — forcing source recovery")
+                        runCatching { sessionOkHttpClient?.connectionPool?.evictAll() }
+                        val refreshed = attemptVodSourceRefresh(
+                            exo = exo,
+                            resumePos = resumePos,
+                            error = null,
+                            reason = "VOD buffering stall watchdog"
+                        )
+                        if (!refreshed) {
+                            runCatching {
+                                exo.seekTo(resumePos)
+                                exo.prepare()
+                                exo.playWhenReady = true
+                            }
+                        }
+                    }
+                }
+                handler.postDelayed(this, VOD_STALL_POLL_INTERVAL_MS)
+            } else {
+                stallWatchTicks = 0
+            }
+        }
+    }
 
     private val sessionCookieJar = object : okhttp3.CookieJar {
         private val store = ConcurrentHashMap<String, List<okhttp3.Cookie>>()
@@ -167,6 +222,8 @@ class VodExoPlayerEngine(
 
         val vodOkHttp = sharedVodOkHttpClient.newBuilder()
             .cookieJar(sessionCookieJar)
+            .connectTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(45, java.util.concurrent.TimeUnit.SECONDS)
             .connectionPool(okhttp3.ConnectionPool(2, 10, java.util.concurrent.TimeUnit.SECONDS))
             .addInterceptor { chain ->
                 val override = dynamicHeaderOverride
@@ -343,19 +400,45 @@ class VodExoPlayerEngine(
                 if (playbackState == Player.STATE_READY) {
                     ioRetryCount = 0
                     runtimeCheckRetryCount = 0
+                    stallWatchTicks = 0
+                    handler.removeCallbacks(vodStallWatchdogRunnable)
                     val now = System.currentTimeMillis()
                     if (lastReadyAtMs == 0L) {
                         lastReadyAtMs = now
                     }
+                    handler.removeCallbacks(resetHealthyCountersRunnable)
+                    handler.postDelayed(resetHealthyCountersRunnable, VOD_HEALTHY_RESET_DELAY_MS)
                     val pos = runCatching { exo.currentPosition }.getOrDefault(0L)
                     if (pos > 0L) lastValidPosMs = pos
                 } else if (playbackState == Player.STATE_BUFFERING) {
+                    handler.removeCallbacks(resetHealthyCountersRunnable)
                     val pos = runCatching { exo.currentPosition }.getOrDefault(0L)
                     if (pos > 0L) lastValidPosMs = pos
+                    stallWatchPosMs = pos
+                    stallWatchBufferedMs = runCatching { exo.bufferedPosition }.getOrDefault(0L)
+                    stallWatchTicks = 0
+                    handler.removeCallbacks(vodStallWatchdogRunnable)
+                    if (exo.playWhenReady) {
+                        handler.postDelayed(vodStallWatchdogRunnable, VOD_STALL_POLL_INTERVAL_MS)
+                    }
+                } else {
+                    handler.removeCallbacks(vodStallWatchdogRunnable)
+                    handler.removeCallbacks(resetHealthyCountersRunnable)
+                }
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (playWhenReady && exo.playbackState == Player.STATE_BUFFERING) {
+                    handler.removeCallbacks(vodStallWatchdogRunnable)
+                    handler.postDelayed(vodStallWatchdogRunnable, VOD_STALL_POLL_INTERVAL_MS)
+                } else if (!playWhenReady) {
+                    handler.removeCallbacks(vodStallWatchdogRunnable)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                handler.removeCallbacks(vodStallWatchdogRunnable)
+                handler.removeCallbacks(resetHealthyCountersRunnable)
                 handleVodError(exo, error)
             }
         })
@@ -495,6 +578,12 @@ class VodExoPlayerEngine(
             sessionCookieJar.clear()
         }
 
+        val isExpiredOrDeniedHttp = httpCode != null && VodStreamProxy.isRecoverableVodHttpStatus(httpCode)
+        val isTokenExpiryHttp = httpCode == 462 || httpCode == 401 || httpCode == 410 || httpCode == 403
+        if (isTokenExpiryHttp && attemptVodSourceRefresh(exo, resumePos, error, "HTTP $httpCode")) {
+            return
+        }
+
         // If clean browser headers were rejected with 401/403/456/458/461/462, retry once with original portal headers
         if (httpCode != null &&
             (httpCode == 401 || httpCode == 403 || httpCode == 456 || httpCode == 458 || httpCode == 461 || httpCode == 462) &&
@@ -522,7 +611,6 @@ class VodExoPlayerEngine(
             return
         }
 
-        val isExpiredOrDeniedHttp = httpCode != null && VodStreamProxy.isRecoverableVodHttpStatus(httpCode)
         if (isExpiredOrDeniedHttp && attemptVodSourceRefresh(exo, resumePos, error, "HTTP $httpCode")) {
             return
         }
@@ -673,7 +761,7 @@ class VodExoPlayerEngine(
     private fun attemptVodSourceRefresh(
         exo: ExoPlayer,
         resumePos: Long,
-        error: PlaybackException,
+        error: PlaybackException?,
         reason: String
     ): Boolean {
         val refresher = onRefreshVodSource ?: return false
@@ -689,6 +777,7 @@ class VodExoPlayerEngine(
         isRefreshingSource = true
         lastReadyAtMs = 0L
         val attemptNum = vodRefreshAttempts
+        val fallbackErrorMsg = error?.let { buildFriendlyErrorMessage(it) } ?: "Unable to resume playback."
         Log.i(tag, "Refreshing VOD source URL (#$attemptNum, reason=$reason) to resume at ${resumePos}ms")
         scope.launch {
             val refreshed = try {
@@ -720,10 +809,10 @@ class VodExoPlayerEngine(
                         exo.prepare()
                         exo.playWhenReady = true
                     }.onFailure { t ->
-                        onPlaybackError?.invoke(t.localizedMessage ?: buildFriendlyErrorMessage(error))
+                        onPlaybackError?.invoke(t.localizedMessage ?: fallbackErrorMsg)
                     }
-                } else {
-                    onPlaybackError?.invoke(buildFriendlyErrorMessage(error))
+                } else if (error != null) {
+                    onPlaybackError?.invoke(fallbackErrorMsg)
                 }
             }
         }
@@ -1134,8 +1223,11 @@ class VodExoPlayerEngine(
         private const val MAX_TRANSIENT_IO_RETRIES = 4
         private const val MAX_RUNTIME_CHECK_RETRIES = 2
         private const val MAX_VOD_LOAD_RETRIES = 4
-        private const val MAX_VOD_SOURCE_REFRESHES = 2
-        private const val VOD_REFRESH_RESET_WINDOW_MS = 60_000L
+        private const val MAX_VOD_SOURCE_REFRESHES = 6
+        private const val VOD_REFRESH_RESET_WINDOW_MS = 20_000L
+        private const val VOD_HEALTHY_RESET_DELAY_MS = 5_000L
+        private const val VOD_STALL_POLL_INTERVAL_MS = 2_000L
+        private const val VOD_STALL_WATCHDOG_TICKS = 8
         private const val DEFAULT_BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 

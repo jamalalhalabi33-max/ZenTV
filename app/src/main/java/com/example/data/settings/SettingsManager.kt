@@ -134,7 +134,7 @@ class SettingsManager(private val context: Context) {
             .apply()
     }
 
-    fun isFullHlsModeEnabled(): Boolean = prefs.getBoolean(KEY_FULL_HLS_MODE, false)
+    fun isFullHlsModeEnabled(): Boolean = prefs.getBoolean(KEY_FULL_HLS_MODE, true)
 
     fun setFullHlsModeEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_FULL_HLS_MODE, enabled).apply()

@@ -16,6 +16,11 @@
 }
 
 # Custom XML-inflated views & LayoutManagers referenced in res/layout/*.xml
+-keep class com.example.ui.view.ZenRiveSwitchView {
+    public <init>(android.content.Context);
+    public <init>(android.content.Context, android.util.AttributeSet);
+    public <init>(android.content.Context, android.util.AttributeSet, int);
+}
 -keep class com.example.ui.view.ZenSpringSwitch {
     public <init>(android.content.Context);
     public <init>(android.content.Context, android.util.AttributeSet);

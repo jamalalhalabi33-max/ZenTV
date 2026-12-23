@@ -16,7 +16,6 @@ import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.materialswitch.MaterialSwitch
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.model.VideoPlayerApp
@@ -24,6 +23,8 @@ import com.example.data.search.SearchMatcher
 import com.example.data.settings.MatchSourceMode
 import com.example.data.settings.StarterTab
 import com.example.ui.util.FocusUtils
+import com.example.ui.util.MobileScreenHelper
+import com.example.ui.view.ZenRiveSwitchView
 
 enum class SettingsGroupPosition {
     SINGLE,
@@ -105,6 +106,7 @@ class PlayerAdapter(
         internal const val VIEW_TYPE_SETTING_STALKERHEK = 9
         internal const val VIEW_TYPE_SETTING_LOGGING = 10
         private const val ROW_CLICK_DEBOUNCE_MS = 220L
+        private const val PAYLOAD_TOGGLE_STATE = "toggle_state"
 
         const val TAG_PLAYER_BUILTIN = "setting_player_builtin"
         const val TAG_PLAYER_DEFAULT = "setting_player_default"
@@ -383,7 +385,7 @@ class PlayerAdapter(
         if (idx >= 0) {
             val prev = items[idx] as PlayerListRow.FullHlsModeSetting
             items[idx] = prev.copy(enabled = enabled)
-            notifyItemChanged(idx)
+            notifyItemChanged(idx, PAYLOAD_TOGGLE_STATE)
         } else {
             dispatchDiffRebuild(boundContext)
         }
@@ -395,7 +397,7 @@ class PlayerAdapter(
         if (idx >= 0) {
             val prev = items[idx] as PlayerListRow.StalkerhekSetting
             items[idx] = prev.copy(enabled = enabled)
-            notifyItemChanged(idx)
+            notifyItemChanged(idx, PAYLOAD_TOGGLE_STATE)
         } else {
             dispatchDiffRebuild(boundContext)
         }
@@ -470,6 +472,35 @@ class PlayerAdapter(
         }
     }
 
+    override fun onBindViewHolder(
+        holder: RecyclerView.ViewHolder,
+        position: Int,
+        payloads: MutableList<Any>
+    ) {
+        if (payloads.contains(PAYLOAD_TOGGLE_STATE)) {
+            when (val row = items[position]) {
+                is PlayerListRow.FullHlsModeSetting -> {
+                    (holder as FullHlsModeViewHolder).bind(row, animateToggle = true)
+                    return
+                }
+                is PlayerListRow.StalkerhekSetting -> {
+                    (holder as StalkerhekViewHolder).bind(row, animateToggle = true)
+                    return
+                }
+                else -> Unit
+            }
+        }
+        super.onBindViewHolder(holder, position, payloads)
+    }
+
+    override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
+        when (holder) {
+            is FullHlsModeViewHolder -> holder.pauseSwitch()
+            is StalkerhekViewHolder -> holder.pauseSwitch()
+        }
+        super.onViewRecycled(holder)
+    }
+
     override fun getItemCount(): Int = items.size
 
     private fun applyGroupChrome(
@@ -498,8 +529,34 @@ class PlayerAdapter(
 
     private fun installRowFeedback(itemView: View) {
         FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(itemView)
-        FocusUtils.applyDpadPressFeedback(itemView)
+        if (MobileScreenHelper.isTelevisionDevice(itemView.context)) {
+            FocusUtils.applyDpadPressFeedback(itemView, pressFactor = 0.992f)
+        } else {
+            itemView.setOnKeyListener(null)
+            FocusUtils.applyPressFeedback(itemView, pressScale = 0.993f)
+        }
+    }
+
+    private fun installSwitchTouchDelegate(switchView: View) {
+        val parent = switchView.parent as? View ?: return
+        parent.addOnLayoutChangeListener { container, _, _, _, _, _, _, _, _ ->
+            if (switchView.visibility != View.VISIBLE || !switchView.isClickable) {
+                container.touchDelegate = null
+                return@addOnLayoutChangeListener
+            }
+            val hit = android.graphics.Rect()
+            switchView.getHitRect(hit)
+            if (hit.isEmpty) return@addOnLayoutChangeListener
+            val density = container.resources.displayMetrics.density
+            val minTargetPx = (48f * density + 0.5f).toInt()
+            val extraY = ((minTargetPx - hit.height()).coerceAtLeast(0)) / 2
+            val extraX = (6f * density + 0.5f).toInt()
+            hit.top = (hit.top - extraY).coerceAtLeast(0)
+            hit.bottom = (hit.bottom + extraY).coerceAtMost(container.height)
+            hit.left = (hit.left - extraX).coerceAtLeast(0)
+            hit.right = (hit.right + extraX).coerceAtMost(container.width)
+            container.touchDelegate = android.view.TouchDelegate(hit, switchView)
+        }
     }
 
     inner class HeaderViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -738,33 +795,18 @@ class PlayerAdapter(
         tvValue.ellipsize = TextUtils.TruncateAt.END
     }
 
-    private fun applyM3SwitchColors(swToggle: MaterialSwitch, goldColor: Int) {
-        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-        swToggle.thumbTintList = ColorStateList(
-            states,
-            intArrayOf(0xFF141311.toInt(), 0xFF9E9B93.toInt())
-        )
-        swToggle.trackTintList = ColorStateList(
-            states,
-            intArrayOf(goldColor, 0xFF282520.toInt())
-        )
-        swToggle.trackDecorationTintList = ColorStateList(
-            states,
-            intArrayOf(Color.TRANSPARENT, 0xFF5C564C.toInt())
-        )
-    }
-
     inner class FullHlsModeViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val ivIcon: ImageView = itemView.findViewById(R.id.iv_player_icon)
         private val tvName: TextView = itemView.findViewById(R.id.tv_player_name)
         private val tvValue: TextView = itemView.findViewById(R.id.tv_player_selected)
         private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
         private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
-        private val swToggle: MaterialSwitch = itemView.findViewById(R.id.sw_setting_toggle)
+        private val swToggle: ZenRiveSwitchView = itemView.findViewById(R.id.sw_setting_toggle)
         private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
         private val goldColor = ContextCompat.getColor(itemView.context, R.color.zen_gold)
+        private val isTvDevice = MobileScreenHelper.isTelevisionDevice(itemView.context)
 
-        private var boundEnabled: Boolean = false
+        private var boundEnabled: Boolean = true
         private var lastBoundEnabled: Boolean? = null
         private var lastGroupPos: SettingsGroupPosition? = null
 
@@ -779,23 +821,49 @@ class PlayerAdapter(
             tvValue.visibility = View.GONE
             tvValue.text = ""
             swToggle.visibility = View.VISIBLE
-            applyM3SwitchColors(swToggle, goldColor)
-            itemView.setOnClickListener {
-                if (!consumeRowClick()) return@setOnClickListener
+            swToggle.isFocusable = false
+            swToggle.isFocusableInTouchMode = false
+
+            val performToggle = {
                 val next = !boundEnabled
                 boundEnabled = next
+                lastBoundEnabled = next
+                swToggle.triggerClickPulse()
+                swToggle.setChecked(next, animate = true)
                 updateFullHlsMode(next)
                 onFullHlsModeToggle(next)
             }
+
+            if (isTvDevice) {
+                swToggle.setOnClickListener(null)
+                swToggle.isClickable = false
+                itemView.setOnClickListener {
+                    performToggle()
+                }
+            } else {
+                swToggle.isClickable = true
+                installSwitchTouchDelegate(swToggle)
+                itemView.setOnClickListener {
+                    // Pressing the bar itself on mobile must not toggle the switch.
+                }
+                swToggle.setOnClickListener {
+                    performToggle()
+                }
+            }
         }
 
-        fun bind(row: PlayerListRow.FullHlsModeSetting) {
+        fun bind(row: PlayerListRow.FullHlsModeSetting, animateToggle: Boolean = false) {
             boundEnabled = row.enabled
             lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
-            if (lastBoundEnabled != row.enabled) {
+            val prev = lastBoundEnabled
+            if (prev != row.enabled) {
                 lastBoundEnabled = row.enabled
-                swToggle.isChecked = row.enabled
+                swToggle.setChecked(row.enabled, animate = animateToggle && prev != null)
             }
+        }
+
+        fun pauseSwitch() {
+            swToggle.pauseIfRunning()
         }
     }
 
@@ -805,9 +873,10 @@ class PlayerAdapter(
         private val tvValue: TextView = itemView.findViewById(R.id.tv_player_selected)
         private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
         private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
-        private val swToggle: MaterialSwitch = itemView.findViewById(R.id.sw_setting_toggle)
+        private val swToggle: ZenRiveSwitchView = itemView.findViewById(R.id.sw_setting_toggle)
         private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
         private val goldColor = ContextCompat.getColor(itemView.context, R.color.zen_gold)
+        private val isTvDevice = MobileScreenHelper.isTelevisionDevice(itemView.context)
 
         private var boundEnabled: Boolean = true
         private var lastBoundEnabled: Boolean? = null
@@ -824,23 +893,49 @@ class PlayerAdapter(
             tvValue.visibility = View.GONE
             tvValue.text = ""
             swToggle.visibility = View.VISIBLE
-            applyM3SwitchColors(swToggle, goldColor)
-            itemView.setOnClickListener {
-                if (!consumeRowClick()) return@setOnClickListener
+            swToggle.isFocusable = false
+            swToggle.isFocusableInTouchMode = false
+
+            val performToggle = {
                 val next = !boundEnabled
                 boundEnabled = next
+                lastBoundEnabled = next
+                swToggle.triggerClickPulse()
+                swToggle.setChecked(next, animate = true)
                 updateStalkerhek(next)
                 onStalkerhekToggle(next)
             }
+
+            if (isTvDevice) {
+                swToggle.setOnClickListener(null)
+                swToggle.isClickable = false
+                itemView.setOnClickListener {
+                    performToggle()
+                }
+            } else {
+                swToggle.isClickable = true
+                installSwitchTouchDelegate(swToggle)
+                itemView.setOnClickListener {
+                    // Pressing the bar itself on mobile must not toggle the switch.
+                }
+                swToggle.setOnClickListener {
+                    performToggle()
+                }
+            }
         }
 
-        fun bind(row: PlayerListRow.StalkerhekSetting) {
+        fun bind(row: PlayerListRow.StalkerhekSetting, animateToggle: Boolean = false) {
             boundEnabled = row.enabled
             lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
-            if (lastBoundEnabled != row.enabled) {
+            val prev = lastBoundEnabled
+            if (prev != row.enabled) {
                 lastBoundEnabled = row.enabled
-                swToggle.isChecked = row.enabled
+                swToggle.setChecked(row.enabled, animate = animateToggle && prev != null)
             }
+        }
+
+        fun pauseSwitch() {
+            swToggle.pauseIfRunning()
         }
     }
 

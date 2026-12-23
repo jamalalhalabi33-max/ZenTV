@@ -22,6 +22,7 @@ import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -258,21 +259,21 @@ class VodStabilityAndUiPolishTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w411dp-h891dp-port")
-    fun `ZenToast displays non-focusable Obsidian Gold overlay without native Android Toast`() {
+    fun `ZenToast displays zero in-app alerts or native Android Toasts`() {
         val activity = Robolectric.buildActivity(AppCompatActivity::class.java).setup().get()
         activity.setTheme(R.style.Theme_ZenTV)
         try {
+            org.robolectric.shadows.ShadowToast.reset()
             ZenToast.show(activity, "Channel didn't respond", ZenToast.LENGTH_SHORT)
             ShadowLooper.idleMainLooper()
-            assertEquals("Channel didn't respond", ZenToast.lastShownMessage)
+            assertNull("All in-app alerts must be suppressed", ZenToast.lastShownMessage)
 
             val decor = activity.window.decorView as ViewGroup
             val toastView = (0 until decor.childCount)
                 .map { decor.getChildAt(it) }
                 .firstOrNull { it.tag == "zen_toast_overlay" }
-            assertNotNull("ZenToast overlay view must be attached to decorView", toastView)
-            assertFalse(toastView!!.isFocusable)
-            assertFalse(toastView.isClickable)
+            assertNull("No ZenToast overlay view should be attached to decorView", toastView)
+            assertNull("No native Android Toast should be shown", org.robolectric.shadows.ShadowToast.getLatestToast())
         } finally {
             ZenToast.dismissActiveImmediately()
             activity.finish()

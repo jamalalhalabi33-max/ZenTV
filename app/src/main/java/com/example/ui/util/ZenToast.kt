@@ -47,29 +47,11 @@ object ZenToast {
         internal set
 
     fun show(context: Context?, @StringRes messageRes: Int, duration: Int = LENGTH_SHORT) {
-        if (context == null) return
-        val text = runCatching { context.getString(messageRes) }.getOrNull().orEmpty()
-        if (text.isNotEmpty()) {
-            show(context, text, duration)
-        }
+        dismissActiveImmediately()
     }
 
     fun show(context: Context?, message: CharSequence?, duration: Int = LENGTH_SHORT) {
-        val text = message?.toString()?.trim().orEmpty()
-        if (context == null || text.isEmpty()) return
-        lastShownMessage = text
-
-        val showAction = Runnable {
-            val activity = findActivity(context) ?: return@Runnable
-            if (activity.isFinishing || activity.isDestroyed) return@Runnable
-            val decor = activity.window?.decorView as? ViewGroup ?: return@Runnable
-            showInDecor(activity, decor, text, duration)
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            showAction.run()
-        } else {
-            mainHandler.post(showAction)
-        }
+        dismissActiveImmediately()
     }
 
     private fun showInDecor(activity: Activity, decor: ViewGroup, text: String, duration: Int) {

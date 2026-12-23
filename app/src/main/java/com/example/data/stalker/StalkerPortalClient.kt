@@ -154,7 +154,16 @@ class StalkerPortalClient(
             if (urlA == urlB) return true
             val normA = LIVE_EXT_PARAM_REGEX.replace(urlA.trim()) { "${it.groupValues[1]}_LIVE_" }
             val normB = LIVE_EXT_PARAM_REGEX.replace(urlB.trim()) { "${it.groupValues[1]}_LIVE_" }
-            return normA == normB
+            if (normA == normB) return true
+            val tokA = extractPlayTokenParam(urlA)
+            val tokB = extractPlayTokenParam(urlB)
+            return !tokA.isNullOrBlank() && tokA == tokB
+        }
+
+        internal fun extractPlayTokenParam(url: String?): String? {
+            if (url.isNullOrBlank()) return null
+            val m = PLAY_TOKEN_PARAM_REGEX.find(url) ?: return null
+            return m.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
         }
 
         fun markPlaybackSessionActive(portalId: String?): Long {
@@ -2949,11 +2958,49 @@ class StalkerPortalClient(
         }
 
         // Movies (VOD) & Shows (SERIES / EPISODE)
+        current = ensureActiveSessionForPlayback(current, forceSessionRefresh, onSessionUpdated)
         val origin = extractPortalOrigin(current.endpointUrl ?: current.portalUrl)
         val primaryType = if (item.mediaType == StalkerMediaType.SERIES && item.seriesNumber <= 0) "series" else "vod"
         val secondaryType = if (primaryType == "vod") "series" else "vod"
         val forcedStorage = "undefined"
-        var refreshedOnce = false
+        var forcedHandshakeForStaleUrl = forceSessionRefresh
+
+        fun resolveAvoidingStaleVodUrl(
+            cand: String,
+            apiType: String,
+            fallbackSid: String,
+            fallbackExt: String,
+            resolvedInput: String?
+        ): String? {
+            var resolved = resolvedInput
+            if (resolved != null && !avoidStaleUrl.isNullOrBlank() && isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl)) {
+                val refreshedPortal = runCatching {
+                    refreshSession(current, onSessionUpdated, forceNewHandshake = true)
+                }.getOrDefault(current)
+                forcedHandshakeForStaleUrl = true
+                val (u2, freshResolved) = tryCreateLink(
+                    portal = refreshedPortal,
+                    origin = extractPortalOrigin(refreshedPortal.endpointUrl ?: refreshedPortal.portalUrl),
+                    apiType = apiType,
+                    cmd = cand,
+                    seriesNumber = item.seriesNumber,
+                    forcedStorage = forcedStorage,
+                    allowSessionRefresh = false,
+                    mediaType = item.mediaType,
+                    fallbackStreamId = fallbackSid,
+                    fallbackExtension = fallbackExt,
+                    preferLiveM3u8 = false,
+                    onSessionUpdated = onSessionUpdated
+                )
+                current = u2
+                if (freshResolved != null && !isSamePlayUrlIgnoringExtension(freshResolved, avoidStaleUrl)) {
+                    resolved = freshResolved
+                } else if (freshResolved != null) {
+                    resolved = freshResolved
+                }
+            }
+            return resolved
+        }
 
         val directCmdCandidates = LinkedHashSet<String>()
         if (effectiveCmd.isNotBlank()) {
@@ -2970,23 +3017,31 @@ class StalkerPortalClient(
         // Try direct cmd if we have one (unless portal omitted it / requires 2-step file resolution)
         for (cand in directCmdCandidates) {
             for (typeTry in listOf(primaryType, secondaryType)) {
-                val (u, resolved) = tryCreateLink(
+                if (isCurrentCallCancelled()) return current to null
+                val (u, rawResolved) = tryCreateLink(
                     portal = current,
-                    origin = origin,
+                    origin = extractPortalOrigin(current.endpointUrl ?: current.portalUrl),
                     apiType = typeTry,
                     cmd = cand,
                     seriesNumber = item.seriesNumber,
                     forcedStorage = forcedStorage,
-                    allowSessionRefresh = !refreshedOnce,
+                    allowSessionRefresh = !forcedHandshakeForStaleUrl,
                     mediaType = item.mediaType,
                     fallbackStreamId = resolvedStreamId,
                     fallbackExtension = resolvedExt,
+                    preferLiveM3u8 = false,
                     onSessionUpdated = onSessionUpdated
                 )
                 current = u
-                refreshedOnce = true
+                val resolved = resolveAvoidingStaleVodUrl(
+                    cand = cand,
+                    apiType = typeTry,
+                    fallbackSid = resolvedStreamId,
+                    fallbackExt = resolvedExt,
+                    resolvedInput = rawResolved
+                )
                 if (resolved != null) {
-                    if (!needsPlayToken(resolved)) {
+                    if (!needsPlayToken(resolved) && (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl))) {
                         return current to resolved
                     } else if (fallbackCandidateUrl == null) {
                         fallbackCandidateUrl = resolved
@@ -3033,23 +3088,31 @@ class StalkerPortalClient(
 
             for (cand in fileCmds) {
                 for (typeTry in listOf("vod", "series")) {
-                    val (u, resolved) = tryCreateLink(
+                    if (isCurrentCallCancelled()) return current to null
+                    val (u, rawResolved) = tryCreateLink(
                         portal = current,
-                        origin = origin,
+                        origin = extractPortalOrigin(current.endpointUrl ?: current.portalUrl),
                         apiType = typeTry,
                         cmd = cand,
                         seriesNumber = item.seriesNumber,
                         forcedStorage = forcedStorage,
-                        allowSessionRefresh = !refreshedOnce,
+                        allowSessionRefresh = !forcedHandshakeForStaleUrl,
                         mediaType = item.mediaType,
                         fallbackStreamId = chosenStreamId,
                         fallbackExtension = chosenExt,
+                        preferLiveM3u8 = false,
                         onSessionUpdated = onSessionUpdated
                     )
                     current = u
-                    refreshedOnce = true
+                    val resolved = resolveAvoidingStaleVodUrl(
+                        cand = cand,
+                        apiType = typeTry,
+                        fallbackSid = chosenStreamId,
+                        fallbackExt = chosenExt,
+                        resolvedInput = rawResolved
+                    )
                     if (resolved != null) {
-                        if (!needsPlayToken(resolved)) {
+                        if (!needsPlayToken(resolved) && (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl))) {
                             return current to resolved
                         } else if (fallbackCandidateUrl == null) {
                             fallbackCandidateUrl = resolved
@@ -3066,17 +3129,32 @@ class StalkerPortalClient(
                         macAddress = current.macAddress,
                         mediaType = item.mediaType,
                         fallbackStreamId = chosenStreamId,
-                        fallbackExtension = chosenExt
+                        fallbackExtension = chosenExt,
+                        preferLiveM3u8 = false
                     )
-                    if (!needsPlayToken(repaired)) return current to repaired
+                    if (!needsPlayToken(repaired) && (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(repaired, avoidStaleUrl))) {
+                        return current to repaired
+                    }
                     if (fallbackCandidateUrl == null) fallbackCandidateUrl = repaired
                 }
             }
         }
 
-        // Fallback /media/<id>.mpg & XUI movie/series candidates
+        // Fallback /media/<id>.mpg & XUI movie/series candidates (including base64 XUI payload when streamId/ext exist)
         val mediaIdCandidates = LinkedHashSet<String>()
         val isSeriesItem = item.mediaType == StalkerMediaType.SERIES || item.kind == StalkerItemKind.EPISODE
+        if (resolvedStreamId.isNotBlank()) {
+            val extJson = resolvedExt.ifBlank { "mp4" }
+            val xuiType = if (isSeriesItem) "series" else "movie"
+            val xuiJson = JSONObject().apply {
+                put("type", xuiType)
+                put("stream_id", resolvedStreamId)
+                put("stream_source", JSONObject.NULL)
+                put("target_container", "[\"$extJson\"]")
+            }.toString()
+            val xuiB64 = Base64.encodeToString(xuiJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            mediaIdCandidates.add(xuiB64)
+        }
         if (item.id.isNotBlank() && !item.id.startsWith("row_") && !item.id.contains("_ep_")) {
             mediaIdCandidates.add("/media/file_${item.id}.mpg")
             mediaIdCandidates.add("/media/${item.id}.mpg")
@@ -3094,23 +3172,31 @@ class StalkerPortalClient(
         }
         for (cand in mediaIdCandidates) {
             for (typeTry in listOf("vod", "series")) {
-                val (u, resolved) = tryCreateLink(
+                if (isCurrentCallCancelled()) return current to null
+                val (u, rawResolved) = tryCreateLink(
                     portal = current,
-                    origin = origin,
+                    origin = extractPortalOrigin(current.endpointUrl ?: current.portalUrl),
                     apiType = typeTry,
                     cmd = cand,
                     seriesNumber = item.seriesNumber,
                     forcedStorage = forcedStorage,
-                    allowSessionRefresh = !refreshedOnce,
+                    allowSessionRefresh = !forcedHandshakeForStaleUrl,
                     mediaType = item.mediaType,
                     fallbackStreamId = resolvedStreamId,
                     fallbackExtension = resolvedExt,
+                    preferLiveM3u8 = false,
                     onSessionUpdated = onSessionUpdated
                 )
                 current = u
-                refreshedOnce = true
+                val resolved = resolveAvoidingStaleVodUrl(
+                    cand = cand,
+                    apiType = typeTry,
+                    fallbackSid = resolvedStreamId,
+                    fallbackExt = resolvedExt,
+                    resolvedInput = rawResolved
+                )
                 if (resolved != null) {
-                    if (!needsPlayToken(resolved)) {
+                    if (!needsPlayToken(resolved) && (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl))) {
                         return current to resolved
                     } else if (fallbackCandidateUrl == null) {
                         fallbackCandidateUrl = resolved
@@ -3133,12 +3219,79 @@ class StalkerPortalClient(
                     macAddress = current.macAddress,
                     mediaType = item.mediaType,
                     fallbackStreamId = resolvedStreamId,
-                    fallbackExtension = resolvedExt
+                    fallbackExtension = resolvedExt,
+                    preferLiveM3u8 = false
                 )
             }
         }
 
         return current to null
+    }
+
+    /**
+     * Refreshes an expiring Stalker `/play/movie.php` or `/play/series.php` URL even when no saved
+     * [StalkerPlaybackContext] was passed into the player (for instance M3U entries or direct intents).
+     */
+    fun refreshPlayUrlDirectly(
+        rawPlayUrl: String,
+        portalLookup: ((origin: String, mac: String) -> StalkerPortal?)? = null,
+        onSessionUpdated: ((HandshakeResult) -> Unit)? = null
+    ): Pair<StalkerPortal, String?>? {
+        if (!isPlayPhpEndpoint(rawPlayUrl)) return null
+        val origin = extractPortalOrigin(rawPlayUrl).takeIf { it.isNotBlank() } ?: return null
+        val qIdx = rawPlayUrl.indexOf('?')
+        val rawQuery = if (qIdx >= 0) rawPlayUrl.substring(qIdx + 1).substringBefore('#') else ""
+        val queryMap = LinkedHashMap<String, String>()
+        for (pair in rawQuery.split('&')) {
+            if (pair.isBlank()) continue
+            val eq = pair.indexOf('=')
+            if (eq > 0) {
+                queryMap[pair.substring(0, eq).trim().lowercase()] = pair.substring(eq + 1).trim()
+            }
+        }
+        val mac = normalizeMac(queryMap["mac"].orEmpty()) ?: return null
+        val rawStream = queryMap["stream"].orEmpty()
+        val streamId = rawStream.substringBefore('.').trim().takeIf { it.isNotEmpty() }
+            ?: extractStreamIdFromText(rawPlayUrl)
+        if (streamId.isBlank()) return null
+        val ext = normalizeExtension(rawStream.substringAfter('.', ""))
+            .ifBlank { normalizeExtension(queryMap["extension"].orEmpty()) }
+            .ifBlank { "mp4" }
+        val urlType = queryMap["type"].orEmpty().lowercase()
+        val isSeries = urlType.contains("series") || rawPlayUrl.lowercase().contains("/play/series.php")
+        val mediaType = if (isSeries) StalkerMediaType.SERIES else StalkerMediaType.VOD
+
+        val matchedPortal = runCatching { portalLookup?.invoke(origin, mac) }.getOrNull()
+            ?: StalkerPortal(
+                id = "ephemeral_${origin.hashCode()}_$mac",
+                name = origin,
+                portalUrl = origin,
+                endpointUrl = null,
+                macAddress = mac,
+                serialNumber = deriveSerialNumber(mac),
+                deviceId = deriveDeviceId(mac, "DEV1"),
+                lastToken = null
+            )
+
+        val synItem = StalkerMediaItem(
+            id = streamId,
+            portalId = matchedPortal.id,
+            mediaType = mediaType,
+            kind = if (isSeries) StalkerItemKind.EPISODE else StalkerItemKind.MOVIE,
+            name = streamId,
+            cmd = "",
+            movieId = streamId,
+            streamId = streamId,
+            containerExtension = ext
+        )
+        return resolvePlaybackUrl(
+            portal = matchedPortal,
+            item = synItem,
+            forceSessionRefresh = true,
+            avoidStaleUrl = rawPlayUrl,
+            preferLiveM3u8 = false,
+            onSessionUpdated = onSessionUpdated
+        )
     }
 
     /**
@@ -3306,7 +3459,8 @@ class StalkerPortalClient(
     fun notifyPlaybackStopped(
         portal: StalkerPortal,
         sessionSeq: Long? = null,
-        item: StalkerMediaItem? = null
+        item: StalkerMediaItem? = null,
+        curPlayType: Int = 1
     ) {
         if (sessionSeq != null && !isPlaybackSessionCurrent(portal.id, sessionSeq)) {
             return
@@ -3345,7 +3499,7 @@ class StalkerPortalClient(
                     "real_action" to "stop",
                     "param" to "",
                     "content_id" to channelId,
-                    "tmp_type" to "1",
+                    "tmp_type" to curPlayType.toString(),
                     "JsHttpRequest" to "1-xml"
                 )
             )

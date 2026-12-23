@@ -185,7 +185,12 @@ data class StalkerPlaybackContext(
     val watchdogTimeoutSec: Int = 25,
     val stbModel: String = StbDeviceProfile.DEFAULT_MODEL,
     val proxySessionId: String? = null,
-    val upstreamUrl: String? = null
+    val upstreamUrl: String? = null,
+    val itemKind: StalkerItemKind = if (mediaType == StalkerMediaType.ITV) StalkerItemKind.CHANNEL else StalkerItemKind.MOVIE,
+    val categoryId: String = "",
+    val movieId: String = "",
+    val seasonId: String = "",
+    val seriesNumber: Int = 0
 ) {
     fun toPortal(): StalkerPortal = StalkerPortal(
         id = portalId,
@@ -203,10 +208,14 @@ data class StalkerPlaybackContext(
         id = itemId,
         portalId = portalId,
         mediaType = mediaType,
-        kind = if (mediaType == StalkerMediaType.ITV) StalkerItemKind.CHANNEL else StalkerItemKind.MOVIE,
+        kind = itemKind,
         name = itemName,
         cmd = cmd,
         parentCmd = parentCmd,
+        categoryId = categoryId,
+        movieId = movieId,
+        seasonId = seasonId,
+        seriesNumber = seriesNumber,
         streamId = streamId,
         containerExtension = containerExtension
     )
@@ -228,6 +237,11 @@ data class StalkerPlaybackContext(
             put("streamId", streamId)
             put("containerExtension", containerExtension)
             put("mediaType", mediaType.apiType)
+            put("itemKind", itemKind.name)
+            put("categoryId", categoryId)
+            put("movieId", movieId)
+            put("seasonId", seasonId)
+            put("seriesNumber", seriesNumber)
             put("watchdogTimeoutSec", watchdogTimeoutSec)
             put("stbModel", StbDeviceProfile.resolve(stbModel).model)
             if (!proxySessionId.isNullOrBlank()) {
@@ -266,7 +280,12 @@ data class StalkerPlaybackContext(
                 watchdogTimeoutSec = watchdogTimeoutSec,
                 stbModel = StbDeviceProfile.resolve(portal.stbModel).model,
                 proxySessionId = proxySessionId,
-                upstreamUrl = upstreamUrl
+                upstreamUrl = upstreamUrl,
+                itemKind = item.kind,
+                categoryId = item.categoryId,
+                movieId = item.movieId,
+                seasonId = item.seasonId,
+                seriesNumber = item.seriesNumber
             )
         }
 
@@ -280,6 +299,9 @@ data class StalkerPlaybackContext(
                 if (portalId.isEmpty() || portalUrl.isEmpty() || mac.isEmpty()) return null
                 val typeStr = obj.optString("mediaType", StalkerMediaType.ITV.apiType)
                 val type = StalkerMediaType.values().firstOrNull { it.apiType == typeStr } ?: StalkerMediaType.ITV
+                val defaultKind = if (type == StalkerMediaType.ITV) StalkerItemKind.CHANNEL else StalkerItemKind.MOVIE
+                val kindStr = obj.optString("itemKind", "").trim()
+                val kind = StalkerItemKind.values().firstOrNull { it.name == kindStr } ?: defaultKind
                 StalkerPlaybackContext(
                     portalId = portalId,
                     portalName = obj.optString("portalName", ""),
@@ -299,7 +321,12 @@ data class StalkerPlaybackContext(
                     watchdogTimeoutSec = obj.optInt("watchdogTimeoutSec", 25).coerceIn(10, 120),
                     stbModel = StbDeviceProfile.resolve(obj.optString("stbModel")).model,
                     proxySessionId = obj.optString("proxySessionId").takeIf { it.isNotBlank() },
-                    upstreamUrl = obj.optString("upstreamUrl").takeIf { it.isNotBlank() }
+                    upstreamUrl = obj.optString("upstreamUrl").takeIf { it.isNotBlank() },
+                    itemKind = kind,
+                    categoryId = obj.optString("categoryId", ""),
+                    movieId = obj.optString("movieId", ""),
+                    seasonId = obj.optString("seasonId", ""),
+                    seriesNumber = obj.optInt("seriesNumber", 0)
                 )
             } catch (_: Exception) {
                 null

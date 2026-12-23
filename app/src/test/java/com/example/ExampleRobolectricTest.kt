@@ -8761,7 +8761,7 @@ class ExampleRobolectricTest {
                     R.style.Theme_ZenTV
                 )
                 val settings = com.example.data.settings.SettingsManager(context)
-                assertFalse(settings.isFullHlsModeEnabled())
+                assertTrue(settings.isFullHlsModeEnabled())
 
                 var toggledCallback: Boolean? = null
                 val adapter = com.example.ui.adapter.PlayerAdapter(
@@ -8799,14 +8799,21 @@ class ExampleRobolectricTest {
                     toggleRow.findViewById<android.widget.TextView>(R.id.tv_player_selected).visibility
                 )
                 val swView = toggleRow.findViewById<android.view.View>(R.id.sw_setting_toggle)
-                assertTrue(swView is com.google.android.material.materialswitch.MaterialSwitch)
-                assertFalse((swView as com.google.android.material.materialswitch.MaterialSwitch).isChecked)
+                assertTrue(swView is com.example.ui.view.ZenRiveSwitchView)
+                assertFalse((swView as com.example.ui.view.ZenRiveSwitchView).isChecked)
+                assertTrue(swView.isClickable)
+                assertFalse(swView.isFocusable)
 
                 val generalFooter = context.getString(R.string.settings_footer_general)
                 assertEquals("Choose your start screen, match source, and stream options.", generalFooter)
 
                 toggleRow.performClick()
+                assertNull("Clicking row bar on mobile must not toggle switch", toggledCallback)
+                assertFalse(swView.isChecked)
+
+                swView.performClick()
                 assertEquals(true, toggledCallback)
+                assertTrue(swView.isChecked)
                 settings.setFullHlsModeEnabled(true)
                 assertTrue(settings.isFullHlsModeEnabled())
 
@@ -8917,18 +8924,17 @@ class ExampleRobolectricTest {
             android.view.View.GONE,
             stalkerhekRow.findViewById<android.widget.TextView>(R.id.tv_player_selected).visibility
         )
-        val m3Switch = stalkerhekRow.findViewById<com.google.android.material.materialswitch.MaterialSwitch>(
+        val riveSwitch = stalkerhekRow.findViewById<com.example.ui.view.ZenRiveSwitchView>(
             R.id.sw_setting_toggle
         )
-        assertNotNull("Settings toggle must be a Material 3 MaterialSwitch", m3Switch)
-        assertTrue(m3Switch.isChecked)
-        val checkedColor = m3Switch.trackTintList?.getColorForState(
-            intArrayOf(android.R.attr.state_checked),
-            0
-        )
+        assertNotNull("Settings toggle must be a ZenRiveSwitchView", riveSwitch)
+        assertTrue(riveSwitch.isChecked)
+        assertTrue(riveSwitch.isClickable)
+        assertFalse(riveSwitch.isFocusable)
         assertEquals(
-            androidx.core.content.ContextCompat.getColor(context, R.color.zen_gold),
-            checkedColor
+            2.3f,
+            com.example.ui.view.ZenRiveSwitchView.DEFAULT_TRACK_SCALE,
+            0.001f
         )
 
         val portal = com.example.data.stalker.StalkerPortal(
@@ -8951,8 +8957,12 @@ class ExampleRobolectricTest {
         )
 
         try {
-            // Turn OFF Stalkerhek via UI row click -> stops and bypasses proxy
+            // Clicking bar on mobile must not toggle; clicking switch turns OFF cleanly
             stalkerhekRow.performClick()
+            assertNull(toggledValue)
+            assertTrue(settings.isStalkerhekEnabled())
+
+            riveSwitch.performClick()
             assertEquals(false, toggledValue)
             assertFalse(settings.isStalkerhekEnabled())
             assertFalse(com.example.player.StalkerHlsProxyManager.isEnabled(context))
@@ -8967,9 +8977,9 @@ class ExampleRobolectricTest {
                 )
             )
 
-            // Turn ON Stalkerhek back via UI row click -> re-opens proxy system cleanly
+            // Turn ON Stalkerhek back via switch click -> re-opens proxy system cleanly
             org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(250))
-            stalkerhekRow.performClick()
+            riveSwitch.performClick()
             assertEquals(true, toggledValue)
             assertTrue(settings.isStalkerhekEnabled())
             assertTrue(com.example.player.StalkerHlsProxyManager.isEnabled(context))

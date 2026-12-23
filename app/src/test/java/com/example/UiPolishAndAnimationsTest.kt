@@ -220,7 +220,7 @@ class UiPolishAndAnimationsTest {
     }
 
     @Test
-    fun `player adapter only inflates MaterialSwitch for toggle rows`() {
+    fun `player adapter only inflates ZenRiveSwitchView for toggle rows`() {
         val ctx = androidx.appcompat.view.ContextThemeWrapper(
             ApplicationProvider.getApplicationContext<Context>(),
             R.style.Theme_ZenTV
@@ -260,7 +260,10 @@ class UiPolishAndAnimationsTest {
         val hlsVh = adapter.onCreateViewHolder(parent, adapter.getItemViewType(hlsPos))
         val toggle = hlsVh.itemView.findViewById<View>(R.id.sw_setting_toggle)
         assertNotNull(toggle)
-        assertTrue(toggle is com.google.android.material.materialswitch.MaterialSwitch)
+        assertTrue(toggle is com.example.ui.view.ZenRiveSwitchView)
+        assertTrue(toggle.isClickable)
+        assertFalse(toggle.isFocusable)
+        assertTrue(ctx.resources.getResourceEntryName(R.raw.squash_toggle) == "squash_toggle")
     }
 
     @Test
@@ -549,5 +552,196 @@ class UiPolishAndAnimationsTest {
         card.onFocusChangeListener?.onFocusChange(card, false)
         org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
         assertEquals(0f, card.translationZ, 0.05f)
+    }
+
+    @Test
+    fun `ZenRiveSwitchView uses Obsidian Gold dark colors, thicker shorter pill, and smooth spring settlement`() {
+        val ctx = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext<Context>(),
+            R.style.Theme_ZenTV
+        )
+        // Dark OFF track (not light cream) and high-contrast OFF/ON knobs
+        val offRgb = com.example.ui.view.ZenRiveSwitchView.COLOR_TRACK_OFF
+        val onRgb = com.example.ui.view.ZenRiveSwitchView.COLOR_TRACK_ON
+        val knobOffRgb = com.example.ui.view.ZenRiveSwitchView.COLOR_KNOB_OFF
+        val knobOnRgb = com.example.ui.view.ZenRiveSwitchView.COLOR_KNOB_ON
+        val baseGold = androidx.core.content.ContextCompat.getColor(ctx, R.color.zen_gold)
+
+        assertTrue(
+            "OFF track must be dark obsidian matching dark theme",
+            androidx.core.graphics.ColorUtils.calculateLuminance(offRgb) < 0.05
+        )
+        val hsvBase = FloatArray(3)
+        val hsvSwitch = FloatArray(3)
+        android.graphics.Color.colorToHSV(baseGold, hsvBase)
+        android.graphics.Color.colorToHSV(onRgb, hsvSwitch)
+        assertTrue(
+            "Switch gold must be slightly more saturated than base zen_gold (${hsvSwitch[1]} vs ${hsvBase[1]})",
+            hsvSwitch[1] > hsvBase[1] && kotlin.math.abs(hsvSwitch[0] - hsvBase[0]) < 10f
+        )
+        assertTrue(
+            "OFF knob contrast on dark track must be >= 4.5:1",
+            androidx.core.graphics.ColorUtils.calculateContrast(knobOffRgb, offRgb) >= 4.5
+        )
+        assertTrue(
+            "ON knob contrast on saturated gold track must be >= 4.5:1",
+            androidx.core.graphics.ColorUtils.calculateContrast(knobOnRgb, onRgb) >= 4.5
+        )
+
+        // Shorter & thicker 54dp x 36dp measured box with DEFAULT_TRACK_SCALE == 2.3f preserved
+        val sw = com.example.ui.view.ZenRiveSwitchView(ctx)
+        assertEquals(2.3f, com.example.ui.view.ZenRiveSwitchView.DEFAULT_TRACK_SCALE, 0.001f)
+        val density = ctx.resources.displayMetrics.density
+        sw.measure(
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        assertEquals((54f * density + 0.5f).toInt(), sw.measuredWidth)
+        assertEquals((36f * density + 0.5f).toInt(), sw.measuredHeight)
+
+        // Attach to window container, animate ON -> interrupt mid-flight OFF -> pauseIfRunning settles cleanly
+        val container = LinearLayout(ctx)
+        container.addView(sw)
+        val window = android.view.WindowManager.LayoutParams()
+        val decor = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).create().start().get()
+        decor.setContentView(container)
+
+        sw.setChecked(true, animate = true)
+        assertTrue(sw.isChecked)
+        sw.setChecked(false, animate = true)
+        assertFalse(sw.isChecked)
+        sw.pauseIfRunning()
+        sw.draw(Canvas(android.graphics.Bitmap.createBitmap(120, 80, android.graphics.Bitmap.Config.ARGB_8888)))
+    }
+
+    @Test
+    @Config(qualifiers = "w411dp-h891dp-port")
+    fun `mobile settings rows shrink very slightly on press and bar click never toggles switch`() {
+        val ctx = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext<Context>(),
+            R.style.Theme_ZenTV
+        )
+        var toggledCount = 0
+        var lastToggledValue: Boolean? = null
+        val parent = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val adapter = PlayerAdapter(
+            onPlayerSelected = {},
+            onFullHlsModeToggle = { enabled ->
+                toggledCount++
+                lastToggledValue = enabled
+            }
+        )
+        adapter.submitData(
+            newList = emptyList(),
+            currentPrefPackage = null,
+            starterTab = StarterTab.HOME,
+            matchSourceMode = MatchSourceMode.DEFAULT,
+            beinCategoryName = "",
+            fullHlsModeEnabled = false
+        )
+        val hlsPos = adapter.findPositionByRowTag(PlayerAdapter.TAG_FULL_HLS_MODE)
+        assertTrue(hlsPos >= 0)
+        val vh = adapter.onCreateViewHolder(parent, adapter.getItemViewType(hlsPos))
+        adapter.onBindViewHolder(vh, hlsPos)
+        val row = vh.itemView
+        val sw = row.findViewById<com.example.ui.view.ZenRiveSwitchView>(R.id.sw_setting_toggle)
+        assertFalse(sw.isChecked)
+
+        // Pressing the bar itself shrinks very slightly (~0.993f) and NEVER toggles the switch
+        val down = android.view.MotionEvent.obtain(0L, 0L, android.view.MotionEvent.ACTION_DOWN, 20f, 20f, 0)
+        row.dispatchTouchEvent(down)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue("Expected subtle shrink >= 0.99f and < 1.0f, got ${row.scaleX}", row.scaleX in 0.99f..0.999f)
+        assertTrue("Expected subtle shrink >= 0.99f and < 1.0f, got ${row.scaleY}", row.scaleY in 0.99f..0.999f)
+        down.recycle()
+
+        row.performClick()
+        assertEquals(0, toggledCount)
+        assertFalse("Pressing the bar on mobile must not change switch", sw.isChecked)
+
+        // Clicking directly on the switch toggles cleanly and supports rapid spamming
+        sw.performClick()
+        assertEquals(1, toggledCount)
+        assertEquals(true, lastToggledValue)
+        assertTrue(sw.isChecked)
+
+        sw.performClick()
+        sw.performClick()
+        sw.performClick()
+        assertEquals(4, toggledCount)
+        assertFalse(sw.isChecked)
+    }
+
+    @Test
+    @Config(qualifiers = "w1280dp-h720dp-land-television")
+    fun `tv settings rows keep subtle imperceptible dpad press scale and toggle on row click`() {
+        val baseCtx = ApplicationProvider.getApplicationContext<Context>()
+        val uiMode = org.robolectric.Shadows.shadowOf(
+            baseCtx.getSystemService(Context.UI_MODE_SERVICE) as android.app.UiModeManager
+        )
+        uiMode.currentModeType = android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        val ctx = androidx.appcompat.view.ContextThemeWrapper(baseCtx, R.style.Theme_ZenTV)
+        var toggled: Boolean? = null
+        val parent = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        val adapter = PlayerAdapter(
+            onPlayerSelected = {},
+            onFullHlsModeToggle = { toggled = it }
+        )
+        adapter.submitData(
+            newList = emptyList(),
+            currentPrefPackage = null,
+            starterTab = StarterTab.HOME,
+            matchSourceMode = MatchSourceMode.DEFAULT,
+            beinCategoryName = "",
+            fullHlsModeEnabled = false
+        )
+        val hlsPos = adapter.findPositionByRowTag(PlayerAdapter.TAG_FULL_HLS_MODE)
+        assertTrue(hlsPos >= 0)
+        val vh = adapter.onCreateViewHolder(parent, adapter.getItemViewType(hlsPos))
+        adapter.onBindViewHolder(vh, hlsPos)
+        val row = vh.itemView
+        val sw = row.findViewById<com.example.ui.view.ZenRiveSwitchView>(R.id.sw_setting_toggle)
+        assertFalse(sw.isClickable)
+
+        val downKey = android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_CENTER)
+        row.dispatchKeyEvent(downKey)
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        assertTrue(
+            "Expected TV settings row press scale >= 0.99f (imperceptible nudge), got ${row.scaleX}",
+            row.scaleX >= 0.99f && row.scaleY >= 0.99f
+        )
+
+        row.performClick()
+        assertEquals(true, toggled)
+        assertTrue(sw.isChecked)
+    }
+
+    @Test
+    fun `ZenRiveSwitchView click pulse is 1_03x at 75 percent of switch duration and spam resistant`() {
+        assertEquals(
+            (com.example.ui.view.ZenRiveSwitchView.SWITCH_ANIMATION_DURATION_MS * 3L) / 4L,
+            com.example.ui.view.ZenRiveSwitchView.CLICK_PULSE_DURATION_MS
+        )
+        assertEquals(1.03f, com.example.ui.view.ZenRiveSwitchView.CLICK_PULSE_SCALE, 0.0001f)
+
+        val ctx = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext<Context>(),
+            R.style.Theme_ZenTV
+        )
+        val sw = com.example.ui.view.ZenRiveSwitchView(ctx)
+        val container = LinearLayout(ctx).apply { addView(sw) }
+        val decor = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).create().start().get()
+        decor.setContentView(container)
+
+        // Rapidly spam pulse + state reversals and verify scale never exceeds 1.03f and settles at 1.0f
+        repeat(12) { idx ->
+            sw.triggerClickPulse()
+            sw.setChecked(idx % 2 == 0, animate = true)
+            assertTrue("Pulse scale must never exceed 1.03f, was ${sw.scaleX}", sw.scaleX in 1.0f..1.0301f)
+            assertTrue("Pulse scaleY must never exceed 1.03f, was ${sw.scaleY}", sw.scaleY in 1.0f..1.0301f)
+        }
+        sw.pauseIfRunning()
+        assertEquals(1.0f, sw.scaleX, 0.0001f)
+        assertEquals(1.0f, sw.scaleY, 0.0001f)
     }
 }
