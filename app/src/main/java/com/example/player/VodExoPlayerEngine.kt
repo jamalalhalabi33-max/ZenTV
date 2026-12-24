@@ -11,6 +11,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -32,9 +33,13 @@ data class VodStreamMetadata(
 )
 
 /**
- * Pure Media3 (ExoPlayer) backend for Movies & Shows matching Just Player Pro's default
- * Media3 pipeline — no libmpv, no local proxy, no custom header spoofing, no watchdogs,
- * and no custom retry/recovery loops. Opens stream links directly with Media3 defaults.
+ * Pure Media3 (ExoPlayer) backend for Movies & Shows matching Just Player Pro's defaults —
+ * no libmpv, no loopback proxy server, no custom header spoofing, and no custom recovery loops.
+ *
+ * When a [tokenRefresher] is provided (for short-lived token streams like `/play/movie.php`),
+ * wraps the HTTP DataSource directly with [TokenRefreshingHttpDataSource] so expired tokens
+ * refresh silently in the background on Media3's loader thread with zero playback resets,
+ * capped to a 15–20s pre-buffer ahead of playback.
  *
  * Live TV continues using ZeroStreamEngine untouched.
  */
@@ -43,12 +48,17 @@ class VodExoPlayerEngine(
     private val context: Context,
     extraHeaders: Map<String, String> = emptyMap(),
     val liveCueBuffer: LiveCueCaptureBuffer = LiveCueCaptureBuffer(),
+    private val initialStreamUri: Uri? = null,
+    private val tokenRefresher: ((failedUri: Uri, currentHeaders: Map<String, String>) -> Pair<Uri, Map<String, String>>?)? = null,
     private val onPlaybackError: ((String) -> Unit)? = null
 ) {
     var player: ExoPlayer? = null
         private set
 
     val sanitizedHeaders: Map<String, String> = sanitizeHeaders(extraHeaders)
+
+    var tokenState: TokenRefreshingHttpDataSource.TokenState? = null
+        private set
 
     @Volatile
     var latestStreamMetadata: VodStreamMetadata? = null
@@ -58,19 +68,29 @@ class VodExoPlayerEngine(
         get() = NetworkClients.subtitleClient
 
     fun initPlayer(): ExoPlayer {
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .apply {
-                if (sanitizedHeaders.isNotEmpty()) {
-                    setDefaultRequestProperties(sanitizedHeaders)
-                    sanitizedHeaders.entries
-                        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
-                        ?.value
-                        ?.let { setUserAgent(it) }
+        val upstreamFactory: DataSource.Factory = if (tokenRefresher != null && initialStreamUri != null) {
+            val state = TokenRefreshingHttpDataSource.TokenState(
+                initialUri = initialStreamUri,
+                initialHeaders = sanitizedHeaders,
+                tokenRefresher = tokenRefresher
+            )
+            tokenState = state
+            TokenRefreshingHttpDataSource.Factory(state = state)
+        } else {
+            DefaultHttpDataSource.Factory()
+                .setAllowCrossProtocolRedirects(true)
+                .apply {
+                    if (sanitizedHeaders.isNotEmpty()) {
+                        setDefaultRequestProperties(sanitizedHeaders)
+                        sanitizedHeaders.entries
+                            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                            ?.value
+                            ?.let { setUserAgent(it) }
+                    }
                 }
-            }
+        }
 
-        val dataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
+        val dataSourceFactory = DefaultDataSource.Factory(context, upstreamFactory)
         val extractorsFactory = DefaultExtractorsFactory()
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
 
@@ -79,7 +99,7 @@ class VodExoPlayerEngine(
             .setEnableDecoderFallback(true)
 
         val trackSelector = DefaultTrackSelector(context)
-        val loadControl = DefaultLoadControl()
+        val loadControl = buildCappedVodLoadControl()
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -150,7 +170,7 @@ class VodExoPlayerEngine(
     }
 
     fun onSeekInitiated() {
-        // Pure Media3 player handles seeks directly.
+        // Pure Media3 player handles seeks directly; TokenRefreshingHttpDataSource handles token expiry silently.
     }
 
     fun canSafelySeek(): Boolean {
@@ -289,13 +309,42 @@ class VodExoPlayerEngine(
         }
     }
 
+    /**
+     * Stops playback and detaches the video surface BEFORE releasing MediaCodec so Android
+     * never logs `cancelBuffer: BufferQueue has no connected producer`.
+     */
     fun release() {
-        runCatching { player?.release() }
+        val exo = player
         player = null
+        if (exo != null) {
+            runCatching { exo.playWhenReady = false }
+            runCatching { exo.stop() }
+            runCatching { exo.clearVideoSurface() }
+            runCatching { exo.release() }
+        }
     }
 
     companion object {
         const val SEEK_INCREMENT_MS = 10_000L
+
+        // Cap pre-buffering strictly to 15–20s ahead of playback so short-lived tokens refresh
+        // quietly in the background without wasting bandwidth or stalling on unbuffered seeks.
+        const val VOD_MIN_BUFFER_MS = 15_000
+        const val VOD_MAX_BUFFER_MS = 20_000
+        const val VOD_PLAYBACK_START_BUFFER_MS = 2_000
+        const val VOD_PLAYBACK_REBUFFER_MS = 3_000
+
+        internal fun buildCappedVodLoadControl(): DefaultLoadControl =
+            DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    VOD_MIN_BUFFER_MS,
+                    VOD_MAX_BUFFER_MS,
+                    VOD_PLAYBACK_START_BUFFER_MS,
+                    VOD_PLAYBACK_REBUFFER_MS
+                )
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBackBuffer(0, false)
+                .build()
 
         fun buildFriendlyErrorMessage(error: PlaybackException): String {
             val causeMsg = error.cause?.message?.trim().orEmpty()

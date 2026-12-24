@@ -649,10 +649,18 @@ class PlayerActivity : AppCompatActivity() {
                 ).also { vodUiController = it }
             }
 
+            val rawStreamStr = streamUri.toString()
+            val canRefreshToken = activeStalkerContext != null || StalkerPortalClient.isPlayPhpEndpoint(rawStreamStr)
             val engine = VodExoPlayerEngine(
                 context = this,
                 extraHeaders = headers,
-                liveCueBuffer = sharedLiveCueBuffer
+                liveCueBuffer = sharedLiveCueBuffer,
+                initialStreamUri = streamUri,
+                tokenRefresher = if (canRefreshToken) {
+                    { failedUri, _ -> refreshVodTokenSync(failedUri.toString()) }
+                } else {
+                    null
+                }
             )
             vodEngine = engine
             val exoPlayer = engine.initPlayer()
@@ -684,12 +692,104 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Synchronously refreshes an expiring Stalker/play.php VOD URL on Media3's background loader
+     * thread without touching UI, codecs, or active playback state.
+     */
+    private fun refreshVodTokenSync(staleUrl: String): Pair<Uri, Map<String, String>>? {
+        return runCatching {
+            val db = ZenDatabaseHelper.getInstance(applicationContext)
+            val currentCtx = activeStalkerContext
+            if (currentCtx != null) {
+                val latestPortal = db.getStalkerPortalById(currentCtx.portalId) ?: currentCtx.toPortal()
+                val item = currentCtx.toMediaItem()
+                var (updatedPortal, freshUrl) = stalkerPortalClient.resolvePlaybackUrl(
+                    portal = latestPortal,
+                    item = item,
+                    forceSessionRefresh = false,
+                    avoidStaleUrl = staleUrl,
+                    preferLiveM3u8 = false
+                ) { hs ->
+                    db.updateStalkerPortalSession(latestPortal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                }
+                if (freshUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
+                    val retryPair = stalkerPortalClient.resolvePlaybackUrl(
+                        portal = updatedPortal,
+                        item = item,
+                        forceSessionRefresh = true,
+                        avoidStaleUrl = staleUrl,
+                        preferLiveM3u8 = false
+                    ) { hs ->
+                        db.updateStalkerPortalSession(latestPortal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                    }
+                    updatedPortal = retryPair.first
+                    freshUrl = retryPair.second
+                }
+                if (!freshUrl.isNullOrBlank() && StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
+                    val freshHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
+                        portal = updatedPortal,
+                        streamUrl = freshUrl,
+                        includeLiveSessionAuth = StalkerPortalClient.isPlayPhpEndpoint(freshUrl)
+                    )
+                    activeStalkerContext = currentCtx.copy(
+                        endpointUrl = updatedPortal.endpointUrl,
+                        lastToken = updatedPortal.lastToken,
+                        watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id),
+                        stbModel = updatedPortal.stbModel
+                    )
+                    val parsedUri = Uri.parse(freshUrl)
+                    activeStreamUri = parsedUri
+                    activeHeaders = freshHeaders
+                    return@runCatching parsedUri to freshHeaders
+                }
+            }
+
+            if (StalkerPortalClient.isPlayPhpEndpoint(staleUrl)) {
+                val refreshPair = stalkerPortalClient.refreshPlayUrlDirectly(
+                    rawPlayUrl = staleUrl,
+                    portalLookup = { origin, mac ->
+                        val normTargetOrigin = StalkerPortalClient.extractPortalOrigin(origin).lowercase()
+                        db.getStalkerPortals().firstOrNull { p ->
+                            val pMac = StalkerPortalClient.normalizeMac(p.macAddress)
+                            val pOrigin = StalkerPortalClient.extractPortalOrigin(p.endpointUrl ?: p.portalUrl).lowercase()
+                            pMac == mac && pOrigin == normTargetOrigin
+                        }
+                    }
+                )
+                val updatedPortal = refreshPair?.first
+                val freshUrl = refreshPair?.second
+                if (updatedPortal != null && !freshUrl.isNullOrBlank() && StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
+                    if (!updatedPortal.id.startsWith("ephemeral_")) {
+                        db.updateStalkerPortalSession(
+                            updatedPortal.id,
+                            updatedPortal.endpointUrl,
+                            updatedPortal.lastToken,
+                            updatedPortal.stbModel
+                        )
+                    }
+                    val freshHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
+                        portal = updatedPortal,
+                        streamUrl = freshUrl,
+                        includeLiveSessionAuth = StalkerPortalClient.isPlayPhpEndpoint(freshUrl)
+                    )
+                    val parsedUri = Uri.parse(freshUrl)
+                    activeStreamUri = parsedUri
+                    activeHeaders = freshHeaders
+                    return@runCatching parsedUri to freshHeaders
+                }
+            }
+            null
+        }.getOrNull()
+    }
+
     private fun releaseActiveVodEngineOnly(container: FrameLayout, keepUiController: Boolean) {
         if (!keepUiController) {
             vodUiController?.release()
             vodUiController = null
             aiSubtitleView = null
         }
+        vodEngine?.release()
+        vodEngine = null
         vodPlayerView?.let { oldPv ->
             oldPv.player = null
             if (keepUiController) {
@@ -697,8 +797,6 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
         vodPlayerView = null
-        vodEngine?.release()
-        vodEngine = null
         streamEngine?.let { prior ->
             runCatching { prior.player?.stop() }
             rawSurfaceView?.let { runCatching { prior.player?.clearVideoSurfaceView(it) } }
@@ -1057,12 +1155,11 @@ class PlayerActivity : AppCompatActivity() {
         matchEngine = null
         vodUiController?.release()
         vodUiController = null
+        vodEngine?.release()
+        vodEngine = null
         vodPlayerView?.player = null
         vodPlayerView = null
         aiSubtitleView = null
-
-        vodEngine?.release()
-        vodEngine = null
 
         streamEngine?.let { prior ->
             runCatching { prior.player?.stop() }
@@ -1515,10 +1612,10 @@ class PlayerActivity : AppCompatActivity() {
         matchEngine = null
         vodUiController?.release()
         vodUiController = null
-        vodPlayerView?.player = null
-        vodPlayerView = null
         vodEngine?.release()
         vodEngine = null
+        vodPlayerView?.player = null
+        vodPlayerView = null
         streamEngine?.let { prior ->
             runCatching { prior.player?.stop() }
             rawSurfaceView?.let { runCatching { prior.player?.clearVideoSurfaceView(it) } }
@@ -1536,12 +1633,12 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        super.onDestroy()
         mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
+        releaseAllPlayers()
         com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(null)
         previousUncaughtHandler?.let { Thread.setDefaultUncaughtExceptionHandler(it) }
         previousUncaughtHandler = null
-        releaseAllPlayers()
+        super.onDestroy()
     }
 
     companion object {
