@@ -6,6 +6,47 @@
     android:layout_height="match_parent"
     android:layoutDirection="ltr">
 
+    <!-- DOUBLE-TAP SEEK FEEDBACK BADGES (visible even when HUD is hidden) -->
+    <TextView
+        android:id="@+id/tv_vod_seek_left_indicator"
+        android:layout_width="wrap_content"
+        android:layout_height="44dp"
+        android:layout_gravity="start|center_vertical"
+        android:layout_marginStart="36dp"
+        android:background="@drawable/bg_vod_seek_feedback"
+        android:clickable="false"
+        android:focusable="false"
+        android:fontFamily="@font/space_grotesk"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:paddingStart="18dp"
+        android:paddingEnd="18dp"
+        android:text="−10s"
+        android:textColor="@color/zen_text_primary"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
+    <TextView
+        android:id="@+id/tv_vod_seek_right_indicator"
+        android:layout_width="wrap_content"
+        android:layout_height="44dp"
+        android:layout_gravity="end|center_vertical"
+        android:layout_marginEnd="36dp"
+        android:background="@drawable/bg_vod_seek_feedback"
+        android:clickable="false"
+        android:focusable="false"
+        android:fontFamily="@font/space_grotesk"
+        android:fontFeatureSettings="tnum"
+        android:gravity="center"
+        android:paddingStart="18dp"
+        android:paddingEnd="18dp"
+        android:text="+10s"
+        android:textColor="@color/zen_text_primary"
+        android:textSize="14sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
+
     <!-- CONTROLLER HUD LAYER (auto-shows/hides on touch & D-pad) -->
     <FrameLayout
         android:id="@+id/vod_hud_group"
@@ -13,7 +54,7 @@
         android:layout_height="match_parent"
         android:visibility="visible">
 
-        <!-- TOP CINEMA BAR -->
+        <!-- TOP MINIMAL CINEMA BAR -->
         <LinearLayout
             android:id="@+id/vod_top_bar"
             android:layout_width="match_parent"
@@ -25,38 +66,20 @@
             android:paddingStart="20dp"
             android:paddingTop="18dp"
             android:paddingEnd="20dp"
-            android:paddingBottom="28dp">
+            android:paddingBottom="34dp">
 
-            <LinearLayout
+            <ImageButton
                 android:id="@+id/btn_vod_back"
-                android:layout_width="wrap_content"
+                android:layout_width="48dp"
                 android:layout_height="48dp"
-                android:background="@drawable/bg_vod_pill"
+                android:background="@drawable/bg_vod_icon_btn"
                 android:clickable="true"
+                android:contentDescription="@string/vod_close_player"
                 android:focusable="true"
-                android:gravity="center"
-                android:minWidth="48dp"
                 android:nextFocusDown="@id/btn_vod_play_pause"
-                android:nextFocusRight="@id/btn_vod_decoder"
-                android:orientation="horizontal"
-                android:paddingStart="14dp"
-                android:paddingEnd="16dp">
-
-                <ImageView
-                    android:layout_width="18dp"
-                    android:layout_height="18dp"
-                    android:contentDescription="@string/vod_close_player"
-                    android:src="@drawable/ic_back" />
-
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginStart="6dp"
-                    android:text="@string/vod_close_player"
-                    android:textColor="@color/zen_text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                android:padding="13dp"
+                android:scaleType="fitCenter"
+                android:src="@drawable/ic_back" />
 
             <TextView
                 android:id="@+id/tv_vod_title"
@@ -66,16 +89,18 @@
                 android:layout_marginEnd="14dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:fontFamily="@font/unbounded"
+                android:fontFamily="@font/space_grotesk"
+                android:letterSpacing="-0.01"
                 android:maxLines="1"
                 android:shadowColor="#B3000000"
                 android:shadowDx="0"
-                android:shadowDy="2"
+                android:shadowDy="1"
                 android:shadowRadius="4"
                 android:textColor="@color/zen_text_primary"
                 android:textSize="17sp"
                 android:textStyle="bold" />
 
+            <!-- Hidden from UI per minimal control layout; ID retained for compatibility -->
             <TextView
                 android:id="@+id/btn_vod_decoder"
                 android:layout_width="wrap_content"
@@ -85,8 +110,6 @@
                 android:focusable="true"
                 android:gravity="center"
                 android:minWidth="48dp"
-                android:nextFocusDown="@id/btn_vod_play_pause"
-                android:nextFocusLeft="@id/btn_vod_back"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
                 android:text="@string/vod_decoder_hw"
@@ -96,7 +119,7 @@
                 android:visibility="gone" />
         </LinearLayout>
 
-        <!-- CENTER TRANSPORT CLUSTER -->
+        <!-- CENTER TRANSPORT CLUSTER (REWIND 10s • PLAY/PAUSE • FORWARD 10s) -->
         <LinearLayout
             android:id="@+id/vod_center_controls"
             android:layout_width="wrap_content"
@@ -107,8 +130,8 @@
 
             <ImageButton
                 android:id="@+id/btn_vod_rew"
-                android:layout_width="58dp"
-                android:layout_height="58dp"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
                 android:layout_marginEnd="28dp"
                 android:background="@drawable/bg_vod_icon_btn"
                 android:contentDescription="Rewind 10 seconds"
@@ -122,112 +145,118 @@
 
             <ImageButton
                 android:id="@+id/btn_vod_play_pause"
-                android:layout_width="72dp"
-                android:layout_height="72dp"
-                android:background="@drawable/bg_vod_icon_btn"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
+                android:background="@drawable/bg_vod_play_btn"
                 android:contentDescription="Play or Pause"
                 android:focusable="true"
                 android:nextFocusDown="@id/vod_time_bar"
                 android:nextFocusLeft="@id/btn_vod_rew"
                 android:nextFocusRight="@id/btn_vod_ffwd"
                 android:nextFocusUp="@id/btn_vod_back"
-                android:padding="20dp"
+                android:padding="21dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_pause" />
 
             <ImageButton
                 android:id="@+id/btn_vod_ffwd"
-                android:layout_width="58dp"
-                android:layout_height="58dp"
+                android:layout_width="56dp"
+                android:layout_height="56dp"
                 android:layout_marginStart="28dp"
                 android:background="@drawable/bg_vod_icon_btn"
                 android:contentDescription="Forward 10 seconds"
                 android:focusable="true"
                 android:nextFocusDown="@id/vod_time_bar"
                 android:nextFocusLeft="@id/btn_vod_play_pause"
-                android:nextFocusUp="@id/btn_vod_decoder"
+                android:nextFocusUp="@id/btn_vod_back"
                 android:padding="15dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_ffwd_10" />
         </LinearLayout>
 
-        <!-- BOTTOM TIMELINE & TRACK CONTROLS DECK -->
-        <LinearLayout
+        <!-- BOTTOM TIMELINE & TRACK DECK (JUST PLAYER PRO STYLE IN OBSIDIAN GOLD) -->
+        <FrameLayout
             android:id="@+id/vod_bottom_bar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom"
             android:background="@drawable/bg_vod_bottom_scrim"
-            android:orientation="vertical"
-            android:paddingStart="20dp"
-            android:paddingTop="32dp"
-            android:paddingEnd="20dp"
-            android:paddingBottom="18dp">
+            android:paddingStart="16dp"
+            android:paddingTop="34dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="16dp">
 
-            <!-- SCRUBBER ROW -->
             <LinearLayout
+                android:id="@+id/vod_bottom_deck"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_gravity="center_horizontal"
+                android:background="@drawable/bg_vod_deck"
+                android:orientation="vertical"
+                android:paddingStart="18dp"
+                android:paddingTop="12dp"
+                android:paddingEnd="18dp"
+                android:paddingBottom="12dp">
 
-                <TextView
-                    android:id="@+id/tv_vod_position"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="@font/space_grotesk"
-                    android:minWidth="56dp"
-                    android:text="00:00"
-                    android:textColor="@color/zen_text_primary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-
-                <androidx.media3.ui.DefaultTimeBar
-                    android:id="@+id/vod_time_bar"
-                    android:layout_width="0dp"
-                    android:layout_height="32dp"
-                    android:layout_marginStart="10dp"
-                    android:layout_marginEnd="10dp"
-                    android:layout_weight="1"
-                    android:focusable="true"
-                    android:nextFocusDown="@id/btn_vod_soundtrack"
-                    android:nextFocusUp="@id/btn_vod_play_pause"
-                    app:ad_marker_color="@color/zen_gold"
-                    app:bar_height="4dp"
-                    app:buffered_color="#66F4F1EA"
-                    app:played_color="@color/zen_gold"
-                    app:scrubber_color="#FFFFFF"
-                    app:scrubber_disabled_size="0dp"
-                    app:scrubber_dragged_size="18dp"
-                    app:scrubber_enabled_size="14dp"
-                    app:touch_target_height="48dp"
-                    app:unplayed_color="#33F4F1EA" />
-
-                <TextView
-                    android:id="@+id/tv_vod_duration"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="@font/space_grotesk"
-                    android:gravity="end"
-                    android:minWidth="56dp"
-                    android:text="00:00"
-                    android:textColor="@color/zen_text_secondary"
-                    android:textSize="13sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <!-- ACTION PILLS ROW (SOUNDTRACK, SUBTITLES, AI TRANSLATE) -->
-            <HorizontalScrollView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:fillViewport="true"
-                android:overScrollMode="never"
-                android:scrollbars="none">
-
+                <!-- SCRUBBER ROW -->
                 <LinearLayout
-                    android:layout_width="wrap_content"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/tv_vod_position"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="@font/space_grotesk"
+                        android:fontFeatureSettings="tnum"
+                        android:minWidth="50dp"
+                        android:text="00:00"
+                        android:textColor="@color/zen_text_primary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+
+                    <androidx.media3.ui.DefaultTimeBar
+                        android:id="@+id/vod_time_bar"
+                        android:layout_width="0dp"
+                        android:layout_height="36dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:focusable="true"
+                        android:nextFocusDown="@id/btn_vod_soundtrack"
+                        android:nextFocusUp="@id/btn_vod_play_pause"
+                        app:ad_marker_color="@color/zen_gold"
+                        app:bar_height="3.5dp"
+                        app:buffered_color="#59F4F1EA"
+                        app:played_color="@color/zen_gold"
+                        app:scrubber_color="#FFE27A"
+                        app:scrubber_disabled_size="0dp"
+                        app:scrubber_dragged_size="16dp"
+                        app:scrubber_enabled_size="12dp"
+                        app:touch_target_height="48dp"
+                        app:unplayed_color="#29F4F1EA" />
+
+                    <TextView
+                        android:id="@+id/tv_vod_duration"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="@font/space_grotesk"
+                        android:fontFeatureSettings="tnum"
+                        android:gravity="end"
+                        android:minWidth="50dp"
+                        android:text="00:00"
+                        android:textColor="@color/zen_text_secondary"
+                        android:textSize="13sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- ONLY SOUNDTRACK & SUBTITLES BUTTONS -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
                     android:gravity="center"
                     android:orientation="horizontal">
 
@@ -235,16 +264,17 @@
                         android:id="@+id/btn_vod_soundtrack"
                         android:layout_width="wrap_content"
                         android:layout_height="48dp"
-                        android:layout_marginEnd="10dp"
+                        android:layout_marginEnd="12dp"
                         android:background="@drawable/bg_vod_pill"
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center_vertical"
+                        android:minWidth="48dp"
                         android:nextFocusRight="@id/btn_vod_subtitles"
                         android:nextFocusUp="@id/vod_time_bar"
                         android:orientation="horizontal"
-                        android:paddingStart="16dp"
-                        android:paddingEnd="16dp">
+                        android:paddingStart="18dp"
+                        android:paddingEnd="18dp">
 
                         <ImageView
                             android:layout_width="18dp"
@@ -257,6 +287,10 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="8dp"
+                            android:ellipsize="end"
+                            android:fontFamily="@font/space_grotesk"
+                            android:maxLines="1"
+                            android:maxWidth="160dp"
                             android:text="@string/vod_soundtrack"
                             android:textColor="@color/zen_text_primary"
                             android:textSize="13sp"
@@ -267,17 +301,16 @@
                         android:id="@+id/btn_vod_subtitles"
                         android:layout_width="wrap_content"
                         android:layout_height="48dp"
-                        android:layout_marginEnd="10dp"
                         android:background="@drawable/bg_vod_pill"
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center_vertical"
+                        android:minWidth="48dp"
                         android:nextFocusLeft="@id/btn_vod_soundtrack"
-                        android:nextFocusRight="@id/btn_vod_ai_translate"
                         android:nextFocusUp="@id/vod_time_bar"
                         android:orientation="horizontal"
-                        android:paddingStart="16dp"
-                        android:paddingEnd="16dp">
+                        android:paddingStart="18dp"
+                        android:paddingEnd="18dp">
 
                         <ImageView
                             android:layout_width="18dp"
@@ -290,12 +323,17 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginStart="8dp"
+                            android:ellipsize="end"
+                            android:fontFamily="@font/space_grotesk"
+                            android:maxLines="1"
+                            android:maxWidth="160dp"
                             android:text="@string/vod_subtitles"
                             android:textColor="@color/zen_text_primary"
                             android:textSize="13sp"
                             android:textStyle="bold" />
                     </LinearLayout>
 
+                    <!-- Hidden from UI: only Audio and Subtitles buttons stay visible -->
                     <LinearLayout
                         android:id="@+id/btn_vod_ai_translate"
                         android:layout_width="wrap_content"
@@ -304,11 +342,10 @@
                         android:clickable="true"
                         android:focusable="true"
                         android:gravity="center_vertical"
-                        android:nextFocusLeft="@id/btn_vod_subtitles"
-                        android:nextFocusUp="@id/vod_time_bar"
                         android:orientation="horizontal"
                         android:paddingStart="16dp"
-                        android:paddingEnd="16dp">
+                        android:paddingEnd="16dp"
+                        android:visibility="gone">
 
                         <ImageView
                             android:layout_width="18dp"
@@ -336,11 +373,11 @@
                             android:textStyle="bold" />
                     </LinearLayout>
                 </LinearLayout>
-            </HorizontalScrollView>
-        </LinearLayout>
+            </LinearLayout>
+        </FrameLayout>
     </FrameLayout>
 
-    <!-- NON-BLOCKING IN-PLAYER RECOVERY OVERLAY (prevents crashing or kicking out on stream errors) -->
+    <!-- Kept hidden; no in-app alerts/error overlays shown -->
     <LinearLayout
         android:id="@+id/vod_error_overlay"
         android:layout_width="wrap_content"

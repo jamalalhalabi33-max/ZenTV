@@ -14,11 +14,7 @@ import com.example.data.db.ZenDatabaseHelper
 import com.example.data.model.Channel
 import com.example.data.model.Playlist
 import com.example.player.PlayerActivity
-import com.example.player.VodStreamProxy
 import com.example.ui.util.ZenToast
-import java.util.concurrent.atomic.AtomicBoolean
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -32,12 +28,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
-import java.io.BufferedReader
 import java.io.File
-import java.io.InputStreamReader
-import java.net.ServerSocket
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -52,141 +43,6 @@ class VodStabilityAndUiPolishTest {
         }
         ZenToast.dismissActiveImmediately()
         ZenToast.lastShownMessage = null
-    }
-
-    @Test
-    fun `VodStreamProxy caches redirect URL across Range requests and recovers from HTTP 462 via refresh`() {
-        val server = ServerSocket(0)
-        val port = server.localPort
-        val initialEndpointHits = AtomicInteger(0)
-        val cdnV1Hits = AtomicInteger(0)
-        val cdnV2Hits = AtomicInteger(0)
-        val refreshed = AtomicInteger(0)
-        val lastCdnV2Range = java.util.concurrent.atomic.AtomicReference<String?>(null)
-        val payload = ByteArray(100) { idx -> idx.toByte() }
-
-        val running = AtomicBoolean(true)
-        val serverThread = Thread {
-            while (running.get()) {
-                val sock = runCatching { server.accept() }.getOrNull() ?: break
-                Thread {
-                    runCatching {
-                        sock.use { s ->
-                            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
-                            val reqLine = reader.readLine() ?: return@use
-                            val parts = reqLine.split(" ")
-                            val path = parts.getOrNull(1).orEmpty()
-                            val headers = mutableMapOf<String, String>()
-                            while (true) {
-                                val line = reader.readLine() ?: break
-                                if (line.isEmpty()) break
-                                val idx = line.indexOf(':')
-                                if (idx > 0) {
-                                    headers[line.substring(0, idx).trim().lowercase()] =
-                                        line.substring(idx + 1).trim()
-                                }
-                            }
-                            val range = headers["range"]
-                            val startByte = range?.removePrefix("bytes=")?.substringBefore('-')?.toIntOrNull() ?: 0
-                            val endByte = (payload.size - 1).coerceAtLeast(startByte)
-                            val out = s.getOutputStream()
-
-                            when {
-                                path.startsWith("/play/movie.php") -> {
-                                    initialEndpointHits.incrementAndGet()
-                                    val resp = "HTTP/1.1 302 Found\r\n" +
-                                        "Location: http://127.0.0.1:$port/cdn/v1.mp4\r\n" +
-                                        "Set-Cookie: sid=tok_v1; Path=/\r\n" +
-                                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
-                                    out.write(resp.toByteArray())
-                                    out.flush()
-                                }
-                                path.startsWith("/cdn/v1.mp4") -> {
-                                    val hit = cdnV1Hits.incrementAndGet()
-                                    if (hit == 1) {
-                                        val body = payload.copyOfRange(startByte, endByte + 1)
-                                        val resp = "HTTP/1.1 206 Partial Content\r\n" +
-                                            "Content-Type: video/mp4\r\n" +
-                                            "Content-Range: bytes $startByte-$endByte/${payload.size}\r\n" +
-                                            "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
-                                        out.write(resp.toByteArray())
-                                        out.write(body)
-                                        out.flush()
-                                    } else {
-                                        val resp = "HTTP/1.1 462 Unprocessable\r\n" +
-                                            "Content-Length: 0\r\nConnection: close\r\n\r\n"
-                                        out.write(resp.toByteArray())
-                                        out.flush()
-                                    }
-                                }
-                                path.startsWith("/cdn/v2.mp4") -> {
-                                    cdnV2Hits.incrementAndGet()
-                                    lastCdnV2Range.set(range)
-                                    val body = payload.copyOfRange(startByte, endByte + 1)
-                                    val resp = "HTTP/1.1 206 Partial Content\r\n" +
-                                        "Content-Type: video/mp4\r\n" +
-                                        "Content-Range: bytes $startByte-$endByte/${payload.size}\r\n" +
-                                        "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n"
-                                    out.write(resp.toByteArray())
-                                    out.write(body)
-                                    out.flush()
-                                }
-                            }
-                        }
-                    }
-                }.apply { isDaemon = true; start() }
-            }
-        }.apply { isDaemon = true; start() }
-
-        val proxy = VodStreamProxy(
-            initialUrl = "http://127.0.0.1:$port/play/movie.php?token=once",
-            initialHeaders = mapOf("User-Agent" to "MAG254"),
-            preferOriginalHeaders = false,
-            onRefreshSource = {
-                refreshed.incrementAndGet()
-                "http://127.0.0.1:$port/cdn/v2.mp4" to mapOf("User-Agent" to "MAG254")
-            }
-        )
-        val client = OkHttpClient.Builder()
-            .readTimeout(5, TimeUnit.SECONDS)
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .build()
-
-        try {
-            val proxyUri = proxy.start()
-            assertNotNull(proxyUri)
-
-            // First request hits play/movie.php -> 302 -> /cdn/v1.mp4
-            val r1 = client.newCall(
-                Request.Builder().url(proxyUri.toString()).header("Range", "bytes=0-99").build()
-            ).execute()
-            assertEquals(206, r1.code)
-            assertEquals(100, r1.body?.bytes()?.size)
-            r1.close()
-            assertEquals(1, initialEndpointHits.get())
-            assertEquals(1, cdnV1Hits.get())
-
-            // Second Range request MUST NOT re-hit /play/movie.php; /cdn/v1.mp4 returns 462,
-            // so proxy should transparently recover via onRefreshSource -> /cdn/v2.mp4 with bytes=40-
-            val r2 = client.newCall(
-                Request.Builder().url(proxyUri.toString()).header("Range", "bytes=40-99").build()
-            ).execute()
-            assertEquals(206, r2.code)
-            val bytes2 = r2.body!!.bytes()
-            assertEquals(60, bytes2.size)
-            assertEquals(40.toByte(), bytes2[0])
-            r2.close()
-
-            assertEquals("Single-use play/movie.php must only be hit once", 1, initialEndpointHits.get())
-            assertTrue("Expected refresh after HTTP 462", refreshed.get() >= 1)
-            assertEquals(1, cdnV2Hits.get())
-            assertEquals("bytes=40-99", lastCdnV2Range.get())
-        } finally {
-            running.set(false)
-            proxy.stop()
-            runCatching { server.close() }
-            serverThread.interrupt()
-        }
     }
 
     @Test
@@ -360,8 +216,6 @@ class VodStabilityAndUiPolishTest {
             val fieldStyle = androidx.media3.ui.SubtitleView::class.java.getDeclaredField("style").apply { isAccessible = true }
             val style = fieldStyle.get(subView) as androidx.media3.ui.CaptionStyleCompat
             assertEquals(android.graphics.Color.argb(170, 12, 12, 12), style.backgroundColor)
-            assertEquals(1_000, com.example.player.VodExoPlayerEngine.VOD_PLAYBACK_START_BUFFER_MS)
-            assertEquals(1_500, com.example.player.VodExoPlayerEngine.VOD_PLAYBACK_REBUFFER_MS)
         } finally {
             controller.pause().stop().destroy()
             ShadowLooper.idleMainLooper()

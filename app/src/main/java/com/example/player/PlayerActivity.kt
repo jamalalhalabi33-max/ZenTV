@@ -125,7 +125,6 @@ class PlayerActivity : AppCompatActivity() {
     private var activeMatchServerIdx: Int = 0
     private var matchResolveJob: Job? = null
     private var matchHdExpandJob: Job? = null
-    private var vodWatchdogJob: Job? = null
     private var activeStalkerContext: StalkerPlaybackContext? = null
     private var activeProxySessionId: String? = null
     private var activeUpstreamUrl: String? = null
@@ -597,63 +596,24 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     /**
-     * Movies & Shows (VOD): Uses ExoPlayer with universal 8-bit SDR color format,
-     * fast OkHttp+LoadControl buffering, automatic software decoder fallback,
-     * custom native HUD, and non-crashing Error Dialog with Dismiss button.
+     * Movies & Shows (VOD): Pure Media3 backend matching Just Player Pro defaults —
+     * opens the link directly with no proxy, no watchdog, and no custom recovery loops.
      */
     private fun startVodPlayback(
         streamUri: Uri,
         headers: Map<String, String>,
-        startPositionMs: Long = 0L,
-        forceSoftwareVideo: Boolean = false,
-        forceSoftwareAudio: Boolean = false,
-        forceStereoPcm: Boolean = false,
-        useTextureView: Boolean = false,
-        recoveryTier: Int = 0,
-        useOriginalHeaders: Boolean = false
+        startPositionMs: Long = 0L
     ) {
         val container = rootContainer ?: return
         try {
             val prevController = vodUiController
             releaseActiveVodEngineOnly(container, keepUiController = prevController != null)
-            activeRecoveryTier = recoveryTier
 
-            // Universal 8-bit color space on window
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                runCatching {
-                    if (window.colorMode != ActivityInfo.COLOR_MODE_DEFAULT) {
-                        window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
-                    }
-                }
-            }
-
-            val resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-
-            val pv = if (useTextureView) {
-                PlayerView(this).apply {
-                    id = R.id.vod_player_view
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
-                    setBackgroundColor(Color.BLACK)
-                    descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                    keepScreenOn = true
-                    useController = false
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                    setKeepContentOnPlayerReset(true)
-                    setShutterBackgroundColor(Color.TRANSPARENT)
-                    setResizeMode(resizeMode)
-                }
-            } else {
-                (layoutInflater.inflate(R.layout.view_vod_player_surface, container, false) as PlayerView).apply {
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                    setKeepContentOnPlayerReset(true)
-                    setShutterBackgroundColor(Color.TRANSPARENT)
-                    setResizeMode(resizeMode)
-                }
+            val pv = (layoutInflater.inflate(R.layout.view_vod_player_surface, container, false) as PlayerView).apply {
+                setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+                setKeepContentOnPlayerReset(true)
+                setShutterBackgroundColor(Color.TRANSPARENT)
+                setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
             }
             vodPlayerView = pv
             container.addView(pv, 0)
@@ -689,136 +649,10 @@ class PlayerActivity : AppCompatActivity() {
                 ).also { vodUiController = it }
             }
 
-            val stalkerCtx = activeStalkerContext
-            val rawStreamStr = streamUri.toString()
-            val canRefreshVod = stalkerCtx != null || StalkerPortalClient.isPlayPhpEndpoint(rawStreamStr)
             val engine = VodExoPlayerEngine(
                 context = this,
                 extraHeaders = headers,
-                forceSoftwareVideo = forceSoftwareVideo,
-                forceSoftwareAudio = forceSoftwareAudio,
-                forceStereoPcm = forceStereoPcm,
-                recoveryTier = recoveryTier,
-                useOriginalHeaders = useOriginalHeaders,
-                liveCueBuffer = sharedLiveCueBuffer,
-                coroutineScope = lifecycleScope,
-                onRefreshVodSource = if (canRefreshVod) {
-                    {
-                        val currentCtx = activeStalkerContext
-                        val staleUrl = activeStreamUri?.toString() ?: rawStreamStr
-                        withContext(Dispatchers.IO) {
-                            val db = ZenDatabaseHelper.getInstance(applicationContext)
-                            if (currentCtx != null) {
-                                val latestPortal = db.getStalkerPortalById(currentCtx.portalId) ?: currentCtx.toPortal()
-                                val item = currentCtx.toMediaItem()
-                                var (updatedPortal, freshUrl) = stalkerPortalClient.resolvePlaybackUrl(
-                                    portal = latestPortal,
-                                    item = item,
-                                    forceSessionRefresh = false,
-                                    avoidStaleUrl = staleUrl,
-                                    preferLiveM3u8 = false
-                                ) { hs ->
-                                    db.updateStalkerPortalSession(latestPortal.id, hs.endpointUrl, hs.token, hs.stbModel)
-                                }
-                                if (freshUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
-                                    val retryPair = stalkerPortalClient.resolvePlaybackUrl(
-                                        portal = updatedPortal,
-                                        item = item,
-                                        forceSessionRefresh = true,
-                                        avoidStaleUrl = staleUrl,
-                                        preferLiveM3u8 = false
-                                    ) { hs ->
-                                        db.updateStalkerPortalSession(latestPortal.id, hs.endpointUrl, hs.token, hs.stbModel)
-                                    }
-                                    updatedPortal = retryPair.first
-                                    freshUrl = retryPair.second
-                                }
-                                if (!freshUrl.isNullOrBlank() && StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
-                                    val freshHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
-                                        portal = updatedPortal,
-                                        streamUrl = freshUrl,
-                                        includeLiveSessionAuth = StalkerPortalClient.isPlayPhpEndpoint(freshUrl)
-                                    )
-                                    activeStalkerContext = currentCtx.copy(
-                                        endpointUrl = updatedPortal.endpointUrl,
-                                        lastToken = updatedPortal.lastToken,
-                                        watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id),
-                                        stbModel = updatedPortal.stbModel
-                                    )
-                                    val parsedUri = Uri.parse(freshUrl)
-                                    activeStreamUri = parsedUri
-                                    activeHeaders = freshHeaders
-                                    parsedUri to freshHeaders
-                                } else {
-                                    null
-                                }
-                            } else if (StalkerPortalClient.isPlayPhpEndpoint(staleUrl)) {
-                                val refreshPair = stalkerPortalClient.refreshPlayUrlDirectly(
-                                    rawPlayUrl = staleUrl,
-                                    portalLookup = { origin, mac ->
-                                        val normTargetOrigin = StalkerPortalClient.extractPortalOrigin(origin).lowercase()
-                                        db.getStalkerPortals().firstOrNull { p ->
-                                            val pMac = StalkerPortalClient.normalizeMac(p.macAddress)
-                                            val pOrigin = StalkerPortalClient.extractPortalOrigin(p.endpointUrl ?: p.portalUrl).lowercase()
-                                            pMac == mac && pOrigin == normTargetOrigin
-                                        }
-                                    }
-                                )
-                                val updatedPortal = refreshPair?.first
-                                val freshUrl = refreshPair?.second
-                                if (updatedPortal != null && !freshUrl.isNullOrBlank() && StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
-                                    if (!updatedPortal.id.startsWith("ephemeral_")) {
-                                        db.updateStalkerPortalSession(
-                                            updatedPortal.id,
-                                            updatedPortal.endpointUrl,
-                                            updatedPortal.lastToken,
-                                            updatedPortal.stbModel
-                                        )
-                                    }
-                                    val freshHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
-                                        portal = updatedPortal,
-                                        streamUrl = freshUrl,
-                                        includeLiveSessionAuth = StalkerPortalClient.isPlayPhpEndpoint(freshUrl)
-                                    )
-                                    val parsedUri = Uri.parse(freshUrl)
-                                    activeStreamUri = parsedUri
-                                    activeHeaders = freshHeaders
-                                    parsedUri to freshHeaders
-                                } else {
-                                    null
-                                }
-                            } else {
-                                null
-                            }
-                        }
-                    }
-                } else null,
-                onCodecRecoveryNeeded = { req ->
-                    if (!isFinishing && !isDestroyed) {
-                        Log.i(tag, "Recovering VOD playback (tier=${req.nextTier}, swVideo=${req.forceSoftwareVideo}, swAudio=${req.forceSoftwareAudio}, stereo=${req.forceStereoPcm}, texture=${req.useTextureView}, origHeaders=${req.useOriginalHeaders}) at ${req.resumePosMs}ms")
-                        startVodPlayback(
-                            streamUri = activeStreamUri ?: streamUri,
-                            headers = activeHeaders.ifEmpty { headers },
-                            startPositionMs = req.resumePosMs,
-                            forceSoftwareVideo = req.forceSoftwareVideo,
-                            forceSoftwareAudio = req.forceSoftwareAudio,
-                            forceStereoPcm = req.forceStereoPcm,
-                            useTextureView = req.useTextureView,
-                            recoveryTier = req.nextTier,
-                            useOriginalHeaders = req.useOriginalHeaders
-                        )
-                    }
-                },
-                onPlaybackError = { errMsg ->
-                    Log.w(tag, "VOD playback error reached terminal callback: $errMsg")
-                    if (!isFinishing && !isDestroyed && !isRobolectricLoopbackDummyUri(activeStreamUri ?: streamUri)) {
-                        com.example.ui.util.ZenToast.show(
-                            this@PlayerActivity,
-                            errMsg.ifBlank { "Unable to play this video." },
-                            com.example.ui.util.ZenToast.LENGTH_SHORT
-                        )
-                    }
-                }
+                liveCueBuffer = sharedLiveCueBuffer
             )
             vodEngine = engine
             val exoPlayer = engine.initPlayer()
@@ -843,95 +677,14 @@ class PlayerActivity : AppCompatActivity() {
             controller.updatePlayerView(pv)
             controller.attachEngine(engine)
 
-            startVodStalkerWatchdogIfNeeded()
-
-            val mediaItem = engine.buildMediaItem(streamUri)
+            val mediaItem = engine.buildMediaItem(streamUri, activeExternalSubUrl)
             engine.playStream(mediaItem, startPositionMs)
         } catch (_: Throwable) {
             // Silently ignored — no error popups or crashes
         }
     }
 
-    private fun startVodStalkerWatchdogIfNeeded() {
-        vodWatchdogJob?.cancel()
-        vodWatchdogJob = null
-        val ctx = activeStalkerContext ?: return
-        val endpoint = (ctx.endpointUrl ?: ctx.portalUrl).trim()
-        if (!endpoint.startsWith("http://", ignoreCase = true) &&
-            !endpoint.startsWith("https://", ignoreCase = true)
-        ) {
-            return
-        }
-        vodWatchdogJob = lifecycleScope.launch(Dispatchers.IO) {
-            val db = ZenDatabaseHelper.getInstance(applicationContext)
-            var currentCtx = activeStalkerContext ?: ctx
-            val item = currentCtx.toMediaItem()
-            val curPlayType = if (item.mediaType == com.example.data.stalker.StalkerMediaType.SERIES ||
-                item.kind == com.example.data.stalker.StalkerItemKind.EPISODE
-            ) 4 else 2
-
-            runCatching {
-                val portal = db.getStalkerPortalById(currentCtx.portalId) ?: currentCtx.toPortal()
-                val updated = stalkerPortalClient.notifyPlaybackStarted(
-                    portal = portal,
-                    item = item,
-                    curPlayType = curPlayType
-                ) { hs ->
-                    db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
-                }
-                if (updated.lastToken != currentCtx.lastToken || updated.endpointUrl != currentCtx.endpointUrl) {
-                    currentCtx = currentCtx.copy(
-                        endpointUrl = updated.endpointUrl,
-                        lastToken = updated.lastToken,
-                        watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updated.id),
-                        stbModel = updated.stbModel
-                    )
-                    activeStalkerContext = currentCtx
-                }
-            }
-
-            while (isVodPlayback && !isFinishing && !isDestroyed) {
-                val latestCtx = activeStalkerContext ?: currentCtx
-                val intervalMs = (latestCtx.watchdogTimeoutSec.coerceIn(15, 25)) * 1000L
-                kotlinx.coroutines.delay(intervalMs)
-                if (!isVodPlayback || isFinishing || isDestroyed) break
-
-                runCatching {
-                    val portal = db.getStalkerPortalById(latestCtx.portalId) ?: latestCtx.toPortal()
-                    val afterWd = stalkerPortalClient.sendWatchdogHeartbeat(
-                        portal = portal,
-                        curPlayType = curPlayType,
-                        init = 0
-                    ) { hs ->
-                        db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
-                    }
-                    val afterPing = stalkerPortalClient.sendLiveTelemetryPing(
-                        portal = afterWd,
-                        item = latestCtx.toMediaItem(),
-                        curPlayType = curPlayType
-                    ) { hs ->
-                        db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
-                    }
-                    if (afterPing.lastToken != latestCtx.lastToken || afterPing.endpointUrl != latestCtx.endpointUrl) {
-                        currentCtx = latestCtx.copy(
-                            endpointUrl = afterPing.endpointUrl,
-                            lastToken = afterPing.lastToken,
-                            watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(afterPing.id),
-                            stbModel = afterPing.stbModel
-                        )
-                        activeStalkerContext = currentCtx
-                    }
-                }
-            }
-        }
-    }
-
-    private fun isRobolectricLoopbackDummyUri(uri: Uri?): Boolean =
-        uri != null && uri.host == "127.0.0.1" && uri.port == 9
-
     private fun releaseActiveVodEngineOnly(container: FrameLayout, keepUiController: Boolean) {
-        vodWatchdogJob?.cancel()
-        vodWatchdogJob = null
         if (!keepUiController) {
             vodUiController?.release()
             vodUiController = null
@@ -1750,27 +1503,7 @@ class PlayerActivity : AppCompatActivity() {
         matchResolveJob = null
         matchHdExpandJob?.cancel()
         matchHdExpandJob = null
-        vodWatchdogJob?.cancel()
-        vodWatchdogJob = null
-        if (isVodPlayback) {
-            val ctxToStop = activeStalkerContext
-            activeStalkerContext = null
-            if (ctxToStop != null && !ctxToStop.endpointUrl.isNullOrBlank()) {
-                val item = ctxToStop.toMediaItem()
-                val vodPlayType = if (item.mediaType == com.example.data.stalker.StalkerMediaType.SERIES ||
-                    item.kind == com.example.data.stalker.StalkerItemKind.EPISODE
-                ) 4 else 2
-                Thread({
-                    runCatching {
-                        stalkerPortalClient.notifyPlaybackStopped(
-                            portal = ctxToStop.toPortal(),
-                            item = item,
-                            curPlayType = vodPlayType
-                        )
-                    }
-                }, "ZenVodStopNotify").apply { isDaemon = true; start() }
-            }
-        }
+        activeStalkerContext = null
         runCatching { afrHelper?.restore() }
         runCatching { fallbackErrorDialog?.dismiss() }
         fallbackErrorDialog = null

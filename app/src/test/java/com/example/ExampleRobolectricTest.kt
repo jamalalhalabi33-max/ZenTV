@@ -1744,30 +1744,19 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `VodExoPlayerEngine defines high-speed VOD buffers and parses 206 Content-Range totals`() {
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_MIN_BUFFER_MS >= 20_000)
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_MAX_BUFFER_MS >= 40_000)
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_TARGET_BUFFER_BYTES >= 20 * 1024 * 1024)
-        assertTrue(com.example.player.VodExoPlayerEngine.LOW_RAM_MIN_BUFFER_MS >= 10_000)
-        assertTrue(com.example.player.VodExoPlayerEngine.LOW_RAM_TARGET_BUFFER_BYTES <= 16 * 1024 * 1024)
-        assertTrue(com.example.player.VodExoPlayerEngine.INITIAL_BITRATE_ESTIMATE_BPS >= 10_000_000L)
+    fun `VodExoPlayerEngine opens movie links directly with no proxy and attaches external subtitles`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val engine = com.example.player.VodExoPlayerEngine(context = context)
+        val rawUrl = android.net.Uri.parse("http://cdn.example.com/movies/sample.mp4")
+        val mediaItem = engine.buildMediaItem(rawUrl, "http://cdn.example.com/subs/sample.srt")
 
+        assertEquals(rawUrl, mediaItem.localConfiguration?.uri)
+        assertEquals(1, mediaItem.localConfiguration?.subtitleConfigurations?.size)
         assertEquals(
-            2_147_483_648L,
-            com.example.player.VodExoPlayerEngine.parseTotalContentLength(
-                contentRangeHeader = "bytes 0-65535/2147483648",
-                contentLengthHeader = "65536",
-                statusCode = 206
-            )
+            androidx.media3.common.MimeTypes.APPLICATION_SUBRIP,
+            mediaItem.localConfiguration?.subtitleConfigurations?.first()?.mimeType
         )
-        assertEquals(
-            12_345_678L,
-            com.example.player.VodExoPlayerEngine.parseTotalContentLength(
-                contentRangeHeader = null,
-                contentLengthHeader = "12345678",
-                statusCode = 200
-            )
-        )
+        assertEquals(10_000L, com.example.player.VodExoPlayerEngine.SEEK_INCREMENT_MS)
     }
 
     @Test
@@ -1965,33 +1954,20 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `VodExoPlayerEngine preserves stock TrackSelector on tier 0 and limits stereo PCM on audio fallback`() {
+    fun `VodExoPlayerEngine uses stock Media3 DefaultTrackSelector and default seek increments`() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
 
-        val primaryEngine = com.example.player.VodExoPlayerEngine(
-            context = context,
-            forceSoftwareAudio = false,
-            forceStereoPcm = false
-        )
-        val primaryPlayer = primaryEngine.initPlayer()
-        val primarySelector = primaryPlayer.trackSelector as androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+        val engine = com.example.player.VodExoPlayerEngine(context = context)
+        val player = engine.initPlayer()
+        val selector = player.trackSelector as androidx.media3.exoplayer.trackselection.DefaultTrackSelector
         assertEquals(
-            "Tier-0 VOD engine must keep stock TrackSelector defaults",
+            "VOD Media3 backend must keep stock TrackSelector defaults",
             androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).parameters,
-            primarySelector.parameters
+            selector.parameters
         )
-        primaryEngine.release()
-
-        val fallbackEngine = com.example.player.VodExoPlayerEngine(
-            context = context,
-            forceSoftwareAudio = true,
-            forceStereoPcm = true,
-            recoveryTier = 2
-        )
-        val fallbackPlayer = fallbackEngine.initPlayer()
-        val fallbackSelector = fallbackPlayer.trackSelector as androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-        assertEquals(2, fallbackSelector.parameters.maxAudioChannelCount)
-        fallbackEngine.release()
+        assertEquals(10_000L, player.seekBackIncrement)
+        assertEquals(10_000L, player.seekForwardIncrement)
+        engine.release()
     }
 
     @Test
@@ -2057,92 +2033,13 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `VodExoPlayerEngine uses HTTP_1_1 and anti-stutter playback start buffer`() {
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_PLAYBACK_START_BUFFER_MS in 1_000..2_000)
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_PLAYBACK_REBUFFER_MS in 1_500..3_000)
-        assertTrue(com.example.player.VodExoPlayerEngine.LOW_RAM_PLAYBACK_START_BUFFER_MS in 1_000..2_000)
-        assertEquals(
-            listOf(okhttp3.Protocol.HTTP_1_1),
-            com.example.player.VodExoPlayerEngine.sharedVodOkHttpClient.protocols
-        )
-        assertTrue(com.example.data.network.NetworkClients.vodClient.readTimeoutMillis >= 30_000)
-        assertEquals(0, com.example.data.network.NetworkClients.vodClient.callTimeoutMillis)
-    }
-
-    @Test
-    fun `VodExoPlayerEngine defaults to clean browser headers with Accept-Encoding identity and detects portal fallback`() {
-        val stbHeaders = mapOf(
-            "User-Agent" to "Mozilla/5.0 (QtEmbedded; U; Linux; C) MAG250 stbapp ver: 2",
-            "X-User-Agent" to "Model: MAG250; Link: WiFi",
-            "Cookie" to "mac=00:1A:79:C1:AC:0F; stb_lang=en; timezone=UTC",
-            "Connection" to "keep-alive",
-            "Host" to "xp1.tv:80",
-            "Referer" to "http://xp1.tv/c/"
-        )
-
-        assertTrue(com.example.player.VodExoPlayerEngine.hasPortalSpecificHeaders(stbHeaders))
-        val browserHeaders = com.example.player.VodExoPlayerEngine.buildEffectiveVodHeaders(stbHeaders, useOriginalHeaders = false)
-        assertFalse(browserHeaders.containsKey("X-User-Agent"))
-        assertFalse(browserHeaders.containsKey("Connection"))
-        assertFalse(browserHeaders.containsKey("Host"))
-        assertFalse(browserHeaders.containsKey("Cookie"))
-        assertTrue(browserHeaders["User-Agent"]?.contains("Chrome/") == true)
-        assertEquals("identity", browserHeaders["Accept-Encoding"])
-        assertEquals("*/*", browserHeaders["Accept"])
-        assertEquals("http://xp1.tv/c/", browserHeaders["Referer"])
-        assertFalse(com.example.player.VodExoPlayerEngine.hasPortalSpecificHeaders(browserHeaders))
-
-        val portalFallbackHeaders = com.example.player.VodExoPlayerEngine.buildEffectiveVodHeaders(stbHeaders, useOriginalHeaders = true)
-        assertEquals("Model: MAG250; Link: WiFi", portalFallbackHeaders["X-User-Agent"])
-        assertEquals("mac=00:1A:79:C1:AC:0F; stb_lang=en; timezone=UTC", portalFallbackHeaders["Cookie"])
-        assertFalse(portalFallbackHeaders.containsKey("Connection"))
-        assertFalse(portalFallbackHeaders.containsKey("Host"))
-        assertEquals("identity", portalFallbackHeaders["Accept-Encoding"])
-    }
-
-    @Test
-    fun `VodExoPlayerEngine extracts HTTP status codes from PlaybackException causes`() {
-        val httpEx = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
-            403,
-            "Forbidden",
-            null,
-            emptyMap(),
-            androidx.media3.datasource.DataSpec(android.net.Uri.parse("http://xp1.tv/play/movie.php")),
-            ByteArray(0)
-        )
-        val playbackEx = androidx.media3.common.PlaybackException(
-            "HTTP 403",
-            httpEx,
-            androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
-        )
-        assertEquals(403, com.example.player.VodExoPlayerEngine.extractHttpStatusCode(playbackEx))
-    }
-
-    @Test
-    fun `VodExoPlayerEngine prioritizes time over size and detects stuck buffering runtime errors`() {
-        assertTrue(com.example.player.VodExoPlayerEngine.VOD_PRIORITIZE_TIME_OVER_SIZE)
-        assertTrue(com.example.player.VodExoPlayerEngine.LOW_RAM_MIN_BUFFER_MS in 10_000..16_000)
-
-        val stuckEx = androidx.media3.common.PlaybackException(
-            "Unexpected runtime error",
-            IllegalStateException("Playback stuck buffering and not loading"),
-            androidx.media3.common.PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK
-        )
-        assertTrue(com.example.player.VodExoPlayerEngine.isStuckBufferingRuntimeError(stuckEx))
-
-        val otherRuntimeEx = androidx.media3.common.PlaybackException(
-            "Unexpected runtime error",
-            IllegalStateException("Some other internal error"),
-            androidx.media3.common.PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK
-        )
-        assertFalse(com.example.player.VodExoPlayerEngine.isStuckBufferingRuntimeError(otherRuntimeEx))
-
-        val ioEx = androidx.media3.common.PlaybackException(
-            "IO error",
-            IllegalStateException("Playback stuck buffering and not loading"),
-            androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED
-        )
-        assertFalse(com.example.player.VodExoPlayerEngine.isStuckBufferingRuntimeError(ioEx))
+    fun `VodExoPlayerEngine preserves caller headers without spoofing or rewriting`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val headers = mapOf("Referer" to "http://xp1.tv/c/", "User-Agent" to "CustomAgent/1.0")
+        val engine = com.example.player.VodExoPlayerEngine(context = context, extraHeaders = headers)
+        assertEquals("http://xp1.tv/c/", engine.sanitizedHeaders["Referer"])
+        assertEquals("CustomAgent/1.0", engine.sanitizedHeaders["User-Agent"])
+        assertFalse(engine.sanitizedHeaders.containsKey("Accept-Encoding"))
     }
 
     @Test

@@ -8,14 +8,20 @@ import androidx.core.content.res.ResourcesCompat
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.GestureDetector
 import android.view.KeyEvent
+import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageButton
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleCoroutineScope
 import androidx.media3.common.C
 import androidx.media3.common.Player
@@ -80,6 +86,8 @@ class VodPlayerUiController(
     private val btnTranslate: View = controllerRoot.findViewById(R.id.btn_vod_ai_translate)
     private val tvTranslateLabel: TextView = controllerRoot.findViewById(R.id.tv_vod_ai_translate_label)
     private val pbTranslate: ProgressBar = controllerRoot.findViewById(R.id.pb_vod_ai_translate)
+    private val tvSeekLeftIndicator: TextView? = controllerRoot.findViewById(R.id.tv_vod_seek_left_indicator)
+    private val tvSeekRightIndicator: TextView? = controllerRoot.findViewById(R.id.tv_vod_seek_right_indicator)
     private val legacyErrorOverlay: View = controllerRoot.findViewById(R.id.vod_error_overlay)
 
     private var engine: VodExoPlayerEngine? = null
@@ -93,6 +101,17 @@ class VodPlayerUiController(
     private var pendingSeekSetAtMs: Long = 0L
     private var pendingDispatchedSeekMs: Long? = null
     private var lastSubtitleWasArabic: Boolean = false
+    private var accumulatedLeftSeekSec = 0
+    private var accumulatedRightSeekSec = 0
+
+    private val hideLeftSeekIndicatorRunnable = Runnable {
+        accumulatedLeftSeekSec = 0
+        fadeOutSeekBadge(tvSeekLeftIndicator)
+    }
+    private val hideRightSeekIndicatorRunnable = Runnable {
+        accumulatedRightSeekSec = 0
+        fadeOutSeekBadge(tvSeekRightIndicator)
+    }
 
     private val dispatchPendingSeekRunnable = Runnable {
         val target = pendingDispatchedSeekMs ?: return@Runnable
@@ -130,6 +149,9 @@ class VodPlayerUiController(
     init {
         legacyErrorOverlay.visibility = View.GONE
         btnDecoder.visibility = View.GONE
+        btnTranslate.visibility = View.GONE
+        tvSeekLeftIndicator?.visibility = View.GONE
+        tvSeekRightIndicator?.visibility = View.GONE
         controllerRoot.isFocusable = false
         controllerRoot.isFocusableInTouchMode = false
         hudGroup.isClickable = false
@@ -155,21 +177,7 @@ class VodPlayerUiController(
         }
         btnPlayPause.setOnClickListener {
             resetHideTimer()
-            val p = attachedPlayer ?: return@setOnClickListener
-            runCatching {
-                if (p.isPlaying) {
-                    p.pause()
-                } else {
-                    if (p.playbackState == Player.STATE_ENDED) {
-                        engine?.onSeekInitiated()
-                        pendingSeekTargetMs = 0L
-                        pendingSeekSetAtMs = android.os.SystemClock.elapsedRealtime()
-                        p.seekTo(0L)
-                    }
-                    p.play()
-                }
-            }
-            updatePlayPauseIcon()
+            togglePlayPause()
         }
 
         timeBar.addListener(object : TimeBar.OnScrubListener {
@@ -213,15 +221,128 @@ class VodPlayerUiController(
             showLanguageSelectionDialog()
         }
 
-        playerView.setOnClickListener {
-            if (isHudVisible) hideController() else showController(focusPlayPause = false)
-        }
-        controllerRoot.setOnClickListener {
-            if (isHudVisible) hideController() else showController(focusPlayPause = false)
-        }
+        attachSurfaceGestures(playerView)
+        attachSurfaceGestures(controllerRoot)
 
         handler.post(progressUpdateRunnable)
         showController(focusPlayPause = true)
+    }
+
+    private fun togglePlayPause() {
+        val p = attachedPlayer ?: return
+        runCatching {
+            if (p.isPlaying) {
+                p.pause()
+            } else {
+                if (p.playbackState == Player.STATE_ENDED) {
+                    engine?.onSeekInitiated()
+                    pendingSeekTargetMs = 0L
+                    pendingSeekSetAtMs = SystemClock.elapsedRealtime()
+                    p.seekTo(0L)
+                }
+                p.play()
+            }
+        }
+        updatePlayPauseIcon()
+    }
+
+    private fun attachSurfaceGestures(target: View) {
+        val gestureDetector = GestureDetector(
+            activity,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean = true
+
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    if (isHudVisible) hideController() else showController(focusPlayPause = false)
+                    return true
+                }
+
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    val width = target.width.coerceAtLeast(1)
+                    val ratio = e.x / width.toFloat()
+                    when {
+                        ratio < 0.40f -> {
+                            performRelativeSeek(-10_000L)
+                            showDoubleTapSeekFeedback(isForward = false)
+                        }
+                        ratio > 0.60f -> {
+                            performRelativeSeek(10_000L)
+                            showDoubleTapSeekFeedback(isForward = true)
+                        }
+                        else -> {
+                            togglePlayPause()
+                            showController(focusPlayPause = false)
+                        }
+                    }
+                    return true
+                }
+            }
+        )
+        target.setOnClickListener {
+            if (isHudVisible) hideController() else showController(focusPlayPause = false)
+        }
+        target.setOnTouchListener { _, event ->
+            gestureDetector.onTouchEvent(event)
+            true
+        }
+    }
+
+    private fun showDoubleTapSeekFeedback(isForward: Boolean) {
+        val badge: TextView?
+        val hideRunnable: Runnable
+        val label: String
+        if (isForward) {
+            handler.removeCallbacks(hideRightSeekIndicatorRunnable)
+            accumulatedRightSeekSec += 10
+            badge = tvSeekRightIndicator
+            hideRunnable = hideRightSeekIndicatorRunnable
+            label = "+${accumulatedRightSeekSec}s"
+        } else {
+            handler.removeCallbacks(hideLeftSeekIndicatorRunnable)
+            accumulatedLeftSeekSec += 10
+            badge = tvSeekLeftIndicator
+            hideRunnable = hideLeftSeekIndicatorRunnable
+            label = "−${accumulatedLeftSeekSec}s"
+        }
+        if (badge != null) {
+            badge.animate().cancel()
+            badge.text = label
+            badge.visibility = View.VISIBLE
+            badge.alpha = 1f
+            badge.scaleX = 0.94f
+            badge.scaleY = 0.94f
+            if (ValueAnimator.areAnimatorsEnabled()) {
+                badge.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(140L)
+                    .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                    .start()
+            } else {
+                badge.scaleX = 1f
+                badge.scaleY = 1f
+            }
+        }
+        handler.postDelayed(hideRunnable, SEEK_BADGE_TIMEOUT_MS)
+    }
+
+    private fun fadeOutSeekBadge(badge: TextView?) {
+        if (badge == null || badge.visibility != View.VISIBLE) return
+        badge.animate().cancel()
+        if (ValueAnimator.areAnimatorsEnabled()) {
+            badge.animate()
+                .alpha(0f)
+                .setDuration(180L)
+                .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                .withEndAction {
+                    badge.visibility = View.GONE
+                    badge.alpha = 1f
+                }
+                .start()
+        } else {
+            badge.visibility = View.GONE
+            badge.alpha = 1f
+        }
     }
 
     fun refreshSubtitleAppearance() {
@@ -303,7 +424,7 @@ class VodPlayerUiController(
     }
 
     private fun focusDefaultHudControl(): Boolean {
-        val candidates = arrayOf(btnPlayPause, btnRew, btnFfwd, timeBar, btnBack, btnSoundtrack, btnSubtitles, btnTranslate)
+        val candidates = arrayOf(btnPlayPause, btnRew, btnFfwd, timeBar, btnBack, btnSoundtrack, btnSubtitles)
         for (v in candidates) {
             if (v.visibility == View.VISIBLE && v.isEnabled && v.isFocusable) {
                 if (v.requestFocus()) return true
@@ -328,9 +449,7 @@ class VodPlayerUiController(
         configureSubtitleViewAppearance(newPlayerView.subtitleView)
         newPlayerView.subtitleView?.visibility = View.GONE
         aiSubtitleView.visibility = View.VISIBLE
-        newPlayerView.setOnClickListener {
-            if (isHudVisible) hideController() else showController(focusPlayPause = false)
-        }
+        attachSurfaceGestures(newPlayerView)
     }
 
     fun attachEngine(newEngine: VodExoPlayerEngine) {
@@ -712,17 +831,18 @@ class VodPlayerUiController(
         val currentEngine = engine ?: return
         val audioTracks = currentEngine.getAudioTracks()
         val selectedAudio = audioTracks.firstOrNull { it.isSelected } ?: audioTracks.firstOrNull()
-        tvSoundtrackLabel.text = if (selectedAudio != null) {
-            val suffix = if (audioTracks.size > 1) " (${audioTracks.size})" else ""
-            "${activity.getString(R.string.vod_soundtrack)}: ${selectedAudio.displayTitle}$suffix"
+        btnSoundtrack.isSelected = selectedAudio != null && audioTracks.size > 1
+        tvSoundtrackLabel.text = if (selectedAudio != null && selectedAudio.displayTitle.isNotBlank()) {
+            "${activity.getString(R.string.vod_soundtrack)} · ${selectedAudio.displayTitle}"
         } else {
             activity.getString(R.string.vod_soundtrack)
         }
 
         val subTracks = currentEngine.getSubtitleTracks()
         val selectedSub = subTracks.firstOrNull { it.isSelected }
-        tvSubtitlesLabel.text = if (selectedSub != null) {
-            "${activity.getString(R.string.vod_subtitles)}: ${selectedSub.displayTitle}"
+        btnSubtitles.isSelected = selectedSub != null
+        tvSubtitlesLabel.text = if (selectedSub != null && selectedSub.displayTitle.isNotBlank()) {
+            "${activity.getString(R.string.vod_subtitles)} · ${selectedSub.displayTitle}"
         } else {
             activity.getString(R.string.vod_subtitles)
         }
@@ -1046,15 +1166,9 @@ class VodPlayerUiController(
     }
 
     private fun updateTranslateButtonUi() {
-        val lang = activeLanguage
-        pbTranslate.visibility = if (isTranslating) View.VISIBLE else View.GONE
-        btnTranslate.isSelected = lang != null
-        tvTranslateLabel.text = when {
-            isTranslating && lang != null -> "${lang.shortBadge}…"
-            isTranslating -> activity.getString(R.string.vod_ai_translating)
-            lang != null -> "${lang.displayName} (${lang.shortBadge})"
-            else -> activity.getString(R.string.vod_ai_translate)
-        }
+        btnTranslate.visibility = View.GONE
+        pbTranslate.visibility = View.GONE
+        btnTranslate.isSelected = false
     }
 
     private fun showThemedSelectionDialog(
@@ -1066,13 +1180,18 @@ class VodPlayerUiController(
         isDialogOpen = true
         handler.removeCallbacks(hideHudRunnable)
 
+        val inflater = LayoutInflater.from(activity)
+        val contentView = inflater.inflate(R.layout.dialog_vod_track_picker, null)
+        val tvPickerTitle = contentView.findViewById<TextView>(R.id.tv_vod_picker_title)
+        val itemsContainer = contentView.findViewById<LinearLayout>(R.id.ll_vod_picker_items)
+        val btnClose = contentView.findViewById<TextView>(R.id.btn_vod_picker_close)
+
+        tvPickerTitle.text = title
+        val goldColor = ContextCompat.getColor(activity, R.color.zen_gold)
+        val primaryColor = ContextCompat.getColor(activity, R.color.zen_text_primary)
+
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
-            .setTitle(title)
-            .setSingleChoiceItems(items, checkedIndex) { d, which ->
-                d.dismiss()
-                onSelected(which)
-            }
-            .setNegativeButton("Close") { d, _ -> d.dismiss() }
+            .setView(contentView)
             .setOnDismissListener {
                 isDialogOpen = false
                 MobileScreenHelper.applyPlayerImmersiveFullscreen(activity.window, activity)
@@ -1080,18 +1199,41 @@ class VodPlayerUiController(
             }
             .create()
 
+        var viewToFocus: View? = null
+        items.forEachIndexed { index, label ->
+            val row = inflater.inflate(R.layout.item_vod_track_option, itemsContainer, false)
+            val dot = row.findViewById<View>(R.id.v_track_dot)
+            val tvLabel = row.findViewById<TextView>(R.id.tv_track_title)
+            val isSelected = index == checkedIndex
+
+            row.isSelected = isSelected
+            dot.isSelected = isSelected
+            tvLabel.text = label
+            tvLabel.setTextColor(if (isSelected) goldColor else primaryColor)
+            tvLabel.setTypeface(tvLabel.typeface, if (isSelected) Typeface.BOLD else Typeface.NORMAL)
+
+            row.setOnClickListener {
+                dialog.dismiss()
+                onSelected(index)
+            }
+            itemsContainer.addView(row)
+            if (isSelected || viewToFocus == null) {
+                viewToFocus = row
+            }
+        }
+
+        btnClose.setOnClickListener { dialog.dismiss() }
+
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { win ->
-            win.setBackgroundDrawableResource(R.drawable.bg_dialog)
+            win.setBackgroundDrawableResource(android.R.color.transparent)
             MobileScreenHelper.applyPlayerImmersiveFullscreen(win, activity)
             val dm = activity.resources.displayMetrics
-            val targetW = minOf((440 * dm.density).toInt(), (dm.widthPixels * 0.88f).toInt())
+            val targetW = minOf((420 * dm.density).toInt(), (dm.widthPixels * 0.88f).toInt())
             win.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
-        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.setTextColor(
-            androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary)
-        )
+        viewToFocus?.post { viewToFocus?.requestFocus() }
     }
 
     private fun formatTimeMs(timeMs: Long): String {
@@ -1120,6 +1262,7 @@ class VodPlayerUiController(
         private const val HUD_TIMEOUT_MS = 4500L
         private const val TICK_INTERVAL_MS = 100L
         private const val SEEK_COALESCE_DELAY_MS = 120L
+        private const val SEEK_BADGE_TIMEOUT_MS = 650L
         private const val LOOKAHEAD_WINDOW_US = 25_000_000L
 
         /**
