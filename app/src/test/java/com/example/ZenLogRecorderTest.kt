@@ -92,13 +92,6 @@ class ZenLogRecorderTest {
                 source = "VodExoPlayerEngine",
                 message = "HTTP 403 on movie.php",
                 details = "java.io.IOException: Forbidden"
-            ),
-            LogEntry(
-                timestamp = "01:40:13.200",
-                level = LogLevel.WARNING,
-                category = LogCategory.PROXY,
-                source = "StalkerHlsProxy",
-                message = "Retrying segment"
             )
         )
         val report = ZenLogRecorder.formatReport(
@@ -108,10 +101,10 @@ class ZenLogRecorderTest {
             entries = entries
         )
         assertTrue(report.contains("ZenTV LOG Session Report"))
-        assertTrue(report.contains("Total Entries: 2 (Errors: 1, Warnings: 1)"))
+        assertTrue(report.contains("Total Entries: 1 (Errors: 1)"))
         assertTrue(report.contains("[01:40:12.100] [ERROR] [PLAYBACK: MOVIES & SHOWS] [VodExoPlayerEngine]"))
         assertTrue(report.contains("java.io.IOException: Forbidden"))
-        assertTrue(report.contains("[01:40:13.200] [WARNING] [PROXY] [StalkerHlsProxy]"))
+        assertFalse(report.contains("[WARNING]"))
     }
 
     @Test
@@ -122,14 +115,14 @@ class ZenLogRecorderTest {
 
         ZenLogRecorder.error(LogCategory.PLAYBACK_VOD, "VodExoPlayerEngine", "Test VOD error")
         ZenLogRecorder.warn(LogCategory.PROXY, "StalkerHlsProxy", "Test proxy warning")
-        assertTrue(ZenLogRecorder.getEntryCount() >= 2)
+        assertTrue(ZenLogRecorder.getEntryCount() >= 1)
 
         val result = ZenLogRecorder.stopLoggingAndSave(context)
         assertFalse(ZenLogRecorder.isLogging())
         assertTrue("Expected save success, got: ${result.errorMessage}", result.success)
         assertTrue("Expected logN.txt name, got: ${result.fileName}", result.fileName.matches(Regex("log\\d+\\.txt")))
         assertTrue(result.errorCount >= 1)
-        assertTrue(result.warningCount >= 1)
+        assertEquals(0, result.warningCount)
     }
 
     @Test

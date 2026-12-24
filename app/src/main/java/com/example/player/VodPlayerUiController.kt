@@ -18,6 +18,7 @@ import android.view.ViewGroup
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
@@ -26,6 +27,7 @@ import androidx.lifecycle.LifecycleCoroutineScope
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
@@ -101,6 +103,9 @@ class VodPlayerUiController(
     private var pendingSeekSetAtMs: Long = 0L
     private var pendingDispatchedSeekMs: Long? = null
     private var lastSubtitleWasArabic: Boolean = false
+    private var lastVideoWidth: Int = 0
+    private var lastVideoHeight: Int = 0
+    private var lastVideoPixelRatio: Float = 1f
     private var accumulatedLeftSeekSec = 0
     private var accumulatedRightSeekSec = 0
 
@@ -161,6 +166,11 @@ class VodPlayerUiController(
         playerView.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
         configureSubtitleViewAppearance(aiSubtitleView)
         configureSubtitleViewAppearance(playerView.subtitleView)
+        playerView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                refreshSubtitleAppearance()
+            }
+        }
 
         // Always route VOD subtitles through our single non-overlapping overlay view
         playerView.subtitleView?.visibility = View.GONE
@@ -349,22 +359,58 @@ class VodPlayerUiController(
         val useArabic = activeLanguage == SubtitleLanguage.ARABIC || lastSubtitleWasArabic
         configureSubtitleViewAppearance(aiSubtitleView, useArabicFont = useArabic)
         configureSubtitleViewAppearance(playerView.subtitleView, useArabicFont = useArabic)
+        val activeText = lastDisplayedSubText
+        if (activeText != null) {
+            val cueBuilder = Cue.Builder().setText(activeText)
+            if (resolvePortraitSubtitleTopPx() != null) {
+                cueBuilder
+                    .setLine(0f, Cue.LINE_TYPE_FRACTION)
+                    .setLineAnchor(Cue.ANCHOR_TYPE_START)
+            }
+            aiSubtitleView.setCues(listOf(cueBuilder.build()))
+        }
     }
 
-    private fun configureSubtitleViewAppearance(subView: SubtitleView?, useArabicFont: Boolean = false) {
+    private fun resolveSubtitleTypeface(useArabicFont: Boolean): Typeface {
+        return if (useArabicFont) {
+            ArabicTypography.getCairoBold(activity) ?: Typeface.DEFAULT_BOLD
+        } else {
+            runCatching { ResourcesCompat.getFont(activity, R.font.space_grotesk_bold) }.getOrNull()
+                ?: runCatching { ResourcesCompat.getFont(activity, R.font.space_grotesk) }.getOrNull()
+                    ?.let { Typeface.create(it, Typeface.BOLD) }
+                ?: Typeface.create("sans-serif-medium", Typeface.BOLD)
+        }
+    }
+
+    private fun isPhonePortraitMode(): Boolean =
+        !MobileScreenHelper.isTelevisionDevice(activity) && MobileScreenHelper.isPortrait(activity)
+
+    private fun resolvePortraitSubtitleTopPx(): Int? {
+        if (!isPhonePortraitMode()) return null
+        val dm = activity.resources.displayMetrics
+        val w = playerView.width.takeIf { it > 0 } ?: dm.widthPixels
+        val h = playerView.height.takeIf { it > 0 } ?: dm.heightPixels
+        return computePortraitSubtitleTopPx(
+            containerWidth = w,
+            containerHeight = h,
+            videoWidth = lastVideoWidth,
+            videoHeight = lastVideoHeight,
+            pixelRatio = lastVideoPixelRatio,
+            density = dm.density
+        )
+    }
+
+    private fun configureSubtitleViewAppearance(
+        subView: SubtitleView?,
+        useArabicFont: Boolean = false,
+        forceInsideVideo: Boolean = false
+    ) {
         if (subView == null) return
         lastSubtitleWasArabic = useArabicFont
-        val isPhonePortrait = !MobileScreenHelper.isTelevisionDevice(activity) &&
-            MobileScreenHelper.isPortrait(activity)
+        val isPhonePortrait = isPhonePortraitMode()
+        val typeface = resolveSubtitleTypeface(useArabicFont)
 
         if (isPhonePortrait) {
-            val typeface = if (useArabicFont) {
-                ArabicTypography.getCairoBold(activity) ?: Typeface.DEFAULT_BOLD
-            } else {
-                runCatching { ResourcesCompat.getFont(activity, R.font.space_grotesk) }.getOrNull()
-                    ?.let { Typeface.create(it, Typeface.BOLD) }
-                    ?: Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            }
             subView.setStyle(
                 CaptionStyleCompat(
                     0xFFF4F1EA.toInt(),
@@ -378,25 +424,26 @@ class VodPlayerUiController(
             // In portrait phone mode, SubtitleView fractional sizing scales against full screen height
             // (~2400px), producing giant text. Use crisp fixed sp sizing with comfortable margins instead.
             subView.setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, if (useArabicFont) 17f else 15f)
-            subView.setBottomPaddingFraction(0.16f)
             val hPadPx = (24f * activity.resources.displayMetrics.density).toInt()
-            subView.setPadding(hPadPx, 0, hPadPx, 0)
+            val topPx = if (forceInsideVideo) null else resolvePortraitSubtitleTopPx()
+            if (topPx != null) {
+                subView.setBottomPaddingFraction(0f)
+                subView.setPadding(hPadPx, topPx, hPadPx, 0)
+            } else {
+                subView.setBottomPaddingFraction(0.08f)
+                subView.setPadding(hPadPx, 0, hPadPx, 0)
+            }
             subView.setApplyEmbeddedStyles(false)
             return
         }
 
-        // Keep TV & phone landscape subtitle styling untouched
-        val typeface = if (useArabicFont) {
-            ArabicTypography.getCairoBold(activity) ?: Typeface.DEFAULT_BOLD
-        } else {
-            Typeface.DEFAULT_BOLD
-        }
+        // TV & phone landscape: crisp sharp black outline border and same Space Grotesk / Cairo Bold font
         subView.setStyle(
             CaptionStyleCompat(
-                Color.WHITE,
-                Color.argb(170, 12, 12, 12),
+                0xFFF4F1EA.toInt(),
                 Color.TRANSPARENT,
-                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                Color.TRANSPARENT,
+                CaptionStyleCompat.EDGE_TYPE_OUTLINE,
                 Color.BLACK,
                 typeface
             )
@@ -449,6 +496,11 @@ class VodPlayerUiController(
         configureSubtitleViewAppearance(newPlayerView.subtitleView)
         newPlayerView.subtitleView?.visibility = View.GONE
         aiSubtitleView.visibility = View.VISIBLE
+        newPlayerView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                refreshSubtitleAppearance()
+            }
+        }
         attachSurfaceGestures(newPlayerView)
     }
 
@@ -500,8 +552,25 @@ class VodPlayerUiController(
             override fun onCues(cueGroup: CueGroup) {
                 handlePlayerCues(cueGroup)
             }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    lastVideoWidth = videoSize.width
+                    lastVideoHeight = videoSize.height
+                    lastVideoPixelRatio = videoSize.pixelWidthHeightRatio.coerceAtLeast(0.01f)
+                    refreshSubtitleAppearance()
+                }
+            }
         })
 
+        p?.videoSize?.let { vs ->
+            if (vs.width > 0 && vs.height > 0) {
+                lastVideoWidth = vs.width
+                lastVideoHeight = vs.height
+                lastVideoPixelRatio = vs.pixelWidthHeightRatio.coerceAtLeast(0.01f)
+            }
+        }
+        refreshSubtitleAppearance()
         updatePlayPauseIcon()
         refreshTrackLabels()
         updateProgressAndTime()
@@ -525,6 +594,7 @@ class VodPlayerUiController(
         if (bitmapCues.isNotEmpty()) {
             lastNativeRenderedLines = emptyList()
             lastDisplayedSubText = null
+            configureSubtitleViewAppearance(aiSubtitleView, useArabicFont = false, forceInsideVideo = true)
             aiSubtitleView.setCues(listOf(bitmapCues.last()))
             return
         }
@@ -550,7 +620,14 @@ class VodPlayerUiController(
         } else {
             val isArabicCue = activeLanguage == SubtitleLanguage.ARABIC || ArabicTypography.containsArabic(clean)
             configureSubtitleViewAppearance(aiSubtitleView, useArabicFont = isArabicCue)
-            aiSubtitleView.setCues(listOf(Cue.Builder().setText(clean).build()))
+            val cueBuilder = Cue.Builder().setText(clean)
+            if (resolvePortraitSubtitleTopPx() != null) {
+                // Anchor top of subtitle block right beneath the video frame so multi-line cues flow downward
+                cueBuilder
+                    .setLine(0f, Cue.LINE_TYPE_FRACTION)
+                    .setLineAnchor(Cue.ANCHOR_TYPE_START)
+            }
+            aiSubtitleView.setCues(listOf(cueBuilder.build()))
         }
     }
 
@@ -852,12 +929,13 @@ class VodPlayerUiController(
 
     private fun showSoundtrackDialog() {
         val currentEngine = engine ?: return
-        val tracks = currentEngine.getAudioTracks()
-        if (tracks.isEmpty()) {
+        val rawTracks = currentEngine.getAudioTracks()
+        if (rawTracks.isEmpty()) {
             showErrorDialog(activity.getString(R.string.vod_no_audio_tracks))
             return
         }
 
+        val tracks = sortAudioTracksByPriority(rawTracks)
         val items = tracks.mapIndexed { idx, track ->
             val details = track.subtitle.ifBlank { "Track ${idx + 1}" }
             val compatTag = if (!track.isSupported) " [Unsupported]" else ""
@@ -1183,6 +1261,7 @@ class VodPlayerUiController(
         val inflater = LayoutInflater.from(activity)
         val contentView = inflater.inflate(R.layout.dialog_vod_track_picker, null)
         val tvPickerTitle = contentView.findViewById<TextView>(R.id.tv_vod_picker_title)
+        val scrollView = contentView.findViewById<ScrollView>(R.id.sv_vod_picker_items)
         val itemsContainer = contentView.findViewById<LinearLayout>(R.id.ll_vod_picker_items)
         val btnClose = contentView.findViewById<TextView>(R.id.btn_vod_picker_close)
 
@@ -1224,13 +1303,32 @@ class VodPlayerUiController(
 
         btnClose.setOnClickListener { dialog.dismiss() }
 
+        val dm = activity.resources.displayMetrics
+        val targetW = minOf((420 * dm.density).toInt(), (dm.widthPixels * 0.88f).toInt())
+        val isPortrait = MobileScreenHelper.isPortrait(activity)
+        val maxDialogH = (dm.heightPixels * (if (isPortrait) 0.60f else 0.72f)).toInt()
+        val chromeOverhead = (132f * dm.density).toInt()
+        val maxListH = (maxDialogH - chromeOverhead).coerceAtLeast((120f * dm.density).toInt())
+        val listWidth = (targetW - (40f * dm.density).toInt()).coerceAtLeast(1)
+        itemsContainer.measure(
+            View.MeasureSpec.makeMeasureSpec(listWidth, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        if (scrollView != null) {
+            val lp = scrollView.layoutParams
+            lp.height = if (itemsContainer.measuredHeight > maxListH) {
+                maxListH
+            } else {
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            }
+            scrollView.layoutParams = lp
+        }
+
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { win ->
             win.setBackgroundDrawableResource(android.R.color.transparent)
             MobileScreenHelper.applyPlayerImmersiveFullscreen(win, activity)
-            val dm = activity.resources.displayMetrics
-            val targetW = minOf((420 * dm.density).toInt(), (dm.widthPixels * 0.88f).toInt())
             win.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT)
         }
         viewToFocus?.post { viewToFocus?.requestFocus() }
@@ -1318,5 +1416,64 @@ class VodPlayerUiController(
             val fresh = currentLines.filterNot { it in previousLines }
             return if (fresh.isNotEmpty()) fresh else currentLines
         }
+
+        /**
+         * Computes the Y pixel coordinate just below the centered RESIZE_MODE_FIT video frame
+         * in portrait phone mode. Returns null when insufficient vertical space remains below the video
+         * so cues fall back safely inside the bottom of the frame.
+         */
+        internal fun computePortraitSubtitleTopPx(
+            containerWidth: Int,
+            containerHeight: Int,
+            videoWidth: Int,
+            videoHeight: Int,
+            pixelRatio: Float,
+            density: Float
+        ): Int? {
+            if (containerWidth <= 0 || containerHeight <= 0) return null
+            val aspect = if (videoWidth > 0 && videoHeight > 0) {
+                (videoWidth.toFloat() * pixelRatio.coerceAtLeast(0.01f)) / videoHeight.toFloat()
+            } else {
+                16f / 9f
+            }
+            val renderedVideoHeight = minOf(containerHeight.toFloat(), containerWidth.toFloat() / aspect)
+            val videoBottomY = (containerHeight.toFloat() + renderedVideoHeight) / 2f
+            val spaceBelow = (containerHeight.toFloat() - videoBottomY).coerceAtLeast(0f)
+            val minSpaceBelowPx = 64f * density
+            if (spaceBelow < minSpaceBelowPx) return null
+            val gapPx = 12f * density
+            return (videoBottomY + gapPx).toInt().coerceAtMost((containerHeight - minSpaceBelowPx * 0.5f).toInt())
+        }
+
+        /**
+         * Soundtrack language priority requested by user:
+         * 0 = Turkish, 1 = Arabic, 2 = English, 3 = all other languages.
+         */
+        internal fun audioLanguagePriority(languageCode: String?, displayTitle: String?): Int {
+            val lang = languageCode?.trim()?.lowercase(Locale.US).orEmpty()
+            val title = displayTitle?.trim()?.lowercase(Locale.US).orEmpty()
+            return when {
+                lang == "tr" || lang.startsWith("tr-") || lang.startsWith("tr_") ||
+                    lang == "tur" ||
+                    title.contains("turkish") || title.contains("türkçe") || title.contains("turkce") -> 0
+                lang == "ar" || lang.startsWith("ar-") || lang.startsWith("ar_") ||
+                    lang == "ara" ||
+                    title.contains("arabic") || title.contains("العربية") || title.contains("عربي") -> 1
+                lang == "en" || lang.startsWith("en-") || lang.startsWith("en_") ||
+                    lang == "eng" ||
+                    title.contains("english") || title.contains("ingilizce") -> 2
+                else -> 3
+            }
+        }
+
+        internal fun sortAudioTracksByPriority(tracks: List<VodAudioTrack>): List<VodAudioTrack> =
+            tracks.withIndex()
+                .sortedWith(
+                    compareBy(
+                        { audioLanguagePriority(it.value.format.language, it.value.displayTitle) },
+                        { it.index }
+                    )
+                )
+                .map { it.value }
     }
 }

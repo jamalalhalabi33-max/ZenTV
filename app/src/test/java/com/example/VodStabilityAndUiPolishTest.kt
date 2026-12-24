@@ -197,7 +197,7 @@ class VodStabilityAndUiPolishTest {
 
     @Test
     @Config(sdk = [34], qualifiers = "w891dp-h411dp-land")
-    fun `Phone landscape VOD subtitles remain untouched with fractional sizing and dark box`() {
+    fun `Phone landscape VOD subtitles use sharp black outline border and transparent background`() {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val intent = Intent(ctx, PlayerActivity::class.java).apply {
             data = Uri.parse("http://127.0.0.1:9/movie.mp4")
@@ -215,10 +215,53 @@ class VodStabilityAndUiPolishTest {
 
             val fieldStyle = androidx.media3.ui.SubtitleView::class.java.getDeclaredField("style").apply { isAccessible = true }
             val style = fieldStyle.get(subView) as androidx.media3.ui.CaptionStyleCompat
-            assertEquals(android.graphics.Color.argb(170, 12, 12, 12), style.backgroundColor)
+            assertEquals(android.graphics.Color.TRANSPARENT, style.backgroundColor)
+            assertEquals(androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE, style.edgeType)
+            assertEquals(android.graphics.Color.BLACK, style.edgeColor)
+            assertNotNull(style.typeface)
         } finally {
             controller.pause().stop().destroy()
             ShadowLooper.idleMainLooper()
         }
+    }
+
+    @Test
+    fun `Portrait subtitle placement positions cues just below centered video frame`() {
+        // 1080x2400 portrait screen (density 2.75), 16:9 video -> videoH = 607.5, bottom = 1503.75, +12dp (33px) = ~1536px
+        val topPx = com.example.player.VodPlayerUiController.computePortraitSubtitleTopPx(
+            containerWidth = 1080,
+            containerHeight = 2400,
+            videoWidth = 1920,
+            videoHeight = 1080,
+            pixelRatio = 1f,
+            density = 2.75f
+        )
+        assertNotNull(topPx)
+        assertTrue("Expected subtitles just below centered video (~1536px), got $topPx", topPx!! in 1525..1550)
+
+        // Very tall video leaving almost no space below falls back to null (inside bottom of video)
+        val fallback = com.example.player.VodPlayerUiController.computePortraitSubtitleTopPx(
+            containerWidth = 1080,
+            containerHeight = 1920,
+            videoWidth = 1080,
+            videoHeight = 1920,
+            pixelRatio = 1f,
+            density = 2.75f
+        )
+        assertNull(fallback)
+    }
+
+    @Test
+    fun `Soundtrack language priority orders Turkish, Arabic, English, then others`() {
+        assertEquals(0, com.example.player.VodPlayerUiController.audioLanguagePriority("tr", "Turkish"))
+        assertEquals(0, com.example.player.VodPlayerUiController.audioLanguagePriority("tur", null))
+        assertEquals(0, com.example.player.VodPlayerUiController.audioLanguagePriority(null, "Türkçe"))
+        assertEquals(1, com.example.player.VodPlayerUiController.audioLanguagePriority("ar", "Arabic"))
+        assertEquals(1, com.example.player.VodPlayerUiController.audioLanguagePriority("ara", null))
+        assertEquals(1, com.example.player.VodPlayerUiController.audioLanguagePriority(null, "العربية"))
+        assertEquals(2, com.example.player.VodPlayerUiController.audioLanguagePriority("en", "English"))
+        assertEquals(2, com.example.player.VodPlayerUiController.audioLanguagePriority("eng", null))
+        assertEquals(3, com.example.player.VodPlayerUiController.audioLanguagePriority("fr", "French"))
+        assertEquals(3, com.example.player.VodPlayerUiController.audioLanguagePriority("deu", "German"))
     }
 }

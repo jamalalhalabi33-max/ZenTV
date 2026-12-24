@@ -30,10 +30,13 @@
         android:background="@color/zen_border_subtle" />
 
     <ScrollView
+        android:id="@+id/sv_vod_picker_items"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:fadeScrollbars="true"
+        android:fillViewport="false"
         android:overScrollMode="never"
+        android:scrollbarFadeDuration="2000"
         android:scrollbars="vertical">
 
         <LinearLayout

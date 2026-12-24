@@ -22,11 +22,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Full-app diagnostic error/warning recorder used by the ZenTV LOG edition (`com.zen.tv.log`).
  *
  * Captures:
- * 1) Explicit structured ERROR/WARNING events across Playback (Movies & Shows, Live TV, Matches),
+ * 1) Explicit structured ERROR events across Playback (Movies & Shows, Live TV, Matches),
  *    Proxy (Rust/Kotlin HLS proxy), Server (Stalker/OkHttp/DNS/M3U), Database, Subtitles, Front-end, and System.
- * 2) Live process-scoped `logcat` (`--pid=<pid> *:W`) so every native Rust (`android_logger`),
+ * 2) Live process-scoped `logcat` (`--pid=<pid> *:E`) so every native Rust (`android_logger`),
  *    Media3/ExoPlayer, MediaCodec, FFmpeg, AudioTrack, OkHttp, SQLite, HWUI, and Android framework
- *    warning or error is captured and categorized automatically.
+ *    error is captured and categorized automatically.
  *
  * Saves reports to the device Downloads folder as `log1.txt`, `log2.txt`, ... without overwriting.
  */
@@ -128,9 +128,8 @@ object ZenLogRecorder {
         message: String,
         throwable: Throwable? = null
     ) {
-        if (!loggingActive.get()) return
-        val details = throwable?.let { formatThrowable(it) }
-        appendEntry(LogLevel.WARNING, category, source, message, details, markExplicit = true)
+        // Warnings are intentionally excluded — ZenTV LOG records errors only.
+        return
     }
 
     fun error(
@@ -201,6 +200,7 @@ object ZenLogRecorder {
         timestampOverride: String? = null,
         markExplicit: Boolean = false
     ) {
+        if (level == LogLevel.WARNING) return
         val cleanMsg = message.trim()
         if (cleanMsg.isEmpty() && details.isNullOrBlank()) return
         val now = System.currentTimeMillis()
@@ -246,12 +246,12 @@ object ZenLogRecorder {
         val startPrefix = startedAtLogcatPrefix
         val t = Thread {
             val proc = try {
-                ProcessBuilder("logcat", "-v", "threadtime", "--pid=$myPid", "-T", "1", "*:W")
+                ProcessBuilder("logcat", "-v", "threadtime", "--pid=$myPid", "-T", "1", "*:E")
                     .redirectErrorStream(true)
                     .start()
             } catch (_: Throwable) {
                 try {
-                    ProcessBuilder("logcat", "-v", "threadtime", "--pid=$myPid", "*:W")
+                    ProcessBuilder("logcat", "-v", "threadtime", "--pid=$myPid", "*:E")
                         .redirectErrorStream(true)
                         .start()
                 } catch (_: Throwable) {
@@ -305,7 +305,7 @@ object ZenLogRecorder {
                         val msg = match.groupValues[6]
 
                         if (tag.equals(SELF_TAG, ignoreCase = true)) continue
-                        if (lvlChar != "W" && lvlChar != "E" && lvlChar != "F" && lvlChar != "A") continue
+                        if (lvlChar != "E" && lvlChar != "F" && lvlChar != "A") continue
 
                         val groupKey = "$rawDateTime|$tid|$lvlChar|$tag"
                         val trimmed = msg.trim()
@@ -321,7 +321,7 @@ object ZenLogRecorder {
                         }
 
                         flushPendingDetails()
-                        val level = if (lvlChar == "W") LogLevel.WARNING else LogLevel.ERROR
+                        val level = LogLevel.ERROR
                         val category = classifyLogcatLine(tag, msg, activePlaybackCategory)
                         val timeOnly = rawDateTime.substringAfter(' ', rawDateTime)
                         appendEntry(
@@ -477,7 +477,6 @@ object ZenLogRecorder {
         droppedCount: Int = 0
     ): String {
         val errorCount = entries.count { it.level == LogLevel.ERROR }
-        val warningCount = entries.count { it.level == LogLevel.WARNING }
         val divider = "================================================================================"
         val itemSep = "--------------------------------------------------------------------------------"
         val sb = StringBuilder(entries.size * 180 + 512)
@@ -486,7 +485,7 @@ object ZenLogRecorder {
         sb.appendLine("Started: $startedAt")
         sb.appendLine("Stopped: $stoppedAt")
         sb.appendLine("Device: $deviceLine")
-        sb.appendLine("Total Entries: ${entries.size} (Errors: $errorCount, Warnings: $warningCount)")
+        sb.appendLine("Total Entries: ${entries.size} (Errors: $errorCount)")
         if (droppedCount > 0) {
             sb.appendLine("Dropped (buffer limit reached): $droppedCount")
         }
@@ -494,7 +493,7 @@ object ZenLogRecorder {
         sb.appendLine()
 
         if (entries.isEmpty()) {
-            sb.appendLine("No errors or warnings were recorded during this session.")
+            sb.appendLine("No errors were recorded during this session.")
             return sb.toString()
         }
 

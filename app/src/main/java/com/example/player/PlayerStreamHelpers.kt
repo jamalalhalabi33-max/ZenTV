@@ -130,15 +130,28 @@ internal object PlayerStreamHelpers {
         )
     }
 
+    val PREFERRED_AUDIO_LANGUAGES = arrayOf("tr", "ar", "en")
+
+    @OptIn(UnstableApi::class)
+    fun applyDefaultTrackPreferences(
+        builder: DefaultTrackSelector.Parameters.Builder
+    ): DefaultTrackSelector.Parameters.Builder {
+        return builder
+            .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_TEXT, true)
+            .setPreferredAudioLanguages(*PREFERRED_AUDIO_LANGUAGES)
+    }
+
     @OptIn(UnstableApi::class)
     fun applyDeviceVideoCaps(
         builder: DefaultTrackSelector.Parameters.Builder,
         profile: PlaybackCapProfile
     ): DefaultTrackSelector.Parameters.Builder {
         // Strictly cap resolution and bitrate without touching frame rate constraints
-        return builder
-            .setMaxVideoSize(profile.maxWidth, profile.maxHeight)
-            .setMaxVideoBitrate(profile.maxVideoBitrate)
+        return applyDefaultTrackPreferences(
+            builder
+                .setMaxVideoSize(profile.maxWidth, profile.maxHeight)
+                .setMaxVideoBitrate(profile.maxVideoBitrate)
+        )
     }
 
     fun isHevcMime(mimeType: String?): Boolean =

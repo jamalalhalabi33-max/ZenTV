@@ -98,7 +98,11 @@ class VodExoPlayerEngine(
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
             .setEnableDecoderFallback(true)
 
-        val trackSelector = DefaultTrackSelector(context)
+        val trackSelector = DefaultTrackSelector(context).apply {
+            parameters = PlayerStreamHelpers.applyDefaultTrackPreferences(
+                buildUponParameters()
+            ).build()
+        }
         val loadControl = buildCappedVodLoadControl()
 
         val audioAttributes = AudioAttributes.Builder()
@@ -150,7 +154,6 @@ class VodExoPlayerEngine(
             val subMime = guessSubtitleMimeType(externalSubtitleUrl)
             val subConfig = MediaItem.SubtitleConfiguration.Builder(subUri)
                 .setMimeType(subMime)
-                .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
                 .build()
             builder.setSubtitleConfigurations(listOf(subConfig))
         }

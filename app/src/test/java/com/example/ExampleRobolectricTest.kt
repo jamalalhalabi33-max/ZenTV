@@ -1317,10 +1317,14 @@ class ExampleRobolectricTest {
         assertNotNull(vodEngine)
         val trackSelector = vodEngine!!.player?.trackSelector as? androidx.media3.exoplayer.trackselection.DefaultTrackSelector
         assertNotNull(trackSelector)
+        assertTrue(
+            "VOD subtitles must be disabled by default",
+            trackSelector!!.parameters.disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT)
+        )
         assertEquals(
-            "Raw VOD track selector must match stock DefaultTrackSelector defaults",
-            androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).parameters,
-            trackSelector!!.parameters
+            "VOD preferred audio languages must prioritize TR, AR, EN",
+            listOf("tr", "ar", "en"),
+            trackSelector.parameters.preferredAudioLanguages.toList()
         )
 
         val vodUi = activity.getVodUiController()!!
@@ -1960,10 +1964,14 @@ class ExampleRobolectricTest {
         val engine = com.example.player.VodExoPlayerEngine(context = context)
         val player = engine.initPlayer()
         val selector = player.trackSelector as androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+        assertTrue(
+            "VOD subtitles must be disabled by default",
+            selector.parameters.disabledTrackTypes.contains(androidx.media3.common.C.TRACK_TYPE_TEXT)
+        )
         assertEquals(
-            "VOD Media3 backend must keep stock TrackSelector defaults",
-            androidx.media3.exoplayer.trackselection.DefaultTrackSelector(context).parameters,
-            selector.parameters
+            "VOD preferred audio languages must prioritize TR, AR, EN",
+            listOf("tr", "ar", "en"),
+            selector.parameters.preferredAudioLanguages.toList()
         )
         assertEquals(10_000L, player.seekBackIncrement)
         assertEquals(10_000L, player.seekForwardIncrement)
