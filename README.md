@@ -125,20 +125,14 @@ Movies and shows skip the loopback proxy and open directly in Media3 ExoPlayer. 
 When a token expires mid-playback or on a seek into an unbuffered range, the refresher requests a fresh URL and reopens the socket with a byte-range request at the next unread byte. Decoders stay attached without resetting the player.
 
 ```mermaid
-stateDiagram-v2
-    [*] --> OpenStream
-    OpenStream --> ReadingBytes : HTTP 200 or 206
-    OpenStream --> HandleFailure : Network or expiry error
-    ReadingBytes --> ReadingBytes : Advance byte offset
-    ReadingBytes --> PrematureEOF : Ended before total length
-    ReadingBytes --> HandleFailure : Reset or timeout
-    ReadingBytes --> Completed : Full length reached
-    PrematureEOF --> RefreshToken
-    HandleFailure --> RefreshToken : Recoverable HTTP status
-    RefreshToken --> OpenStream : New token ready
-    RefreshToken --> Failed : Max 4 attempts reached
-    Completed --> [*]
-    Failed --> [*]
+graph TD
+    A[Open stream] -->|HTTP 200 or 206| B[Read bytes and track offset]
+    A -->|Network or expiry error| D[Refresh token]
+    B -->|Full length reached| E[Completed]
+    B -->|Ended early| D
+    B -->|Reset or timeout| D
+    D -->|New token ready| A
+    D -->|Max 4 attempts| F[Failed]
 ```
 
 Handled HTTP status codes: `401`, `403`, `404`, `410`, `456`, `458`, `461`, `462`, `408`, `429`, `500`, `502`, `503`, `504`.
