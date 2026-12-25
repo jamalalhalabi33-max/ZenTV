@@ -101,7 +101,8 @@ data class StalkerPortal(
     val deviceId: String,
     val lastToken: String?,
     val createdAt: Long = System.currentTimeMillis(),
-    val stbModel: String = StbDeviceProfile.DEFAULT_MODEL
+    val stbModel: String = StbDeviceProfile.DEFAULT_MODEL,
+    val expirationDate: String? = null
 )
 
 data class StalkerCategory(

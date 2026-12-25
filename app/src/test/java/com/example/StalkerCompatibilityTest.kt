@@ -1,14 +1,22 @@
 package com.example
 
+import android.app.Activity
+import android.content.res.Configuration
+import android.widget.TextView
+import com.example.data.stalker.StalkerItemKind
+import com.example.data.stalker.StalkerMediaItem
 import com.example.data.stalker.StalkerMediaType
 import com.example.data.stalker.StalkerPortal
 import com.example.data.stalker.StalkerPortalClient
+import com.example.ui.dialog.SourceMenuDialogs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import java.net.ServerSocket
 import java.util.Collections
@@ -318,6 +326,177 @@ class StalkerCompatibilityTest {
             assertTrue("Expected minimal handshake fallback", sawMinimal.get() > 0)
         } finally {
             server.close()
+        }
+    }
+
+    @Test
+    fun `formatExpirationDate converts Stalker formats to dd_MM_yyyy and rejects placeholders`() {
+        assertEquals("16/04/2027", StalkerPortalClient.formatExpirationDate("April 16, 2027, 8:25 pm"))
+        assertEquals("02/11/2027", StalkerPortalClient.formatExpirationDate("November 2, 2027"))
+        assertEquals("02/11/2027", StalkerPortalClient.formatExpirationDate("2027-11-02 23:59:59"))
+        assertEquals("02/11/2027", StalkerPortalClient.formatExpirationDate("2027-11-02"))
+        assertEquals("02/11/2027", StalkerPortalClient.formatExpirationDate("02.11.2027"))
+        assertEquals("02/11/2027", StalkerPortalClient.formatExpirationDate("02-11-2027"))
+        assertEquals("02/11/2027", StalkerPortalClient.formatExpirationDate("02 Nov 2027"))
+        assertEquals("02/11/2027", StalkerPortalClient.formatExpirationDate("1825113600")) // 2027-11-02 UTC
+        assertNull(StalkerPortalClient.formatExpirationDate(null))
+        assertNull(StalkerPortalClient.formatExpirationDate(""))
+        assertNull(StalkerPortalClient.formatExpirationDate("0"))
+        assertNull(StalkerPortalClient.formatExpirationDate("0000-00-00 00:00:00"))
+        assertNull(StalkerPortalClient.formatExpirationDate("1970-01-01 00:00:00"))
+        assertNull(StalkerPortalClient.formatExpirationDate("Unlimited"))
+        assertNull(StalkerPortalClient.formatExpirationDate("+1 555 123 4567"))
+    }
+
+    @Test
+    fun `fetchPortalExpirationDate reads account_info get_main_info phone date`() {
+        val (server, _) = startMockServer { _, target, _, _ ->
+            if (target.contains("type=account_info") && target.contains("action=get_main_info")) {
+                Triple(
+                    200,
+                    mapOf("Content-Type" to "application/json"),
+                    """{"js":{"mac":"00:1A:79:11:22:33","phone":"November 2, 2027, 8:25 pm"}}"""
+                )
+            } else {
+                Triple(404, emptyMap(), "")
+            }
+        }
+        try {
+            val port = server.localPort
+            val client = StalkerPortalClient()
+            val portal = testPortal("http://127.0.0.1:$port/c/", id = "exp_test").copy(
+                endpointUrl = "http://127.0.0.1:$port/c/portal.php",
+                lastToken = "SAVED_TOK"
+            )
+            assertEquals("02/11/2027", client.fetchPortalExpirationDate(portal))
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `connectAndHandshake uses fast-first endpoint without downloading web html or js when candidate 0 works`() {
+        val paths = Collections.synchronizedList(ArrayList<String>())
+        val handshakeHits = AtomicInteger(0)
+        val (server, _) = startMockServer { _, target, _, _ ->
+            val path = target.substringBefore('?')
+            paths.add(path)
+            when (path) {
+                "/c/portal.php" -> when {
+                    target.contains("action=handshake") -> {
+                        handshakeHits.incrementAndGet()
+                        Triple(200, mapOf("Content-Type" to "application/json"), """{"js":{"token":"FAST_TOK"}}""")
+                    }
+                    target.contains("action=get_profile") ->
+                        Triple(
+                            200,
+                            mapOf("Content-Type" to "application/json"),
+                            """{"js":{"id":"7","stb_type":"MAG250","expire_billing_date":"2027-11-02 00:00:00"}}"""
+                        )
+                    else -> Triple(404, emptyMap(), "")
+                }
+                else -> Triple(404, emptyMap(), "")
+            }
+        }
+        try {
+            val port = server.localPort
+            val client = StalkerPortalClient()
+            val portal = testPortal("http://127.0.0.1:$port/c/", id = "fast_first_test")
+            StalkerPortalClient.clearPortalSessionCache(portal.id, portal.portalUrl)
+
+            val hs = client.connectAndHandshake(portal)
+            assertEquals("FAST_TOK", hs.token)
+            assertEquals("02/11/2027", hs.expirationDate)
+            assertEquals("Valid get_profile echoing stb_type must not loop through fallback profiles", 1, handshakeHits.get())
+            assertFalse("Must not fetch /c/ HTML when candidate 0 works", paths.contains("/c/"))
+            assertFalse("Must not fetch xpcom.common.js when candidate 0 works", paths.any { it.contains("xpcom") })
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `resolvePlaybackUrl skips handshake when endpoint and token are already saved`() {
+        val handshakeHits = AtomicInteger(0)
+        val createLinkHits = AtomicInteger(0)
+        val (server, _) = startMockServer { _, target, _, _ ->
+            when {
+                target.contains("action=handshake") -> {
+                    handshakeHits.incrementAndGet()
+                    Triple(200, mapOf("Content-Type" to "application/json"), """{"js":{"token":"NEW_TOK"}}""")
+                }
+                target.contains("action=create_link") -> {
+                    createLinkHits.incrementAndGet()
+                    Triple(200, mapOf("Content-Type" to "application/json"), """{"js":{"cmd":"ffrt http://cdn.example.tv/live/123.m3u8?token=ok"}}""")
+                }
+                else -> Triple(404, emptyMap(), "")
+            }
+        }
+        try {
+            val port = server.localPort
+            val client = StalkerPortalClient()
+            val portal = testPortal("http://127.0.0.1:$port/c/", id = "zero_delay_play_test").copy(
+                endpointUrl = "http://127.0.0.1:$port/c/portal.php",
+                lastToken = "EXISTING_PERSISTED_TOK"
+            )
+            StalkerPortalClient.clearPortalSessionCache(portal.id, portal.portalUrl)
+            val item = StalkerMediaItem(
+                id = "123",
+                portalId = portal.id,
+                mediaType = StalkerMediaType.ITV,
+                kind = StalkerItemKind.CHANNEL,
+                name = "Test Channel",
+                cmd = "ffrt http://localhost/ch/123",
+                streamId = "123"
+            )
+            val (_, resolved) = client.resolvePlaybackUrl(portal, item)
+            assertEquals("http://cdn.example.tv/live/123.m3u8?token=ok", resolved)
+            assertEquals("Should skip upfront handshake when saved token works", 0, handshakeHits.get())
+            assertEquals(1, createLinkHits.get())
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `portal options menu displays host mac and expiration date without label across portrait landscape and TV`() {
+        val portal = testPortal("http://portal.example.org:80/c/", id = "menu_exp_test").copy(
+            macAddress = "00:1A:79:AA:BB:CC",
+            expirationDate = "02/11/2027"
+        )
+        val expected = "portal.example.org\u00A0• 00:1A:79:AA:BB:CC\u00A0• 02/11/2027"
+        assertEquals(expected, SourceMenuDialogs.formatPortalOptionsSubtitle(portal))
+
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activity.setTheme(R.style.Theme_ZenTV)
+        val configs = listOf(
+            Triple(360, 640, Configuration.ORIENTATION_PORTRAIT),
+            Triple(640, 360, Configuration.ORIENTATION_LANDSCAPE),
+            Triple(960, 540, Configuration.ORIENTATION_LANDSCAPE)
+        )
+        for ((wDp, hDp, orient) in configs) {
+            activity.resources.configuration.apply {
+                screenWidthDp = wDp
+                screenHeightDp = hDp
+                orientation = orient
+            }
+            val dialog = SourceMenuDialogs.showStalkerPortalOptionsMenu(
+                activity = activity,
+                portal = portal,
+                onRename = {},
+                onChangeUrl = {},
+                onChangeMac = {},
+                onDelete = {}
+            )
+            try {
+                val tvSub = dialog.window?.decorView?.findViewWithTag<TextView>(SourceMenuDialogs.TAG_PORTAL_OPTIONS_SUBTITLE)
+                assertNotNull("Subtitle TextView must exist for ${wDp}x${hDp}", tvSub)
+                assertEquals(expected, tvSub!!.text.toString())
+                assertTrue("Subtitle must allow wrapping without single-line truncation", tvSub.maxLines >= 2)
+                assertFalse("Subtitle must not add 'Expires' label text", tvSub.text.toString().contains("expir", ignoreCase = true))
+            } finally {
+                dialog.dismiss()
+            }
         }
     }
 }

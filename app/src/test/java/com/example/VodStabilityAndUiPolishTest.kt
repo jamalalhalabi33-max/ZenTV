@@ -368,12 +368,12 @@ class VodStabilityAndUiPolishTest {
     }
 
     @Test
-    fun `Space Grotesk font family maps regular and bold weights with full Turkish glyphs`() {
+    fun `Space Grotesk font family keeps regular weight with full Turkish glyphs`() {
         val xml = File("src/main/res/font/space_grotesk.xml").readText()
         assertTrue(xml.contains("""@font/space_grotesk_regular"""))
-        assertTrue(xml.contains("""@font/space_grotesk_bold"""))
         assertTrue(xml.contains("""fontWeight="400""""))
-        assertTrue(xml.contains("""fontWeight="700""""))
+        assertFalse(xml.contains("""@font/space_grotesk_bold"""))
+        assertFalse(xml.contains("""fontWeight="700""""))
 
         for (ttfPath in listOf(
             "src/main/res/font/space_grotesk_regular.ttf",

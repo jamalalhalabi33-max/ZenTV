@@ -45,6 +45,34 @@ internal object SourceMenuDialogs {
         val onClick: () -> Unit
     )
 
+    internal const val TAG_PORTAL_OPTIONS_SUBTITLE = "portal_options_subtitle"
+
+    internal fun formatPortalOptionsSubtitle(portal: StalkerPortal): String {
+        val host = runCatching {
+            val origin = StalkerPortalClient.extractPortalOrigin(portal.endpointUrl ?: portal.portalUrl)
+            Uri.parse(origin).host.orEmpty()
+        }.getOrDefault("")
+        val expDate = StalkerPortalClient.formatExpirationDate(portal.expirationDate)
+            ?: portal.expirationDate?.trim()?.takeIf { it.isNotEmpty() }
+        val parts = ArrayList<String>(3)
+        if (host.isNotBlank()) parts.add(host)
+        if (portal.macAddress.isNotBlank()) parts.add(portal.macAddress)
+        if (!expDate.isNullOrBlank()) parts.add(expDate)
+        // Non-breaking space before bullet keeps separators attached to the preceding token when wrapping
+        return parts.joinToString("\u00A0• ")
+    }
+
+    internal fun updatePortalOptionsSubtitle(dialog: AlertDialog, portal: StalkerPortal) {
+        val tvSub = dialog.window?.decorView?.findViewWithTag<TextView>(TAG_PORTAL_OPTIONS_SUBTITLE) ?: return
+        val subtitle = formatPortalOptionsSubtitle(portal)
+        if (subtitle.isBlank()) {
+            tvSub.visibility = View.GONE
+        } else {
+            tvSub.visibility = View.VISIBLE
+            ArabicTypography.setText(tvSub, subtitle, bold = false)
+        }
+    }
+
     fun showStalkerPortalOptionsMenu(
         activity: Activity,
         portal: StalkerPortal,
@@ -53,17 +81,7 @@ internal object SourceMenuDialogs {
         onChangeMac: () -> Unit,
         onDelete: () -> Unit
     ): AlertDialog {
-        val host = runCatching {
-            val origin = StalkerPortalClient.extractPortalOrigin(portal.endpointUrl ?: portal.portalUrl)
-            Uri.parse(origin).host.orEmpty()
-        }.getOrDefault("")
-        val subtitle = buildString {
-            if (host.isNotBlank()) {
-                append(host)
-                if (portal.macAddress.isNotBlank()) append(" • ")
-            }
-            append(portal.macAddress)
-        }
+        val subtitle = formatPortalOptionsSubtitle(portal)
         val options = listOf(
             MenuOption(
                 viewId = R.id.btn_portal_opt_rename,
@@ -94,7 +112,9 @@ internal object SourceMenuDialogs {
             activity = activity,
             title = portal.name,
             subtitle = subtitle,
-            options = options
+            options = options,
+            allowSubtitleWrap = true,
+            subtitleTag = TAG_PORTAL_OPTIONS_SUBTITLE
         )
     }
 
@@ -135,7 +155,9 @@ internal object SourceMenuDialogs {
         activity: Activity,
         title: String,
         subtitle: String,
-        options: List<MenuOption>
+        options: List<MenuOption>,
+        allowSubtitleWrap: Boolean = false,
+        subtitleTag: String? = null
     ): AlertDialog {
         val spec = ZenDialogSpec.of(activity)
         val px: (Float) -> Int = { ZenDialogSpec.dp(activity, it) }
@@ -171,19 +193,26 @@ internal object SourceMenuDialogs {
         ArabicTypography.setText(tvTitle, title, bold = true)
         root.addView(tvTitle)
 
-        if (subtitle.isNotBlank()) {
+        if (subtitle.isNotBlank() || subtitleTag != null) {
             val tvSub = TextView(activity).apply {
-                textSize = spec.subtitleSizeSp
+                if (subtitleTag != null) tag = subtitleTag
+                textSize = if (allowSubtitleWrap) (spec.subtitleSizeSp - 0.5f).coerceAtLeast(11.5f) else spec.subtitleSizeSp
                 setTextColor(ContextCompat.getColor(activity, R.color.zen_text_secondary))
                 typeface = grotesk
-                maxLines = 1
+                maxLines = if (allowSubtitleWrap) 3 else 1
                 ellipsize = TextUtils.TruncateAt.END
+                if (allowSubtitleWrap) {
+                    setLineSpacing(px(2f).toFloat(), 1f)
+                }
+                visibility = if (subtitle.isNotBlank()) View.VISIBLE else View.GONE
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { topMargin = px(2f) }
             }
-            ArabicTypography.setText(tvSub, subtitle, bold = false)
+            if (subtitle.isNotBlank()) {
+                ArabicTypography.setText(tvSub, subtitle, bold = false)
+            }
             root.addView(tvSub)
         }
 

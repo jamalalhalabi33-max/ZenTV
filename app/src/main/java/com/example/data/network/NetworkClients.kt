@@ -68,14 +68,35 @@ object NetworkClients {
             .build()
     }
 
-    // Isolated Stalker API client matching upstream `StalkerPortalClient.defaultClient()`
+    // Isolated Stalker API client with higher concurrency for fast category/search/page fetches
     val portalClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(Dns.SYSTEM)
-            .connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 32
+                maxRequestsPerHost = 12
+            })
+            .connectionPool(ConnectionPool(8, 60, TimeUnit.SECONDS))
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .apply { if (BuildConfig.LOG_EDITION) addInterceptor(logErrorInterceptor(ZenLogRecorder.LogCategory.SERVER, "OkHttp/Portal")) }
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    // Dedicated Stalker playback/account client so create_link never queues behind catalog indexing
+    val portalPlaybackClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(Dns.SYSTEM)
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 16
+                maxRequestsPerHost = 8
+            })
+            .connectionPool(ConnectionPool(4, 60, TimeUnit.SECONDS))
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .apply { if (BuildConfig.LOG_EDITION) addInterceptor(logErrorInterceptor(ZenLogRecorder.LogCategory.PLAYBACK_LIVE, "OkHttp/PortalPlay")) }
             .followRedirects(true)
             .followSslRedirects(true)
             .build()

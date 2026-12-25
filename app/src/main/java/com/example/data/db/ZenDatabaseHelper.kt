@@ -72,7 +72,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DATABASE_NAME = "zentv.db"
-        private const val DATABASE_VERSION = 13
+        private const val DATABASE_VERSION = 14
 
         const val TABLE_PLAYLISTS = "playlists"
         const val TABLE_FAVORITE_CHANNELS = "favorite_channels"
@@ -317,6 +317,9 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 "UPDATE $TABLE_STALKER_PORTALS SET stb_model = 'MAG420' WHERE stb_model IS NULL OR TRIM(stb_model) = '' OR UPPER(REPLACE(stb_model, ' ', '')) = 'MAG424'"
             )
         }
+        if (oldVersion < 14) {
+            ensureColumnExists(db, TABLE_STALKER_PORTALS, "expiration_date", "TEXT")
+        }
     }
 
     private fun ensureColumnExists(db: SQLiteDatabase, table: String, column: String, definition: String) {
@@ -349,7 +352,8 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 device_id TEXT NOT NULL,
                 last_token TEXT,
                 created_at INTEGER NOT NULL,
-                stb_model TEXT NOT NULL DEFAULT 'MAG420'
+                stb_model TEXT NOT NULL DEFAULT 'MAG420',
+                expiration_date TEXT
             )
             """.trimIndent()
         )
@@ -1168,6 +1172,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
             if (portal.lastToken != null) put("last_token", portal.lastToken) else putNull("last_token")
             put("created_at", portal.createdAt)
             put("stb_model", com.example.data.stalker.StbDeviceProfile.resolve(portal.stbModel).model)
+            if (!portal.expirationDate.isNullOrBlank()) put("expiration_date", portal.expirationDate) else putNull("expiration_date")
         }
         db.insertWithOnConflict(TABLE_STALKER_PORTALS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
@@ -1176,7 +1181,8 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         portalId: String,
         endpointUrl: String?,
         token: String?,
-        stbModel: String? = null
+        stbModel: String? = null,
+        expirationDate: String? = null
     ) {
         val db = writableDatabase
         val cv = ContentValues().apply {
@@ -1185,10 +1191,25 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
             if (!stbModel.isNullOrBlank()) {
                 put("stb_model", com.example.data.stalker.StbDeviceProfile.resolve(stbModel).model)
             }
+            if (!expirationDate.isNullOrBlank()) {
+                put("expiration_date", expirationDate)
+            }
         }
         if (cv.size() > 0) {
             db.update(TABLE_STALKER_PORTALS, cv, "id = ?", arrayOf(portalId))
         }
+    }
+
+    fun updateStalkerPortalExpiration(portalId: String, expirationDate: String?) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            if (!expirationDate.isNullOrBlank()) {
+                put("expiration_date", expirationDate.trim())
+            } else {
+                putNull("expiration_date")
+            }
+        }
+        db.update(TABLE_STALKER_PORTALS, cv, "id = ?", arrayOf(portalId))
     }
 
     fun renameStalkerPortal(portalId: String, newName: String) {
@@ -1218,6 +1239,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put("portal_url", normalized)
             putNull("endpoint_url")
             putNull("last_token")
+            putNull("expiration_date")
         }
         val rows = db.update(TABLE_STALKER_PORTALS, cv, "id = ?", arrayOf(portalId))
         if (rows > 0) {
@@ -1246,6 +1268,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
             put("device_id", newDeviceId)
             putNull("endpoint_url")
             putNull("last_token")
+            putNull("expiration_date")
         }
         val rows = db.update(TABLE_STALKER_PORTALS, cv, "id = ?", arrayOf(portalId))
         if (rows > 0) {
@@ -1344,6 +1367,8 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
     private fun readStalkerPortal(c: Cursor): StalkerPortal {
         val stbIdx = c.getColumnIndex("stb_model")
         val rawModel = if (stbIdx >= 0 && !c.isNull(stbIdx)) c.getString(stbIdx) else null
+        val expIdx = c.getColumnIndex("expiration_date")
+        val rawExp = if (expIdx >= 0 && !c.isNull(expIdx)) c.getString(expIdx)?.takeIf { it.isNotBlank() } else null
         return StalkerPortal(
             id = c.getString(c.getColumnIndexOrThrow("id")),
             name = c.getString(c.getColumnIndexOrThrow("name")),
@@ -1354,7 +1379,8 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
             deviceId = c.getString(c.getColumnIndexOrThrow("device_id")),
             lastToken = c.getString(c.getColumnIndexOrThrow("last_token")),
             createdAt = c.getLong(c.getColumnIndexOrThrow("created_at")),
-            stbModel = com.example.data.stalker.StbDeviceProfile.resolve(rawModel).model
+            stbModel = com.example.data.stalker.StbDeviceProfile.resolve(rawModel).model,
+            expirationDate = rawExp
         )
     }
 

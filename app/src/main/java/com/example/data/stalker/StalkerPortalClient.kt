@@ -19,13 +19,15 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
 
 class StalkerPortalClient(
-    private val httpClient: OkHttpClient = defaultClient()
+    private val httpClient: OkHttpClient = defaultClient(),
+    private val playbackHttpClient: OkHttpClient = defaultPlaybackClient()
 ) {
 
     data class HandshakeResult(
         val endpointUrl: String,
         val token: String,
-        val stbModel: String = StbDeviceProfile.DEFAULT_MODEL
+        val stbModel: String = StbDeviceProfile.DEFAULT_MODEL,
+        val expirationDate: String? = null
     )
 
     class CancellationHandle {
@@ -347,6 +349,132 @@ class StalkerPortalClient(
         }
 
         fun defaultClient(): OkHttpClient = com.example.data.network.NetworkClients.portalClient
+
+        fun defaultPlaybackClient(): OkHttpClient = com.example.data.network.NetworkClients.portalPlaybackClient
+
+        private val ENGLISH_MONTHS = mapOf(
+            "jan" to 1, "january" to 1,
+            "feb" to 2, "february" to 2,
+            "mar" to 3, "march" to 3,
+            "apr" to 4, "april" to 4,
+            "may" to 5,
+            "jun" to 6, "june" to 6,
+            "jul" to 7, "july" to 7,
+            "aug" to 8, "august" to 8,
+            "sep" to 9, "sept" to 9, "september" to 9,
+            "oct" to 10, "october" to 10,
+            "nov" to 11, "november" to 11,
+            "dec" to 12, "december" to 12
+        )
+
+        private val ISO_DATE_REGEX = Regex("""^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})(?:[T\s].*)?$""")
+        private val DMY_DATE_REGEX = Regex("""^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})(?:[T\s].*)?$""")
+        private val MONTH_NAME_FIRST_REGEX = Regex("""^([A-Za-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})(?:\b.*)?$""")
+        private val DAY_FIRST_MONTH_NAME_REGEX = Regex("""^(\d{1,2})(?:st|nd|rd|th)?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})(?:\b.*)?$""")
+        private val UNIX_DIGITS_REGEX = Regex("""^\d{9,13}$""")
+
+        private fun isValidCalendarDate(day: Int, month: Int, year: Int): Boolean {
+            if (year !in 2000..2100 || month !in 1..12 || day !in 1..31) return false
+            val maxDay = when (month) {
+                2 -> if ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0) 29 else 28
+                4, 6, 9, 11 -> 30
+                else -> 31
+            }
+            return day <= maxDay
+        }
+
+        private fun formatDdMmYyyy(day: Int, month: Int, year: Int): String? {
+            if (!isValidCalendarDate(day, month, year)) return null
+            return String.format(java.util.Locale.US, "%02d/%02d/%04d", day, month, year)
+        }
+
+        fun formatExpirationDate(raw: String?): String? {
+            val s = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val lower = s.lowercase(java.util.Locale.US)
+            if (lower == "0" || lower == "null" || lower == "none" ||
+                lower == "unlimited" || lower == "never" || lower == "n/a" ||
+                lower.startsWith("0000-00-00") || lower.startsWith("1970-01-01") ||
+                lower.startsWith("00/00/0000") || lower.startsWith("00.00.0000")
+            ) {
+                return null
+            }
+
+            if (UNIX_DIGITS_REGEX.matches(s)) {
+                val value = s.toLongOrNull() ?: return null
+                if (value <= 0L) return null
+                val millis = if (s.length <= 10) value * 1000L else value
+                val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"))
+                cal.timeInMillis = millis
+                val year = cal.get(java.util.Calendar.YEAR)
+                val month = cal.get(java.util.Calendar.MONTH) + 1
+                val day = cal.get(java.util.Calendar.DAY_OF_MONTH)
+                return formatDdMmYyyy(day, month, year)
+            }
+
+            ISO_DATE_REGEX.matchEntire(s)?.let { m ->
+                val y = m.groupValues[1].toIntOrNull() ?: return@let
+                val mo = m.groupValues[2].toIntOrNull() ?: return@let
+                val d = m.groupValues[3].toIntOrNull() ?: return@let
+                return formatDdMmYyyy(d, mo, y)
+            }
+
+            MONTH_NAME_FIRST_REGEX.matchEntire(s)?.let { m ->
+                val mo = ENGLISH_MONTHS[m.groupValues[1].lowercase(java.util.Locale.US)] ?: return@let
+                val d = m.groupValues[2].toIntOrNull() ?: return@let
+                val y = m.groupValues[3].toIntOrNull() ?: return@let
+                return formatDdMmYyyy(d, mo, y)
+            }
+
+            DAY_FIRST_MONTH_NAME_REGEX.matchEntire(s)?.let { m ->
+                val d = m.groupValues[1].toIntOrNull() ?: return@let
+                val mo = ENGLISH_MONTHS[m.groupValues[2].lowercase(java.util.Locale.US)] ?: return@let
+                val y = m.groupValues[3].toIntOrNull() ?: return@let
+                return formatDdMmYyyy(d, mo, y)
+            }
+
+            DMY_DATE_REGEX.matchEntire(s)?.let { m ->
+                val p1 = m.groupValues[1].toIntOrNull() ?: return@let
+                val p2 = m.groupValues[2].toIntOrNull() ?: return@let
+                val y = m.groupValues[3].toIntOrNull() ?: return@let
+                return if (p2 > 12 && p1 in 1..12) {
+                    formatDdMmYyyy(p2, p1, y)
+                } else {
+                    formatDdMmYyyy(p1, p2, y)
+                }
+            }
+
+            return null
+        }
+
+        fun extractExpirationFromJson(obj: JSONObject?): String? {
+            if (obj == null) return null
+            val keys = arrayOf(
+                "expire_billing_date",
+                "exp_date",
+                "end_date",
+                "tariff_expired_date",
+                "expired_date",
+                "expiry_date",
+                "expiration_date",
+                "expire_date",
+                "account_expire",
+                "expiry",
+                "expiration",
+                "phone"
+            )
+            for (k in keys) {
+                if (!obj.has(k) || obj.isNull(k)) continue
+                val formatted = formatExpirationDate(obj.optString(k, ""))
+                if (formatted != null) return formatted
+            }
+            return null
+        }
+
+        fun isHostRateLimited(portal: StalkerPortal): Boolean {
+            val originKey = extractOriginKey(portal.endpointUrl ?: portal.portalUrl)
+            if (originKey.isEmpty()) return false
+            return (hostMinRequestIntervalMs[originKey] ?: 0L) > 0L
+        }
 
         fun normalizeMac(raw: String): String? {
             val hex = raw.trim().replace(":", "").replace("-", "").replace(".", "").replace(" ", "")
@@ -1973,13 +2101,32 @@ class StalkerPortalClient(
         private fun isDeviceProfileRejected(body: String): Boolean {
             val lower = body.trim().lowercase()
             if (lower.isEmpty()) return false
-            return lower.contains("stb_type") ||
-                lower.contains("wrong device") ||
+            if (lower.contains("wrong device") ||
                 lower.contains("unsupported stb") ||
                 lower.contains("unsupported device") ||
                 lower.contains("stb not supported") ||
                 lower.contains("device not supported") ||
-                lower.contains("incorrect stb")
+                lower.contains("incorrect stb") ||
+                lower.contains("invalid stb_type") ||
+                lower.contains("wrong stb_type") ||
+                lower.contains("stb_type not allowed") ||
+                lower.contains("stb_type mismatch")
+            ) {
+                return true
+            }
+            if (!lower.contains("stb_type")) return false
+            // Valid Stalker get_profile responses echo the "stb_type" field inside "js": { ... }.
+            // Only treat "stb_type" as a rejection when the server returned an error envelope instead of a profile object.
+            return try {
+                val root = JSONObject(body)
+                val js = root.opt("js")
+                val hasError = root.optString("error", "").isNotBlank() ||
+                    (js is JSONObject && js.optString("error", "").isNotBlank())
+                val jsRejected = js == null || js == false || (js is String && js.isBlank())
+                hasError || jsRejected
+            } catch (_: Exception) {
+                true
+            }
         }
         internal fun isHostUnreachableException(t: Throwable?): Boolean {
             var cur = t
@@ -2153,20 +2300,11 @@ class StalkerPortalClient(
         return rank(candidate) >= rank(currentBest)
     }
 
-    private fun buildCandidateListWithDiscovery(portal: StalkerPortal): List<String> {
+    private fun buildBaseCandidates(portal: StalkerPortal): List<String> {
         val baseCandidates = buildEndpointCandidates(portal.portalUrl, portal.endpointUrl)
         val ordered = LinkedHashSet<String>()
         if (!portal.endpointUrl.isNullOrBlank()) {
             ordered.add(portal.endpointUrl.trim())
-        }
-        // Run StbEmu-style static JS discovery before PHP calls when connecting fresh so we hit the real ajax_loader first
-        val discovered = if (portal.endpointUrl.isNullOrBlank()) {
-            runCatching { discoverEndpointFromWebPortal(portal) }.getOrNull()
-        } else {
-            null
-        }
-        if (!discovered.isNullOrBlank()) {
-            ordered.add(discovered)
         }
         ordered.addAll(baseCandidates)
         return ordered.toList()
@@ -2244,122 +2382,161 @@ class StalkerPortalClient(
     }
 
     fun connectAndHandshake(portal: StalkerPortal): HandshakeResult {
-        val candidates = buildCandidateListWithDiscovery(portal)
+        val baseCandidates = buildBaseCandidates(portal)
         val profileCandidates = StbDeviceProfile.fallbackOrder(portal.stbModel)
         var bestError: Exception? = null
 
-        fun tryConnectWithCandidates(candidateList: List<String>, portalVariant: StalkerPortal): HandshakeResult? {
-            endpointLoop@ for (endpoint in candidateList) {
-                var triedPostFallback = false
-                profileLoop@ for ((profileIdx, profile) in profileCandidates.withIndex()) {
-                    try {
-                        val scopedPortal = portalVariant.copy(endpointUrl = endpoint, stbModel = profile.model)
-                        val hsBody = try {
-                            performHandshakeAttempt(portalVariant, endpoint, profile, usePost = triedPostFallback)
-                        } catch (e: PortalHttpException) {
-                            if (e.code == 405 && !triedPostFallback) {
-                                triedPostFallback = true
-                                performHandshakeAttempt(portalVariant, endpoint, profile, usePost = true)
-                            } else {
-                                throw e
-                            }
+        fun tryConnectSingleEndpoint(endpoint: String, portalVariant: StalkerPortal): Pair<HandshakeResult?, Boolean> {
+            var triedPostFallback = false
+            var hostUnreachable = false
+            profileLoop@ for ((profileIdx, profile) in profileCandidates.withIndex()) {
+                try {
+                    val scopedPortal = portalVariant.copy(endpointUrl = endpoint, stbModel = profile.model)
+                    val hsBody = try {
+                        performHandshakeAttempt(portalVariant, endpoint, profile, usePost = triedPostFallback)
+                    } catch (e: PortalHttpException) {
+                        if (e.code == 405 && !triedPostFallback) {
+                            triedPostFallback = true
+                            performHandshakeAttempt(portalVariant, endpoint, profile, usePost = true)
+                        } else {
+                            throw e
                         }
+                    }
 
-                        if (!hsBody.trimStart().startsWith("{")) break@profileLoop
-                        if (isDeviceProfileRejected(hsBody) && profileIdx < profileCandidates.lastIndex) {
+                    if (!hsBody.trimStart().startsWith("{")) break@profileLoop
+                    if (isDeviceProfileRejected(hsBody) && profileIdx < profileCandidates.lastIndex) {
+                        continue@profileLoop
+                    }
+
+                    val root = JSONObject(hsBody)
+                    val jsObj = root.optJSONObject("js")
+                    storeCookiesFromJson(endpoint, jsObj?.optJSONObject("cookies"))
+                    var token = optClean(jsObj, "token")
+                        .ifBlank { optClean(jsObj, "access_token") }
+                        .ifBlank { optClean(root, "token") }
+
+                    val headersWithToken = buildHeadersForPortal(
+                        scopedPortal,
+                        token.ifBlank { portalVariant.lastToken }
+                    )
+
+                    // Authenticate STB profile with matching model, vendor, firmware & hardware versions
+                    val metricsJson = JSONObject().apply {
+                        put("mac", portalVariant.macAddress)
+                        put("sn", portalVariant.serialNumber)
+                        put("model", profile.model)
+                        put("vendor", profile.vendor)
+                        put("firmware", profile.firmware)
+                        put("type", "STB")
+                        put("uid", portalVariant.deviceId)
+                        put("random", optClean(jsObj, "random"))
+                    }.toString()
+
+                    val profileParams = linkedMapOf(
+                        "type" to "stb",
+                        "action" to "get_profile",
+                        "hd" to "1",
+                        "ver" to profile.imageDescription,
+                        "num_banks" to "2",
+                        "sn" to portalVariant.serialNumber,
+                        "stb_type" to profile.model,
+                        "image_version" to profile.imageVersion,
+                        "video_out" to "hdmi",
+                        "device_id" to portalVariant.deviceId,
+                        "device_id2" to deriveDeviceId(portalVariant.macAddress, "DEV2"),
+                        "signature" to deriveDeviceId(portalVariant.macAddress, "SIG"),
+                        "auth_second_step" to "1",
+                        "hw_version" to profile.hwVersion,
+                        "not_valid_token" to "0",
+                        "client_type" to "STB",
+                        "hw_version_2" to deriveDeviceId(portalVariant.macAddress, "HW2").take(32),
+                        "api_signature" to profile.apiSignature,
+                        "metrics" to metricsJson,
+                        "JsHttpRequest" to "1-xml"
+                    )
+                    var expDate: String? = null
+                    try {
+                        val profileBody = executeGet(endpoint, profileParams, headersWithToken)
+                        if (isDeviceProfileRejected(profileBody) && profileIdx < profileCandidates.lastIndex) {
                             continue@profileLoop
                         }
-
-                        val root = JSONObject(hsBody)
-                        val jsObj = root.optJSONObject("js")
-                        storeCookiesFromJson(endpoint, jsObj?.optJSONObject("cookies"))
-                        var token = optClean(jsObj, "token")
-                            .ifBlank { optClean(jsObj, "access_token") }
-                            .ifBlank { optClean(root, "token") }
-
-                        val headersWithToken = buildHeadersForPortal(
-                            scopedPortal,
-                            token.ifBlank { portalVariant.lastToken }
-                        )
-
-                        // Authenticate STB profile with matching model, vendor, firmware & hardware versions
-                        val metricsJson = JSONObject().apply {
-                            put("mac", portalVariant.macAddress)
-                            put("sn", portalVariant.serialNumber)
-                            put("model", profile.model)
-                            put("vendor", profile.vendor)
-                            put("firmware", profile.firmware)
-                            put("type", "STB")
-                            put("uid", portalVariant.deviceId)
-                            put("random", optClean(jsObj, "random"))
-                        }.toString()
-
-                        val profileParams = linkedMapOf(
-                            "type" to "stb",
-                            "action" to "get_profile",
-                            "hd" to "1",
-                            "ver" to profile.imageDescription,
-                            "num_banks" to "2",
-                            "sn" to portalVariant.serialNumber,
-                            "stb_type" to profile.model,
-                            "image_version" to profile.imageVersion,
-                            "video_out" to "hdmi",
-                            "device_id" to portalVariant.deviceId,
-                            "device_id2" to deriveDeviceId(portalVariant.macAddress, "DEV2"),
-                            "signature" to deriveDeviceId(portalVariant.macAddress, "SIG"),
-                            "auth_second_step" to "1",
-                            "hw_version" to profile.hwVersion,
-                            "not_valid_token" to "0",
-                            "client_type" to "STB",
-                            "hw_version_2" to deriveDeviceId(portalVariant.macAddress, "HW2").take(32),
-                            "api_signature" to profile.apiSignature,
-                            "metrics" to metricsJson,
-                            "JsHttpRequest" to "1-xml"
-                        )
-                        try {
-                            val profileBody = executeGet(endpoint, profileParams, headersWithToken)
-                            if (isDeviceProfileRejected(profileBody) && profileIdx < profileCandidates.lastIndex) {
-                                continue@profileLoop
+                        if (profileBody.trimStart().startsWith("{")) {
+                            val pRoot = JSONObject(profileBody)
+                            val pJs = pRoot.optJSONObject("js")
+                            storeCookiesFromJson(endpoint, pJs?.optJSONObject("cookies"))
+                            val refreshed = optClean(pJs, "token").ifBlank { optClean(pRoot, "token") }
+                            if (refreshed.isNotBlank()) token = refreshed
+                            val wdTimeout = normalizeWatchdogTimeoutSec(optIntSafe(pJs, "watchdog_timeout"))
+                            if (wdTimeout > 0) {
+                                portalWatchdogTimeouts[portalVariant.id] = wdTimeout
                             }
-                            if (profileBody.trimStart().startsWith("{")) {
-                                val pRoot = JSONObject(profileBody)
-                                val pJs = pRoot.optJSONObject("js")
-                                storeCookiesFromJson(endpoint, pJs?.optJSONObject("cookies"))
-                                val refreshed = optClean(pJs, "token").ifBlank { optClean(pRoot, "token") }
-                                if (refreshed.isNotBlank()) token = refreshed
-                                val wdTimeout = normalizeWatchdogTimeoutSec(optIntSafe(pJs, "watchdog_timeout"))
-                                if (wdTimeout > 0) {
-                                    portalWatchdogTimeouts[portalVariant.id] = wdTimeout
-                                }
-                                val tz = optClean(pJs, "default_timezone").ifBlank { optClean(pJs, "timezone") }
-                                if (tz.isNotBlank()) {
-                                    portalTimezones[portalVariant.id] = tz
-                                }
+                            val tz = optClean(pJs, "default_timezone").ifBlank { optClean(pJs, "timezone") }
+                            if (tz.isNotBlank()) {
+                                portalTimezones[portalVariant.id] = tz
                             }
-                        } catch (_: Exception) {
-                            // Some lightweight or rate-limited Stalker clones skip get_profile after handshake
+                            expDate = extractExpirationFromJson(pJs) ?: extractExpirationFromJson(pRoot)
                         }
+                    } catch (_: Exception) {
+                        // Some lightweight or rate-limited Stalker clones skip get_profile after handshake
+                    }
 
-                        if (token.isNotBlank()) {
-                            markSessionVerified(scopedPortal, profile.model, token)
-                            return HandshakeResult(endpointUrl = endpoint, token = token, stbModel = profile.model)
-                        }
-                        break@profileLoop
-                    } catch (e: Exception) {
-                        if (isBetterConnectionError(e, bestError)) {
-                            bestError = e
-                        }
-                        if (isHostUnreachableException(e)) {
-                            break@endpointLoop
-                        }
+                    if (token.isNotBlank()) {
+                        markSessionVerified(scopedPortal, profile.model, token)
+                        return HandshakeResult(
+                            endpointUrl = endpoint,
+                            token = token,
+                            stbModel = profile.model,
+                            expirationDate = expDate
+                        ) to false
+                    }
+                    break@profileLoop
+                } catch (e: Exception) {
+                    if (isBetterConnectionError(e, bestError)) {
+                        bestError = e
+                    }
+                    if (isHostUnreachableException(e)) {
+                        hostUnreachable = true
                         break@profileLoop
                     }
+                    break@profileLoop
                 }
+            }
+            return null to hostUnreachable
+        }
+
+        fun tryConnectWithFastFirstDiscovery(candidateList: List<String>, portalVariant: StalkerPortal): HandshakeResult? {
+            if (candidateList.isEmpty()) return null
+            val tried = HashSet<String>()
+
+            // Fast path: probe the first direct candidate immediately without downloading /c/ + xpcom.common.js
+            val firstEndpoint = candidateList.first()
+            tried.add(firstEndpoint)
+            val (firstResult, firstUnreachable) = tryConnectSingleEndpoint(firstEndpoint, portalVariant)
+            if (firstResult != null) return firstResult
+            if (firstUnreachable) return null
+
+            // Fallback: when candidate 0 misses (e.g. 404/non-JSON), run StbEmu JS discovery BEFORE hitting guessed paths
+            val discovered = if (portalVariant.endpointUrl.isNullOrBlank()) {
+                runCatching { discoverEndpointFromWebPortal(portalVariant) }.getOrNull()
+            } else {
+                null
+            }
+            if (!discovered.isNullOrBlank() && tried.add(discovered)) {
+                val (discResult, discUnreachable) = tryConnectSingleEndpoint(discovered, portalVariant)
+                if (discResult != null) return discResult
+                if (discUnreachable) return null
+            }
+
+            for (endpoint in candidateList.drop(1)) {
+                if (!tried.add(endpoint)) continue
+                val (res, unreachable) = tryConnectSingleEndpoint(endpoint, portalVariant)
+                if (res != null) return res
+                if (unreachable) return null
             }
             return null
         }
 
-        tryConnectWithCandidates(candidates, portal)?.let { return it }
+        tryConnectWithFastFirstDiscovery(baseCandidates, portal)?.let { return it }
 
         // If an HTTPS portal failed to connect (refused port 443 / TLS mismatch), retry cleanly over HTTP
         val normalizedUrl = normalizePortalInput(portal.portalUrl)
@@ -2376,8 +2553,8 @@ class StalkerPortalClient(
             )
             val httpErrorBefore = bestError
             bestError = null
-            val httpCandidates = buildCandidateListWithDiscovery(httpPortal)
-            tryConnectWithCandidates(httpCandidates, httpPortal)?.let { return it }
+            val httpCandidates = buildBaseCandidates(httpPortal)
+            tryConnectWithFastFirstDiscovery(httpCandidates, httpPortal)?.let { return it }
             if (bestError == null) bestError = httpErrorBefore
         }
 
@@ -2440,6 +2617,19 @@ class StalkerPortalClient(
             if (hasFreshVerifiedSession(portal)) {
                 return portal
             }
+            // Fast path: reuse persisted endpoint + token directly for create_link;
+            // only handshake if create_link returns an auth error or empty response.
+            if (!portal.endpointUrl.isNullOrBlank() && !portal.lastToken.isNullOrBlank()) {
+                return if (snap != null && snap.token.isNotBlank() && snap.endpointUrl.isNotBlank()) {
+                    portal.copy(
+                        endpointUrl = snap.endpointUrl,
+                        lastToken = snap.token,
+                        stbModel = snap.stbModel
+                    )
+                } else {
+                    portal
+                }
+            }
         }
         return runCatching {
             refreshSession(portal, onSessionUpdated, forceNewHandshake = forceRefresh)
@@ -2450,7 +2640,8 @@ class StalkerPortalClient(
         portal: StalkerPortal,
         params: Map<String, String>,
         onSessionUpdated: ((HandshakeResult) -> Unit)? = null,
-        allowBooleanFalseJs: Boolean = false
+        allowBooleanFalseJs: Boolean = false,
+        client: OkHttpClient = httpClient
     ): Pair<StalkerPortal, String> {
         var current = portal
         if (current.endpointUrl.isNullOrBlank()) {
@@ -2459,7 +2650,7 @@ class StalkerPortalClient(
 
         val endpoint = requireNotNull(current.endpointUrl)
         val firstBody = try {
-            executeGet(endpoint, params, buildHeadersForPortal(current))
+            executeGet(endpoint, params, buildHeadersForPortal(current), client)
         } catch (e: Exception) {
             if (isHostUnreachableException(e) ||
                 (e is PortalHttpException && (e.code == 429 || e.code == 503))
@@ -2475,8 +2666,66 @@ class StalkerPortalClient(
 
         // Token expired or portal rejected initial stale token -> refresh handshake + get_profile once
         current = refreshSession(current, onSessionUpdated)
-        val retryBody = executeGet(requireNotNull(current.endpointUrl), params, buildHeadersForPortal(current))
+        val retryBody = executeGet(requireNotNull(current.endpointUrl), params, buildHeadersForPortal(current), client)
         return current to retryBody
+    }
+
+    fun fetchPortalExpirationDate(
+        portal: StalkerPortal,
+        onSessionUpdated: ((HandshakeResult) -> Unit)? = null
+    ): String? {
+        val mainParams = linkedMapOf(
+            "type" to "account_info",
+            "action" to "get_main_info",
+            "JsHttpRequest" to "1-xml"
+        )
+        val (_, mainBody) = try {
+            executeAuthenticated(
+                portal = portal,
+                params = mainParams,
+                onSessionUpdated = onSessionUpdated,
+                client = playbackHttpClient
+            )
+        } catch (_: Exception) {
+            return null
+        }
+        if (mainBody.trimStart().startsWith("{")) {
+            runCatching {
+                val root = JSONObject(mainBody)
+                val parsed = extractExpirationFromJson(root.optJSONObject("js"))
+                    ?: extractExpirationFromJson(root)
+                if (parsed != null) return parsed
+            }
+        }
+        // Fallback: check get_profile on portals without account_info/get_main_info
+        val profile = StbDeviceProfile.resolve(portal.stbModel)
+        val profileParams = linkedMapOf(
+            "type" to "stb",
+            "action" to "get_profile",
+            "hd" to "1",
+            "sn" to portal.serialNumber,
+            "stb_type" to profile.model,
+            "device_id" to portal.deviceId,
+            "client_type" to "STB",
+            "JsHttpRequest" to "1-xml"
+        )
+        return try {
+            val (_, pBody) = executeAuthenticated(
+                portal = portal,
+                params = profileParams,
+                onSessionUpdated = onSessionUpdated,
+                client = playbackHttpClient
+            )
+            if (pBody.trimStart().startsWith("{")) {
+                val root = JSONObject(pBody)
+                extractExpirationFromJson(root.optJSONObject("js"))
+                    ?: extractExpirationFromJson(root)
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun fetchCategoriesRaw(
@@ -3115,7 +3364,7 @@ class StalkerPortalClient(
         params["JsHttpRequest"] = "1-xml"
 
         var (current, body) = try {
-            executeAuthenticated(portal, params, onSessionUpdated)
+            executeAuthenticated(portal, params, onSessionUpdated, client = playbackHttpClient)
         } catch (_: Exception) {
             return portal to null
         }
@@ -3137,7 +3386,7 @@ class StalkerPortalClient(
                 return current to null
             }
             val retryBody = try {
-                executeGet(requireNotNull(current.endpointUrl), params, buildHeadersForPortal(current))
+                executeGet(requireNotNull(current.endpointUrl), params, buildHeadersForPortal(current), playbackHttpClient)
             } catch (_: Exception) {
                 ""
             }
@@ -4008,6 +4257,7 @@ class StalkerPortalClient(
     private fun executeRequestWithRetry(
         baseUrl: String,
         headers: Map<String, String>,
+        client: OkHttpClient = httpClient,
         buildRequest: () -> Request
     ): String {
         val cleanHeaders = LinkedHashMap<String, String>(headers.size)
@@ -4028,7 +4278,7 @@ class StalkerPortalClient(
             for ((k, cleanVal) in cleanHeaders) {
                 reqBuilder.header(k, cleanVal)
             }
-            val call = httpClient.newCall(reqBuilder.build())
+            val call = client.newCall(reqBuilder.build())
             val handle = threadCancelHandle.get()
             handle?.attach(call)
             val retryDelayMs: Long = try {
@@ -4063,11 +4313,12 @@ class StalkerPortalClient(
     private fun executeGet(
         baseUrl: String,
         params: Map<String, String>,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        client: OkHttpClient = httpClient
     ): String {
         val sep = if (baseUrl.contains('?')) '&' else '?'
         val fullUrl = "$baseUrl$sep${buildQueryString(params)}"
-        return executeRequestWithRetry(baseUrl, headers) {
+        return executeRequestWithRetry(baseUrl, headers, client) {
             Request.Builder().url(fullUrl).get().build()
         }
     }
@@ -4075,11 +4326,12 @@ class StalkerPortalClient(
     private fun executePost(
         baseUrl: String,
         params: Map<String, String>,
-        headers: Map<String, String>
+        headers: Map<String, String>,
+        client: OkHttpClient = httpClient
     ): String {
         val mediaType = "application/x-www-form-urlencoded; charset=UTF-8".toMediaType()
         val body = buildQueryString(params).toRequestBody(mediaType)
-        return executeRequestWithRetry(baseUrl, headers) {
+        return executeRequestWithRetry(baseUrl, headers, client) {
             Request.Builder().url(baseUrl).post(body).build()
         }
     }
