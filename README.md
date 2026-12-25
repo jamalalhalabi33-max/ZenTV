@@ -28,39 +28,39 @@ ZenTV is an Android TV, phone, and tablet IPTV player for STB Stalker Portal mid
 
 ## Architecture overview
 
-Live TV and on-demand media take different paths through the app. Stalker live channels can route through the local Stalkerhek HLS proxy into `ZeroStreamEngine` for HTTP keep-alive, link TTL renewal, and MPEG-TS segment handling. Movies and TV shows open directly in `VodExoPlayerEngine` on Media3 ExoPlayer, wrapping the HTTP data source in `TokenRefreshingHttpDataSource` when a portal returns short-lived tokens.
+Live TV and on-demand media take different paths inside the app. Stalker live channels can route through the local Stalkerhek HLS proxy into the built-in live TV player for HTTP keep-alive, link TTL renewal, and MPEG-TS segment handling. Movies and TV shows open directly in the built-in movies and shows player on Media3 ExoPlayer, using a background token refresher when a portal returns short-lived tokens.
 
 ```mermaid
-flowchart TB
-    subgraph Sources["Content sources"]
-        S1["Stalker Portal / Ministra (MAC + STB)"]
-        S2["M3U / M3U8 links and local files"]
-        S3["Live matches (Default / beIN SPORTS 1-9)"]
+graph TD
+    subgraph Sources [Content sources]
+        S1[Stalker Portal and Ministra]
+        S2[M3U and M3U8 playlists]
+        S3[Live match schedules]
     end
 
-    subgraph Data["Client and storage layer"]
-        C1["StalkerPortalClient (MAG250-MAG424)"]
-        C2["M3uParser (streaming parser)"]
-        DB["SQLite + FTS4 + Paging 3"]
-        SM["SearchMatcher (Latin, Turkish, Arabic)"]
+    subgraph Data [Client and storage]
+        C1[Stalker portal client]
+        C2[Streaming M3U parser]
+        DB[SQLite FTS4 and Paging 3]
+        SM[Multi-language search]
     end
 
-    subgraph LivePath["Live TV path"]
-        P1["StalkerHlsProxyManager"]
-        P2["Rust libstalkerhek_engine.so (tokio + axum)"]
-        P3["Kotlin localhost HLS fallback"]
-        E1["ZeroStreamEngine (watchdog + cookie jar)"]
+    subgraph LivePath [Live TV path]
+        P1[Local Stalkerhek HLS proxy]
+        P2[Rust native proxy engine]
+        P3[Kotlin fallback server]
+        E1[Built-in live TV player]
     end
 
-    subgraph VodPath["Movies and shows path"]
-        T1["TokenRefreshingHttpDataSource"]
-        E2["VodExoPlayerEngine (direct Media3)"]
+    subgraph VodPath [Movies and shows path]
+        T1[Background token refresher]
+        E2[Built-in movies and shows player]
     end
 
-    subgraph Output["Rendering and decoding"]
-        M3["Media3 ExoPlayer 1.5.1 + Jellyfin FFmpeg 1.5.0+1"]
-        UI["TV D-pad HUD and mobile gesture player"]
-        EXT["Optional external video player"]
+    subgraph Output [Decoding and UI]
+        M3[Media3 ExoPlayer and FFmpeg]
+        UI[TV D-pad and mobile player UI]
+        EXT[Optional external player]
     end
 
     S1 --> C1
@@ -91,9 +91,9 @@ flowchart TB
 | STB and Stalker Portal | MAC-based handshake, `get_profile`, host-scoped session cookies, SHA-256 derived serial number and device IDs, and device profiles for `MAG420` (default), `MAG424`, `MAG322`, `MAG254`, and `MAG250` with automatic fallback order. |
 | Local HLS proxy (Stalkerhek) | Optional `libstalkerhek_engine.so` Rust core (`tokio`, `axum`, `reqwest` with `rustls-tls`) paired with a pure-Kotlin localhost server supporting `/live/<id>/index.m3u8`, `sub.m3u8`, `seg/<n>.ts`, and `res`. |
 | Token handling and keep-alive | Watchdog heartbeat pings (10-120s range, 25s default) for Stalker portals, monotonic playback session sequencing, link TTL checks (180s HLS, 45s raw media), and silent VOD byte-range token refresh. |
-| Live TV engine | `ZeroStreamEngine` on Media3 1.5.1 with OkHttp, a 7.5s channel open timeout, 400ms watchdog polling, background refresh hooks, host-scoped cookie storage, silent audio detection, broadcast volume normalization, and auto frame rate support. |
-| Movies and TV shows engine | `VodExoPlayerEngine` running Media3 1.5.1 directly without a loopback proxy or `libmpv`, with decoder fallback, 15-20s capped pre-buffering, and surface-safe release order. |
-| Playlists and search | Streaming `M3uParser` for 40k-1M channel lists on low-RAM TV sticks, SQLite storage with FTS4 and Paging 3, plus fuzzy typo-tolerant search across Latin, Turkish, and Arabic text. |
+| Live TV player | Built-in live TV player on Media3 1.5.1 with OkHttp, a 7.5s channel open timeout, 400ms watchdog polling, background refresh hooks, host-scoped cookie storage, silent audio detection, broadcast volume normalization, and auto frame rate support. |
+| Movies and TV shows player | Built-in movies and shows player running Media3 1.5.1 directly without a loopback proxy or `libmpv`, with decoder fallback, 15-20s capped pre-buffering, and surface-safe release order. |
+| Playlists and search | Streaming M3U parser for 40k-1M channel lists on low-RAM TV sticks, SQLite storage with FTS4 and Paging 3, plus fuzzy typo-tolerant search across Latin, Turkish, and Arabic text. |
 | Audio and subtitles | Audio language priority orders Turkish (`tr`), Arabic (`ar`), English (`en`), then remaining languages. Subtitles start off by default, use Space Grotesk Bold and Cairo Bold, and support SRT, WebVTT, ASS/SSA, TTML, and bitmap track detection. |
 | TV and mobile controls | TV D-pad seeking starts at 30s per tap and ramps smoothly while held, independent of Android animation scale (0x, 0.5x, 1.0x). Mobile removes 10s buttons in favor of double-tap seek. Horizontal focus follows visual left-to-right coordinates in both LTR and RTL locales. |
 | Favorites and matches | Custom favorite categories with preset and hex colors, channel renaming, logo URL editing, stream URL editing, move-between-categories menu, and daily match listings supporting Default and beIN SPORTS sources. |
@@ -101,7 +101,7 @@ flowchart TB
 
 ## Stalker Portal, STB middleware, and keep-alive
 
-`StalkerPortalClient` speaks Stalker and Ministra middleware APIs over HTTP and HTTPS. It normalizes MAC addresses to `XX:XX:XX:XX:XX:XX`, derives consistent serial numbers and device identifiers with SHA-256, and selects an STB profile matching the portal expectation.
+The Stalker portal client speaks Stalker and Ministra middleware APIs over HTTP and HTTPS. It normalizes MAC addresses to `XX:XX:XX:XX:XX:XX`, derives consistent serial numbers and device identifiers with SHA-256, and selects an STB profile matching the portal expectation.
 
 | Profile | User-Agent rev | Firmware / API image | Portal version string |
 | --- | --- | --- | --- |
@@ -116,27 +116,27 @@ Concurrent token refreshes inside a portal session share a per-portal lock so wa
 ```mermaid
 sequenceDiagram
     autonumber
-    participant UI as PlayerActivity
-    participant Client as StalkerPortalClient
-    participant Portal as Stalker / Ministra Portal
-    participant Proxy as StalkerHlsProxyManager
-    participant CDN as Stream Origin / CDN
-    participant Exo as ZeroStreamEngine
+    participant UI as Video player UI
+    participant Client as Portal client
+    participant Portal as Stalker or Ministra portal
+    participant Proxy as Local HLS proxy
+    participant CDN as Stream origin or CDN
+    participant Player as Built-in live TV player
 
-    UI->>Client: Handshake + get_profile (MAC, STB profile)
+    UI->>Client: Handshake and get_profile with MAC and STB profile
     Client->>Portal: Request token and session cookies
-    Portal-->>Client: token, cookies, watchdog_timeout (10-120s)
-    UI->>Client: Resolve live TV channel cmd
+    Portal-->>Client: Token, cookies, watchdog timeout (10 to 120s)
+    UI->>Client: Resolve live TV channel command
     Client->>Portal: create_link
-    Portal-->>Client: Stream URL + short-lived play_token
-    UI->>Proxy: Register session (Rust core or Kotlin fallback)
-    Proxy-->>UI: http://127.0.0.1:<port>/live/<sid>/index.m3u8
-    UI->>Exo: Open local HLS proxy URL
-    Exo->>Proxy: GET index.m3u8 / seg/N.ts
-    Proxy->>CDN: HTTP/1.1 keep-alive, Accept-Encoding: identity
+    Portal-->>Client: Stream URL and short-lived play_token
+    UI->>Proxy: Register session (Rust engine or Kotlin fallback)
+    Proxy-->>UI: Local proxy playlist URL on 127.0.0.1
+    UI->>Player: Open local HLS proxy URL
+    Player->>Proxy: Request playlist and TS segments
+    Proxy->>CDN: HTTP/1.1 keep-alive with identity encoding
     Note over Proxy,CDN: Cross-origin redirects drop portal Cookie, Referer, and Auth headers
-    CDN-->>Proxy: MPEG-TS / HLS segments
-    Proxy-->>Exo: PAT/PMT/IDR-aligned TS segments
+    CDN-->>Proxy: MPEG-TS or HLS segments
+    Proxy-->>Player: PAT, PMT, and IDR aligned TS segments
     loop Every watchdog interval (default 25s)
         Client->>Portal: Watchdog heartbeat keep-alive
         Portal-->>Client: Session stays active
@@ -145,7 +145,7 @@ sequenceDiagram
 
 ## Local Stalkerhek HLS proxy
 
-`StalkerHlsProxyManager` ports Stalkerhek proxy behavior (`hls/`, `proxy/`, `stalker/`) into ZenTV. When `libstalkerhek_engine.so` is present, JNI calls in `com.stalkerhek.tv.engine.RustEngineBridge` drive the Rust `tokio` and `axum` server (compiled with `rustls-tls` and DoH DNS support in `rust-core/src/dns.rs`). If the native library is absent or unavailable, ZenTV switches to its Kotlin `LocalFallbackHlsServer` on `127.0.0.1`.
+The local HLS proxy ports Stalkerhek proxy behavior (`hls/`, `proxy/`, `stalker/`) into ZenTV. When `libstalkerhek_engine.so` is present, a JNI bridge drives the Rust `tokio` and `axum` server (compiled with `rustls-tls` and DoH DNS support in `rust-core/src/dns.rs`). If the native library is absent or unavailable, ZenTV switches to its built-in Kotlin fallback server on `127.0.0.1`.
 
 Proxy safeguards applied on live TV streams:
 
@@ -161,37 +161,39 @@ Users can toggle Stalkerhek and Full HLS mode independently in Settings.
 
 ## VOD and shows token refresh
 
-Movies and TV series bypass the local proxy and run directly inside Media3 via `VodExoPlayerEngine`. Short-lived URLs (such as `/play/movie.php?...&play_token=...`) pass through `TokenRefreshingHttpDataSource` on Media3's loader thread.
+Movies and TV series bypass the local proxy and run directly inside the built-in movies and shows player on Media3. Short-lived URLs (such as `/play/movie.php?...&play_token=...`) pass through a background token refresher on Media3's loader thread.
 
-When a token expires mid-movie or during a seek to an unbuffered timestamp, `TokenRefreshingHttpDataSource` refreshes the URL and reopens the connection with an HTTP byte-range request at the exact unread byte offset. Video decoders stay attached and no player reset runs.
+When a token expires mid-movie or during a seek to an unbuffered timestamp, the refresher fetches a new URL and reopens the connection with an HTTP byte-range request at the exact unread byte offset. Video decoders stay attached and no player reset runs.
 
 ```mermaid
 stateDiagram-v2
     [*] --> OpenStream
-    OpenStream --> ReadingBytes: HTTP 200 / 206 (store Content-Range total)
-    OpenStream --> HandleFailure: IOException or expiry status
-    ReadingBytes --> ReadingBytes: Read chunk and advance byte offset
-    ReadingBytes --> PrematureEOF: Socket ended before total length
-    ReadingBytes --> HandleFailure: Connection reset or timeout
-    ReadingBytes --> Completed: Genuine EOF at total length
-    PrematureEOF --> CoalesceRefresh
-    HandleFailure --> CoalesceRefresh: Code in 401/403/404/410/456/458/461/462/408/429/500/502-504
-    CoalesceRefresh --> OpenStream: Reuse newer tokenGeneration or call tokenRefresher
-    CoalesceRefresh --> Failed: Refresh unavailable or max attempts (4) reached
+    OpenStream --> ReadingBytes : HTTP 200 or 206
+    OpenStream --> HandleFailure : Network or expiry error
+    ReadingBytes --> ReadingBytes : Advance byte offset
+    ReadingBytes --> PrematureEOF : Ended before total length
+    ReadingBytes --> HandleFailure : Reset or timeout
+    ReadingBytes --> Completed : Full length reached
+    PrematureEOF --> RefreshToken
+    HandleFailure --> RefreshToken : Recoverable HTTP status
+    RefreshToken --> OpenStream : New token ready
+    RefreshToken --> Failed : Max 4 attempts reached
     Completed --> [*]
     Failed --> [*]
 ```
 
-Key design choices in `TokenRefreshingHttpDataSource` and `VodExoPlayerEngine`:
+Handled HTTP recovery codes include `401`, `403`, `404`, `410`, `456`, `458`, `461`, `462`, `408`, `429`, `500`, `502`, `503`, and `504`.
 
-- Pre-buffering stays capped between 15s (`VOD_MIN_BUFFER_MS`) and 20s (`VOD_MAX_BUFFER_MS`) ahead of playback with zero back-buffer so background refreshes do not waste bandwidth or delay seeks to distant positions.
-- Resolved post-redirect CDN URLs are cached for the current `tokenGeneration`, preventing normal seeks inside an active window from burning single-use `play_token` values.
-- A synchronized monotonic `tokenGeneration` counter coalesces concurrent refresh calls from parallel reader requests.
-- `VodExoPlayerEngine.release()` sets `playWhenReady = false`, calls `stop()`, and calls `clearVideoSurface()` before `release()` to prevent `MediaCodec.release cancelBuffer: BufferQueue has no connected producer` errors.
+Design choices in the on-demand player and token refresher:
+
+- Pre-buffering stays capped between 15s and 20s ahead of playback with zero back-buffer so background refreshes do not waste bandwidth or delay seeks to distant positions.
+- Resolved post-redirect CDN URLs are cached for the active token generation, preventing normal seeks inside an active window from burning single-use `play_token` values.
+- A synchronized monotonic generation counter coalesces concurrent refresh calls from parallel reader requests.
+- Closing the player pauses playback, stops the stream, and clears the video surface before releasing the codec to prevent `MediaCodec.release cancelBuffer: BufferQueue has no connected producer` errors.
 
 ## Live TV and media timing profile
 
-These timings come directly from constants in `PlayerActivity`, `ZeroStreamEngine`, `VodExoPlayerEngine`, `TokenRefreshingHttpDataSource`, `StalkerPortalClient`, and `StalkerHlsProxyManager`.
+These timings come directly from the configured player, portal, and proxy defaults.
 
 ```mermaid
 xychart-beta
@@ -201,26 +203,26 @@ xychart-beta
     bar [2, 2, 3.5, 7.5, 8, 15, 20, 25, 45]
 ```
 
-| Constant | Value | Component |
+| Setting | Value | Component |
 | --- | --- | --- |
-| `VOD_PLAYBACK_START_BUFFER_MS` | 2.0s | `VodExoPlayerEngine` |
-| `VOD_PLAYBACK_REBUFFER_MS` | 3.0s | `VodExoPlayerEngine` |
-| `DEAD_BUFFERING_STALL_MS` | 2.0s | `ZeroStreamEngine` |
-| `MAX_BUFFERING_STALL_MS` | 3.5s | `ZeroStreamEngine` |
-| `CHANNEL_OPEN_TIMEOUT_MS` | 7.5s | `PlayerActivity` |
-| `DEFAULT_CONNECT_TIMEOUT_MS` | 8.0s | `TokenRefreshingHttpDataSource` |
-| `DEFAULT_READ_TIMEOUT_MS` | 15.0s | `TokenRefreshingHttpDataSource` |
-| `VOD_MIN_BUFFER_MS` / `VOD_MAX_BUFFER_MS` | 15.0s / 20.0s | `VodExoPlayerEngine` |
-| `DEFAULT_WATCHDOG_TIMEOUT_SEC` | 25s (10-120s clamped) | `StalkerPortalClient` |
-| `MEDIA_LINK_TTL_MS` | 45s | `StalkerHlsProxyManager` |
-| `IDLE_SESSION_TIMEOUT_MS` | 120s | `StalkerHlsProxyManager` |
-| `HLS_LINK_TTL_MS` | 180s | `StalkerHlsProxyManager` |
+| Start playback buffer | 2.0s | Built-in movies and shows player |
+| Rebuffer threshold | 3.0s | Built-in movies and shows player |
+| Buffering stall trigger | 2.0s | Built-in live TV player |
+| Maximum buffering stall | 3.5s | Built-in live TV player |
+| Channel open timeout | 7.5s | Built-in live TV player |
+| Connect timeout | 8.0s | Background token refresher |
+| Read timeout | 15.0s | Background token refresher |
+| Pre-buffer window | 15.0s to 20.0s | Built-in movies and shows player |
+| Watchdog heartbeat default | 25s (10-120s clamped) | Stalker portal client |
+| Raw media link TTL | 45s | Local HLS proxy |
+| Idle session timeout | 120s | Local HLS proxy |
+| Upstream HLS link TTL | 180s | Local HLS proxy |
 
 ## Playback controls, audio, and subtitles
 
 ### Progressive TV D-pad seek
 
-Media3's `DefaultTimeBar` defaults to jumping `duration / 20` per key press, which overshoots on long movies and shows. ZenTV overrides `DefaultTimeBar` key handling with a fixed 30s base step and a wall-clock ramp measured via `SystemClock.elapsedRealtime()`. System animator scale settings (0x, 0.5x, 1.0x) do not affect seek speed or step size.
+Media3's seek bar defaults to jumping `duration / 20` per key press, which overshoots on long movies and shows. ZenTV overrides seek bar key handling with a fixed 30s base step and a wall-clock ramp measured from real elapsed time. System animator scale settings (0x, 0.5x, 1.0x) do not affect seek speed or step size.
 
 ```mermaid
 xychart-beta
@@ -235,7 +237,7 @@ Releasing the D-pad button resets the ramp session and dispatches any pending co
 
 ### Navigation and RTL safety
 
-`android:supportsRtl="true"` mirrors layouts in Arabic and other RTL locales, which causes static XML `nextFocusLeft` and `nextFocusRight` attributes to invert direction. Dialog button rows, source menus, the favorite options menus, the match player header, and the main top bar wire horizontal focus dynamically through `FocusUtils.wireVisualHorizontalRow` and layout-direction checks based on visual screen position. Scrollbars are disabled across dialogs, track pickers, and browsing lists.
+Android layout mirroring for Arabic and other RTL locales causes static XML `nextFocusLeft` and `nextFocusRight` attributes to invert direction. Dialog button rows, source menus, favorite options menus, the match player header, and the main top bar wire horizontal focus dynamically according to actual visual screen order. Scrollbars are disabled across dialogs, track pickers, and browsing lists.
 
 ### Audio tracks and subtitles
 
@@ -247,9 +249,9 @@ Releasing the D-pad button resets the ramp session and dispatches any pending co
 
 ## Search, M3U import, and favorites
 
-`M3uParser.parseStreamingRaw` parses large `.m3u` and `.m3u8` files in a streaming pass without materializing full channel lists in memory, preventing out-of-memory errors on low-RAM TV boxes when loading 40k to 1M entries. Channels persist in SQLite and load through Paging 3 (`ChannelPagingSource`).
+The streaming M3U parser reads large `.m3u` and `.m3u8` files in one pass without holding full channel lists in memory, preventing out-of-memory errors on low-RAM TV boxes when loading 40k to 1M entries. Channels persist in SQLite and load incrementally through Paging 3.
 
-`SearchMatcher` provides:
+Built-in search supports:
 
 - Case and diacritic folding for Latin (`é`, `ñ`, `ß`, `ø`, `ł`, `æ`, `œ`), Turkish (`I/ı`, `İ/i`, `ş`, `ç`, `ğ`, `ü`, `ö`), and Arabic letter forms and harakat (`أ/إ/آ/ٱ` to `ا`, `ى/ی` to `ي`, `ة` to `ه`, `ؤ` to `و`, `ئ` to `ي`, `ک` to `ك`).
 - Arbitrary mid-word substring matching (`"yzw"` finds `"xyzw abcd"`).
@@ -263,12 +265,12 @@ Favorites support custom categories with preset and hex colors, channel renaming
 Both Android APKs build from the same Gradle project using GitHub Actions (`.github/workflows/sign.yml` and `.github/workflows/buildlog.yml`).
 
 ```mermaid
-flowchart LR
-    R1["rust-core (Cargo + cargo-ndk)"] --> R2["libstalkerhek_engine.so (armeabi-v7a, arm64-v8a)"]
-    R2 --> C1["Actions cache (hash of rust-core)"]
-    C1 --> G1["Gradle assembleRelease (R8 minify + shrinkResources)"]
-    G1 --> A1["Signed ZenTV APK (com.zen.tv)"]
-    G1 --> A2["Signed ZenTV LOG APK (com.zen.tv.log, -PzenLog=true)"]
+graph LR
+    R1[Rust core with cargo-ndk] --> R2[Native library for ARM ABIs]
+    R2 --> C1[Actions cache]
+    C1 --> G1[Gradle release build]
+    G1 --> A1[Signed ZenTV APK]
+    G1 --> A2[Signed ZenTV LOG APK]
 ```
 
 ### Local Gradle commands
@@ -318,7 +320,7 @@ If `libstalkerhek_engine.so` is not bundled, ZenTV runs live TV proxying on the 
 | Stalker Portal input | Base portal URL (for example `http://portal.example.com/c/`), MAC address (`00:1A:79:XX:XX:XX`), and optional STB model |
 | M3U / M3U8 input | Remote HTTP/HTTPS URL or local `.m3u` / `.m3u8` file selected via the file picker |
 | Secrets | Optional third-party keys use `.env` and `.env.example` via the Secrets Gradle Plugin; never commit live portal credentials or MAC addresses |
-| Log edition | `ZenLogRecorder` in `com.zen.tv.log` captures error logs only (warnings are filtered out) |
+| Log edition | `com.zen.tv.log` captures error logs only (warnings are filtered out) |
 
 ## Repository layout
 
@@ -329,15 +331,15 @@ If `libstalkerhek_engine.so` is not bundled, ZenTV runs live TV proxying on the 
 │   └── src/
 │       ├── main/java/com/example/
 │       │   ├── data/
-│       │   │   ├── db/               # SQLite, FTS4, Paging 3 channel source
+│       │   │   ├── db/               # SQLite, FTS4, Paging 3 channel list
 │       │   │   ├── matches/          # Match schedule and beIN SPORTS resolver
 │       │   │   ├── parser/           # Streaming M3U / M3U8 parser
-│       │   │   ├── search/           # Latin / Turkish / Arabic fuzzy matcher
-│       │   │   └── stalker/          # StalkerPortalClient and STB profiles
-│       │   ├── diagnostics/          # ZenLogRecorder (errors only)
-│       │   ├── player/               # ZeroStreamEngine, VodExoPlayerEngine,
-│       │   │                         # StalkerHlsProxyManager, TokenRefreshingHttpDataSource
-│       │   └── ui/                   # TV/mobile adapters, dialogs, RTL-safe FocusUtils
+│       │   │   ├── search/           # Latin / Turkish / Arabic fuzzy search
+│       │   │   └── stalker/          # Stalker portal client and STB profiles
+│       │   ├── diagnostics/          # Error-only log recorder
+│       │   ├── player/               # Live TV player, movies/shows player,
+│       │   │                         # local HLS proxy, background token refresher
+│       │   └── ui/                   # TV/mobile adapters, dialogs, RTL-safe focus helpers
 │       ├── main/java/com/stalkerhek/ # JNI bridge to libstalkerhek_engine.so
 │       └── test/                     # JUnit and Robolectric test suite
 ├── rust-core/
