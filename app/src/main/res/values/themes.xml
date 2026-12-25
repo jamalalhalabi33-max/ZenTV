@@ -7,6 +7,7 @@
         <item name="android:textColorPrimary">@color/zen_text_primary</item>
         <item name="android:textColorSecondary">@color/zen_text_secondary</item>
         <item name="android:fontFamily">@font/space_grotesk</item>
+        <item name="fontFamily">@font/space_grotesk</item>
         <item name="colorPrimary">@color/zen_gold</item>
         <item name="colorOnPrimary">#141311</item>
         <item name="colorPrimaryContainer">@color/zen_gold_surface</item>
@@ -50,6 +51,7 @@
         <item name="android:windowAnimationStyle">@null</item>
         <item name="android:textColorPrimary">@color/zen_text_primary</item>
         <item name="android:fontFamily">@font/space_grotesk</item>
+        <item name="fontFamily">@font/space_grotesk</item>
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
     </style>

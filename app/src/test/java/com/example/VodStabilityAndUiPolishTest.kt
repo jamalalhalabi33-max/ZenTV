@@ -366,5 +366,167 @@ class VodStabilityAndUiPolishTest {
             assertTrue("Expected android:scrollbars=\"none\" in $path", content.contains("""android:scrollbars="none""""))
         }
     }
+
+    @Test
+    fun `Space Grotesk font family maps regular and bold weights with full Turkish glyphs`() {
+        val xml = File("src/main/res/font/space_grotesk.xml").readText()
+        assertTrue(xml.contains("""@font/space_grotesk_regular"""))
+        assertTrue(xml.contains("""@font/space_grotesk_bold"""))
+        assertTrue(xml.contains("""fontWeight="400""""))
+        assertTrue(xml.contains("""fontWeight="700""""))
+
+        for (ttfPath in listOf(
+            "src/main/res/font/space_grotesk_regular.ttf",
+            "src/main/res/font/space_grotesk_bold.ttf"
+        )) {
+            val bytes = File(ttfPath).readBytes()
+            val numTables = ((bytes[4].toInt() and 0xFF) shl 8) or (bytes[5].toInt() and 0xFF)
+            var cmapOff = -1
+            for (i in 0 until numTables) {
+                val off = 12 + i * 16
+                val tag = String(bytes, off, 4, Charsets.US_ASCII)
+                if (tag == "cmap") {
+                    cmapOff = ((bytes[off + 8].toInt() and 0xFF) shl 24) or
+                        ((bytes[off + 9].toInt() and 0xFF) shl 16) or
+                        ((bytes[off + 10].toInt() and 0xFF) shl 8) or
+                        (bytes[off + 11].toInt() and 0xFF)
+                    break
+                }
+            }
+            assertTrue("Expected cmap table in $ttfPath", cmapOff > 0)
+            fun u16(pos: Int) = ((bytes[pos].toInt() and 0xFF) shl 8) or (bytes[pos + 1].toInt() and 0xFF)
+            fun s16(pos: Int) = u16(pos).toShort().toInt()
+            fun u32(pos: Int) = ((bytes[pos].toInt() and 0xFF) shl 24) or
+                ((bytes[pos + 1].toInt() and 0xFF) shl 16) or
+                ((bytes[pos + 2].toInt() and 0xFF) shl 8) or
+                (bytes[pos + 3].toInt() and 0xFF)
+            val numSub = u16(cmapOff + 2)
+            var subOff = -1
+            for (i in 0 until numSub) {
+                val pid = u16(cmapOff + 4 + i * 8)
+                val eid = u16(cmapOff + 6 + i * 8)
+                val rel = u32(cmapOff + 8 + i * 8)
+                if (pid == 3 && eid == 1 && u16(cmapOff + rel) == 4) {
+                    subOff = cmapOff + rel
+                    break
+                }
+            }
+            assertTrue("Expected Windows Unicode BMP format-4 cmap in $ttfPath", subOff > 0)
+            val segCnt = u16(subOff + 6) / 2
+            val endsBase = subOff + 14
+            val startsBase = endsBase + segCnt * 2 + 2
+            val deltasBase = startsBase + segCnt * 2
+            val rangesBase = deltasBase + segCnt * 2
+            for (ch in "ğĞşŞıİöÖüÜçÇ") {
+                val cp = ch.code
+                var gid = 0
+                for (i in 0 until segCnt) {
+                    val start = u16(startsBase + i * 2)
+                    val end = u16(endsBase + i * 2)
+                    if (cp in start..end) {
+                        val rangeOff = u16(rangesBase + i * 2)
+                        val delta = s16(deltasBase + i * 2)
+                        gid = if (rangeOff == 0) {
+                            (cp + delta) and 0xFFFF
+                        } else {
+                            val g = u16(rangesBase + i * 2 + rangeOff + (cp - start) * 2)
+                            if (g != 0) (g + delta) and 0xFFFF else 0
+                        }
+                        break
+                    }
+                }
+                assertTrue("Expected glyph for '$ch' in $ttfPath", gid > 0)
+            }
+        }
+
+        val ctx = androidx.appcompat.view.ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext<Context>(),
+            R.style.Theme_ZenTV
+        )
+        assertNotNull(androidx.core.content.res.ResourcesCompat.getFont(ctx, R.font.space_grotesk))
+        assertNotNull(androidx.core.content.res.ResourcesCompat.getFont(ctx, R.font.unbounded))
+        val row = android.view.LayoutInflater.from(ctx).inflate(R.layout.item_player_row, null)
+        val tvName = row.findViewById<android.widget.TextView>(R.id.tv_player_name)
+        assertNotNull(tvName)
+        assertNotNull(tvName.typeface)
+    }
+
+    @Test
+    fun `Unbounded font family maps regular, bold, and extrabold weights with full Turkish glyphs`() {
+        val xml = File("src/main/res/font/unbounded.xml").readText()
+        assertTrue(xml.contains("""@font/unbounded_regular"""))
+        assertTrue(xml.contains("""@font/unbounded_bold"""))
+        assertTrue(xml.contains("""@font/unbounded_extrabold"""))
+        assertTrue(xml.contains("""fontWeight="400""""))
+        assertTrue(xml.contains("""fontWeight="700""""))
+        assertTrue(xml.contains("""fontWeight="800""""))
+
+        for (ttfPath in listOf(
+            "src/main/res/font/unbounded_regular.ttf",
+            "src/main/res/font/unbounded_bold.ttf",
+            "src/main/res/font/unbounded_extrabold.ttf"
+        )) {
+            val bytes = File(ttfPath).readBytes()
+            val numTables = ((bytes[4].toInt() and 0xFF) shl 8) or (bytes[5].toInt() and 0xFF)
+            var cmapOff = -1
+            for (i in 0 until numTables) {
+                val off = 12 + i * 16
+                val tag = String(bytes, off, 4, Charsets.US_ASCII)
+                if (tag == "cmap") {
+                    cmapOff = ((bytes[off + 8].toInt() and 0xFF) shl 24) or
+                        ((bytes[off + 9].toInt() and 0xFF) shl 16) or
+                        ((bytes[off + 10].toInt() and 0xFF) shl 8) or
+                        (bytes[off + 11].toInt() and 0xFF)
+                    break
+                }
+            }
+            assertTrue("Expected cmap table in $ttfPath", cmapOff > 0)
+            fun u16(pos: Int) = ((bytes[pos].toInt() and 0xFF) shl 8) or (bytes[pos + 1].toInt() and 0xFF)
+            fun s16(pos: Int) = u16(pos).toShort().toInt()
+            fun u32(pos: Int) = ((bytes[pos].toInt() and 0xFF) shl 24) or
+                ((bytes[pos + 1].toInt() and 0xFF) shl 16) or
+                ((bytes[pos + 2].toInt() and 0xFF) shl 8) or
+                (bytes[pos + 3].toInt() and 0xFF)
+            val numSub = u16(cmapOff + 2)
+            var subOff = -1
+            for (i in 0 until numSub) {
+                val pid = u16(cmapOff + 4 + i * 8)
+                val eid = u16(cmapOff + 6 + i * 8)
+                val rel = u32(cmapOff + 8 + i * 8)
+                if (pid == 3 && eid == 1 && u16(cmapOff + rel) == 4) {
+                    subOff = cmapOff + rel
+                    break
+                }
+            }
+            assertTrue("Expected Windows Unicode BMP format-4 cmap in $ttfPath", subOff > 0)
+            val segCnt = u16(subOff + 6) / 2
+            val endsBase = subOff + 14
+            val startsBase = endsBase + segCnt * 2 + 2
+            val deltasBase = startsBase + segCnt * 2
+            val rangesBase = deltasBase + segCnt * 2
+            for (ch in "ğĞşŞıİöÖüÜçÇ") {
+                val cp = ch.code
+                var gid = 0
+                for (i in 0 until segCnt) {
+                    val start = u16(startsBase + i * 2)
+                    val end = u16(endsBase + i * 2)
+                    if (cp in start..end) {
+                        val rangeOff = u16(rangesBase + i * 2)
+                        val delta = s16(deltasBase + i * 2)
+                        gid = if (rangeOff == 0) {
+                            (cp + delta) and 0xFFFF
+                        } else {
+                            val g = u16(rangesBase + i * 2 + rangeOff + (cp - start) * 2)
+                            if (g != 0) (g + delta) and 0xFFFF else 0
+                        }
+                        break
+                    }
+                }
+                assertTrue("Expected glyph for '$ch' in $ttfPath", gid > 0)
+            }
+        }
+    }
 }
+
+
 
