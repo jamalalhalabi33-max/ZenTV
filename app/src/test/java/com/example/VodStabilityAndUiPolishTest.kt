@@ -264,4 +264,107 @@ class VodStabilityAndUiPolishTest {
         assertEquals(3, com.example.player.VodPlayerUiController.audioLanguagePriority("fr", "French"))
         assertEquals(3, com.example.player.VodPlayerUiController.audioLanguagePriority("deu", "German"))
     }
+
+    @Test
+    fun `TV progressive seek step starts at 30s and caps smoothly at 120s`() {
+        assertEquals(30_000L, com.example.player.VodPlayerUiController.computeProgressiveSeekStepMs(0L))
+        assertEquals(30_000L, com.example.player.VodPlayerUiController.computeProgressiveSeekStepMs(899L))
+        assertEquals(45_000L, com.example.player.VodPlayerUiController.computeProgressiveSeekStepMs(900L))
+        assertEquals(45_000L, com.example.player.VodPlayerUiController.computeProgressiveSeekStepMs(1_500L))
+        assertEquals(60_000L, com.example.player.VodPlayerUiController.computeProgressiveSeekStepMs(2_500L))
+        assertEquals(90_000L, com.example.player.VodPlayerUiController.computeProgressiveSeekStepMs(4_000L))
+        assertEquals(120_000L, com.example.player.VodPlayerUiController.computeProgressiveSeekStepMs(6_000L))
+        assertEquals(120_000L, com.example.player.VodPlayerUiController.computeProgressiveSeekStepMs(60_000L))
+
+        assertEquals("+30s", com.example.player.VodPlayerUiController.formatSeekDeltaLabel(30, isForward = true))
+        assertEquals("−1:30", com.example.player.VodPlayerUiController.formatSeekDeltaLabel(90, isForward = false))
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w411dp-h891dp-port")
+    fun `Mobile VOD player hides 10s rewind and forward buttons`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val intent = Intent(ctx, PlayerActivity::class.java).apply {
+            data = Uri.parse("http://127.0.0.1:9/movie.mp4")
+            putExtra(PlayerActivity.EXTRA_IS_VOD, true)
+            putExtra(PlayerActivity.EXTRA_TITLE, "Mobile Movie")
+        }
+        val controller = Robolectric.buildActivity(PlayerActivity::class.java, intent).setup()
+        val activity = controller.get()
+        try {
+            ShadowLooper.idleMainLooper()
+            val btnRew = activity.findViewById<View>(R.id.btn_vod_rew)
+            val btnFfwd = activity.findViewById<View>(R.id.btn_vod_ffwd)
+            val btnPlayPause = activity.findViewById<View>(R.id.btn_vod_play_pause)
+            assertEquals(View.GONE, btnRew.visibility)
+            assertEquals(View.GONE, btnFfwd.visibility)
+            assertEquals(View.VISIBLE, btnPlayPause.visibility)
+        } finally {
+            controller.pause().stop().destroy()
+            ShadowLooper.idleMainLooper()
+        }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television")
+    fun `TV VOD player keeps 10s rewind and forward buttons visible`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val uiMode = Shadows.shadowOf(ctx.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager)
+        uiMode.currentModeType = Configuration.UI_MODE_TYPE_TELEVISION
+
+        val intent = Intent(ctx, PlayerActivity::class.java).apply {
+            data = Uri.parse("http://127.0.0.1:9/movie.mp4")
+            putExtra(PlayerActivity.EXTRA_IS_VOD, true)
+            putExtra(PlayerActivity.EXTRA_TITLE, "TV Movie")
+        }
+        val controller = Robolectric.buildActivity(PlayerActivity::class.java, intent).setup()
+        val activity = controller.get()
+        try {
+            ShadowLooper.idleMainLooper()
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.btn_vod_rew).visibility)
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.btn_vod_ffwd).visibility)
+        } finally {
+            controller.pause().stop().destroy()
+            ShadowLooper.idleMainLooper()
+        }
+    }
+
+    @Test
+    fun `FocusUtils wireVisualHorizontalRow prevents D-pad inversion in LTR and RTL`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val a = View(ctx).apply { id = View.generateViewId(); isFocusable = true; visibility = View.VISIBLE; layoutDirection = View.LAYOUT_DIRECTION_LTR }
+        val b = View(ctx).apply { id = View.generateViewId(); isFocusable = true; visibility = View.VISIBLE; layoutDirection = View.LAYOUT_DIRECTION_LTR }
+        com.example.ui.util.FocusUtils.wireVisualHorizontalRow(listOf(a, b), clampEdges = true)
+        assertEquals(a.id, a.nextFocusLeftId)
+        assertEquals(b.id, a.nextFocusRightId)
+        assertEquals(a.id, b.nextFocusLeftId)
+        assertEquals(b.id, b.nextFocusRightId)
+
+        // In RTL with unmeasured layout, first logical view sits visually on the right
+        a.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        b.layoutDirection = View.LAYOUT_DIRECTION_RTL
+        com.example.ui.util.FocusUtils.wireVisualHorizontalRow(listOf(a, b), clampEdges = true)
+        assertEquals(b.id, a.nextFocusLeftId)
+        assertEquals(a.id, a.nextFocusRightId)
+        assertEquals(b.id, b.nextFocusLeftId)
+        assertEquals(a.id, b.nextFocusRightId)
+    }
+
+    @Test
+    fun `Dialog and menu layouts disable scrollbars`() {
+        val layouts = listOf(
+            "src/main/res/layout/dialog_vod_track_picker.xml",
+            "src/main/res/layout/dialog_add_stalker_portal.xml",
+            "src/main/res/layout/dialog_add_playlist.xml",
+            "src/main/res/layout/dialog_favorite_options.xml",
+            "src/main/res/layout/dialog_file_picker.xml",
+            "src/main/res/layout/dialog_matches_source.xml",
+            "src/main/res/layout/activity_main.xml"
+        )
+        for (path in layouts) {
+            val content = File(path).readText()
+            assertTrue("Expected android:scrollbars=\"none\" in $path", content.contains("""android:scrollbars="none""""))
+        }
+    }
 }
+

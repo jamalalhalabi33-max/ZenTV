@@ -352,4 +352,46 @@ object FocusUtils {
             ZenMotion.trackViewZeroScale(view, riseHandle)
         }
     }
+
+    /**
+     * Returns [views] ordered strictly by visual screen position from left to right.
+     * Uses measured X coordinates when available and falls back to layout direction so
+     * pressing DPAD_LEFT always moves visually left and DPAD_RIGHT visually right in both LTR and RTL.
+     */
+    fun resolveVisualLeftToRight(views: List<View>): List<View> {
+        if (views.size <= 1) return views
+        val hasMeasuredPositions = views.all { it.width > 0 } &&
+            views.map { it.left }.distinct().size > 1
+        if (hasMeasuredPositions) return views.sortedBy { it.left }
+        val sample = views.first()
+        val isRtl = sample.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
+            sample.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        return if (isRtl) views.reversed() else views
+    }
+
+    /**
+     * Wires explicit nextFocusLeftId / nextFocusRightId according to visual screen order
+     * with optional edge clamping so focus never escapes a dialog row or flips in RTL.
+     */
+    fun wireVisualHorizontalRow(views: List<View>, clampEdges: Boolean = true) {
+        val active = views.filter { it.visibility == View.VISIBLE && it.isFocusable }
+        if (active.isEmpty()) return
+        active.forEach { if (it.id == View.NO_ID) it.id = View.generateViewId() }
+        val ordered = resolveVisualLeftToRight(active)
+        for (i in ordered.indices) {
+            val v = ordered[i]
+            v.nextFocusLeftId = if (i > 0) ordered[i - 1].id else if (clampEdges) v.id else View.NO_ID
+            v.nextFocusRightId = if (i < ordered.lastIndex) ordered[i + 1].id else if (clampEdges) v.id else View.NO_ID
+        }
+    }
+
+    /**
+     * Applies visual horizontal focus wiring immediately and re-verifies once laid out
+     * so real on-screen coordinates guarantee zero D-pad inversion.
+     */
+    fun attachVisualHorizontalRow(vararg views: View, clampEdges: Boolean = true) {
+        val list = views.toList()
+        wireVisualHorizontalRow(list, clampEdges)
+        list.firstOrNull()?.post { wireVisualHorizontalRow(list, clampEdges) }
+    }
 }

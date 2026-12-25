@@ -474,6 +474,7 @@ internal object FavoriteMenuDialogs {
             addView(defaultRow)
             addView(hexRow)
         }
+        com.example.ui.util.FocusUtils.attachVisualHorizontalRow(defaultRow, hexRow)
 
         val bodyContainer = android.widget.LinearLayout(activity).apply {
             orientation = android.widget.LinearLayout.VERTICAL
@@ -560,13 +561,20 @@ internal object FavoriteMenuDialogs {
                     rowLine.addView(spacer)
                 }
             }
+            val rowFocusViews = (0 until rowLine.childCount)
+                .map { rowLine.getChildAt(it) }
+                .filter { it.isFocusable }
+            if (rowFocusViews.isNotEmpty()) {
+                com.example.ui.util.FocusUtils.attachVisualHorizontalRow(*rowFocusViews.toTypedArray())
+            }
             bodyContainer.addView(rowLine)
             index += colCount
         }
 
         val outerScroll = android.widget.ScrollView(activity).apply {
             isFocusable = false
-            isVerticalScrollBarEnabled = true
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -979,6 +987,8 @@ internal object FavoriteMenuDialogs {
 
         val scroll = android.widget.ScrollView(activity).apply {
             isFocusable = false
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1313,7 +1323,8 @@ internal object FavoriteMenuDialogs {
 
         val scroll = android.widget.ScrollView(activity).apply {
             isFocusable = false
-            isVerticalScrollBarEnabled = true
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1556,6 +1567,7 @@ internal object FavoriteMenuDialogs {
         }
         com.example.ui.util.FocusUtils.applyPressFeedback(btnCancel, pressScale = 0.96f)
         com.example.ui.util.FocusUtils.applyPressFeedback(btnSave, pressScale = 0.96f)
+        com.example.ui.util.FocusUtils.attachVisualHorizontalRow(btnCancel, btnSave)
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(view)
@@ -1648,6 +1660,7 @@ internal object FavoriteMenuDialogs {
                 false
             }
         }
+        com.example.ui.util.FocusUtils.attachVisualHorizontalRow(btnCancel, btnSave)
         etUrl.setOnKeyListener { _, keyCode, event ->
             if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
                 btnSave.requestFocus()

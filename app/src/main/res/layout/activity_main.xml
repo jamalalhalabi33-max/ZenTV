@@ -535,8 +535,6 @@
                 android:focusable="true"
                 android:minWidth="46dp"
                 android:minHeight="46dp"
-                android:nextFocusLeft="@id/nav_tab_home"
-                android:nextFocusRight="@id/btn_add_playlist"
                 android:nextFocusUp="@id/btn_add_playlist"
                 android:visibility="gone">
 
@@ -565,8 +563,6 @@
                 android:minWidth="46dp"
                 android:minHeight="46dp"
                 android:nextFocusDown="@id/rv_matches"
-                android:nextFocusLeft="@id/nav_tab_matches"
-                android:nextFocusRight="@id/btn_refresh_matches"
                 android:nextFocusUp="@id/btn_refresh_matches"
                 android:visibility="gone">
 
@@ -689,6 +685,7 @@
                     android:overScrollMode="never"
                     android:paddingTop="4dp"
                     android:paddingBottom="16dp"
+                    android:scrollbars="none"
                     android:visibility="gone" />
 
                 <androidx.recyclerview.widget.RecyclerView
@@ -701,6 +698,7 @@
                     android:overScrollMode="never"
                     android:paddingTop="4dp"
                     android:paddingBottom="16dp"
+                    android:scrollbars="none"
                     android:visibility="gone" />
 
                 <androidx.recyclerview.widget.RecyclerView
@@ -713,6 +711,7 @@
                     android:overScrollMode="never"
                     android:paddingTop="4dp"
                     android:paddingBottom="16dp"
+                    android:scrollbars="none"
                     android:visibility="gone" />
 
                 <androidx.recyclerview.widget.RecyclerView
@@ -725,6 +724,7 @@
                     android:overScrollMode="never"
                     android:paddingTop="4dp"
                     android:paddingBottom="16dp"
+                    android:scrollbars="none"
                     android:visibility="gone" />
 
                 <LinearLayout
@@ -833,6 +833,7 @@
                     android:overScrollMode="never"
                     android:paddingTop="14dp"
                     android:paddingBottom="16dp"
+                    android:scrollbars="none"
                     android:visibility="gone" />
 
                 <LinearLayout
@@ -942,6 +943,7 @@
                     android:overScrollMode="never"
                     android:paddingTop="14dp"
                     android:paddingBottom="16dp"
+                    android:scrollbars="none"
                     android:visibility="gone" />
 
                 <LinearLayout
@@ -1004,7 +1006,8 @@
                     android:descendantFocusability="afterDescendants"
                     android:overScrollMode="never"
                     android:paddingTop="14dp"
-                    android:paddingBottom="16dp" />
+                    android:paddingBottom="16dp"
+                    android:scrollbars="none" />
             </FrameLayout>
 
         </ViewFlipper>

@@ -49,6 +49,7 @@ class AddSourceTypeDialog(
         FocusUtils.applyFocusHighlight(btnStalker, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnStalker, pressScale = 0.97f)
         FocusUtils.applyDpadPressFeedback(btnStalker, pressFactor = 0.97f)
+        FocusUtils.attachVisualHorizontalRow(btnM3u, btnStalker)
 
         var chosen = false
         btnM3u.setOnClickListener {

@@ -165,7 +165,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:overScrollMode="never" />
+            android:overScrollMode="never"
+            android:scrollbars="none" />
 
         <TextView
             android:id="@+id/tv_bein_categories_empty"

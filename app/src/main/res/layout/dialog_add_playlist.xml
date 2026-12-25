@@ -6,11 +6,10 @@
     android:background="@drawable/bg_dialog"
     android:clipToPadding="false"
     android:descendantFocusability="afterDescendants"
-    android:fadeScrollbars="true"
     android:fillViewport="true"
     android:focusable="false"
     android:overScrollMode="never"
-    android:scrollbars="vertical">
+    android:scrollbars="none">
 
     <LinearLayout
         android:id="@+id/ll_dialog_add_playlist_content"
@@ -111,7 +110,6 @@
                     android:inputType="text"
                     android:maxLines="1"
                     android:nextFocusDown="@id/btn_dialog_add_url"
-                    android:nextFocusRight="@id/btn_dialog_browse_file"
                     android:nextFocusUp="@id/et_dialog_playlist_url"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
@@ -153,7 +151,6 @@
                     android:gravity="start|center_vertical"
                     android:maxLines="1"
                     android:nextFocusDown="@id/btn_dialog_add_url"
-                    android:nextFocusLeft="@id/et_dialog_playlist_name"
                     android:nextFocusUp="@id/et_dialog_playlist_url"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
@@ -184,7 +181,6 @@
                 android:fontFamily="@font/space_grotesk"
                 android:minWidth="104dp"
                 android:nextFocusDown="@id/et_dialog_playlist_url"
-                android:nextFocusRight="@id/btn_dialog_add_url"
                 android:nextFocusUp="@id/btn_dialog_browse_file"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
@@ -203,7 +199,6 @@
                 android:fontFamily="@font/space_grotesk"
                 android:minWidth="104dp"
                 android:nextFocusDown="@id/et_dialog_playlist_url"
-                android:nextFocusLeft="@id/btn_dialog_cancel"
                 android:nextFocusUp="@id/btn_dialog_browse_file"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"

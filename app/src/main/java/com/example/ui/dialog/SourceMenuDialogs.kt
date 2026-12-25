@@ -196,6 +196,8 @@ internal object SourceMenuDialogs {
         }
         val scrollView = ScrollView(activity).apply {
             isFocusable = false
+            isVerticalScrollBarEnabled = false
+            isHorizontalScrollBarEnabled = false
             isVerticalFadingEdgeEnabled = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             layoutParams = LinearLayout.LayoutParams(
@@ -310,12 +312,14 @@ internal object SourceMenuDialogs {
                     }
                     pairLine.addView(first)
                     pairLine.addView(second)
+                    FocusUtils.attachVisualHorizontalRow(first, second)
                 } else {
                     first.layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         rowHeightPx
                     )
                     pairLine.addView(first)
+                    FocusUtils.attachVisualHorizontalRow(first)
                 }
                 rowsHost.addView(pairLine)
                 idx += 2

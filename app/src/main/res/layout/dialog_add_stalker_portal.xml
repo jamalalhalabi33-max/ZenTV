@@ -6,11 +6,10 @@
     android:background="@drawable/bg_dialog"
     android:clipToPadding="false"
     android:descendantFocusability="afterDescendants"
-    android:fadeScrollbars="true"
     android:fillViewport="true"
     android:focusable="false"
     android:overScrollMode="never"
-    android:scrollbars="vertical">
+    android:scrollbars="none">
 
     <LinearLayout
         android:id="@+id/ll_dialog_add_portal_content"
@@ -111,7 +110,6 @@
                     android:inputType="textNoSuggestions"
                     android:maxLines="1"
                     android:nextFocusDown="@id/btn_stalker_save"
-                    android:nextFocusRight="@id/et_stalker_name"
                     android:nextFocusUp="@id/et_stalker_portal_url"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
@@ -152,7 +150,6 @@
                     android:inputType="text"
                     android:maxLines="1"
                     android:nextFocusDown="@id/btn_stalker_save"
-                    android:nextFocusLeft="@id/et_stalker_mac"
                     android:nextFocusUp="@id/et_stalker_portal_url"
                     android:paddingStart="12dp"
                     android:paddingEnd="12dp"
@@ -182,7 +179,6 @@
                 android:fontFamily="@font/space_grotesk"
                 android:minWidth="104dp"
                 android:nextFocusDown="@id/et_stalker_portal_url"
-                android:nextFocusRight="@id/btn_stalker_save"
                 android:nextFocusUp="@id/et_stalker_name"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"
@@ -201,7 +197,6 @@
                 android:fontFamily="@font/space_grotesk"
                 android:minWidth="104dp"
                 android:nextFocusDown="@id/et_stalker_portal_url"
-                android:nextFocusLeft="@id/btn_stalker_cancel"
                 android:nextFocusUp="@id/et_stalker_name"
                 android:paddingStart="14dp"
                 android:paddingEnd="14dp"

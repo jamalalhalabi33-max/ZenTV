@@ -46,7 +46,6 @@
             android:focusable="true"
             android:focusableInTouchMode="false"
             android:gravity="center_vertical"
-            android:nextFocusRight="@id/btn_source_type_stalker"
             android:orientation="horizontal"
             android:padding="12dp">
 
@@ -91,7 +90,6 @@
             android:focusable="true"
             android:focusableInTouchMode="false"
             android:gravity="center_vertical"
-            android:nextFocusLeft="@id/btn_source_type_m3u"
             android:orientation="horizontal"
             android:padding="12dp">
 

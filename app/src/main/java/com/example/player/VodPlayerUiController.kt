@@ -108,6 +108,10 @@ class VodPlayerUiController(
     private var lastVideoPixelRatio: Float = 1f
     private var accumulatedLeftSeekSec = 0
     private var accumulatedRightSeekSec = 0
+    private var dpadSeekDirection = 0
+    private var dpadSeekHoldStartMs = 0L
+    private var dpadSeekLastStepAtMs = 0L
+    private var dpadSeekSessionDeltaSec = 0
 
     private val hideLeftSeekIndicatorRunnable = Runnable {
         accumulatedLeftSeekSec = 0
@@ -157,6 +161,13 @@ class VodPlayerUiController(
         btnTranslate.visibility = View.GONE
         tvSeekLeftIndicator?.visibility = View.GONE
         tvSeekRightIndicator?.visibility = View.GONE
+        val isTvDevice = MobileScreenHelper.isTelevisionDevice(activity)
+        btnRew.visibility = if (isTvDevice) View.VISIBLE else View.GONE
+        btnFfwd.visibility = if (isTvDevice) View.VISIBLE else View.GONE
+        if (!isTvDevice) {
+            btnPlayPause.nextFocusLeftId = R.id.btn_vod_play_pause
+            btnPlayPause.nextFocusRightId = R.id.btn_vod_play_pause
+        }
         controllerRoot.isFocusable = false
         controllerRoot.isFocusableInTouchMode = false
         hudGroup.isClickable = false
@@ -188,6 +199,17 @@ class VodPlayerUiController(
         btnPlayPause.setOnClickListener {
             resetHideTimer()
             togglePlayPause()
+        }
+
+        // Override Media3 DefaultTimeBar's duration/20 increment (e.g. 2:13 jumps) with fixed 30s
+        // base step plus smooth animation-scale-independent progressive hold acceleration.
+        timeBar.setKeyTimeIncrement(TV_SEEK_BASE_STEP_MS)
+        timeBar.setOnKeyListener { _, keyCode, event ->
+            when (keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> handleProgressiveDpadSeek(isForward = false, event = event)
+                KeyEvent.KEYCODE_DPAD_RIGHT -> handleProgressiveDpadSeek(isForward = true, event = event)
+                else -> false
+            }
         }
 
         timeBar.addListener(object : TimeBar.OnScrubListener {
@@ -778,9 +800,8 @@ class VodPlayerUiController(
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (!isControllerVisible()) {
-                        performRelativeSeek(-10_000L)
-                        showController(focusPlayPause = true)
-                        return true
+                        showController(focusPlayPause = false)
+                        return handleProgressiveDpadSeek(isForward = false, event = event)
                     }
                     resetHideTimer()
                     if (!isFocusInsideHud()) {
@@ -791,9 +812,8 @@ class VodPlayerUiController(
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     if (!isControllerVisible()) {
-                        performRelativeSeek(10_000L)
-                        showController(focusPlayPause = true)
-                        return true
+                        showController(focusPlayPause = false)
+                        return handleProgressiveDpadSeek(isForward = true, event = event)
                     }
                     resetHideTimer()
                     if (!isFocusInsideHud()) {
@@ -819,8 +839,85 @@ class VodPlayerUiController(
                     return false
                 }
             }
+        } else if (event.action == KeyEvent.ACTION_UP) {
+            if ((keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) &&
+                dpadSeekDirection != 0
+            ) {
+                resetDpadSeekSessionAndFlush()
+                return true
+            }
         }
         return false
+    }
+
+    /**
+     * Handles TV D-pad left/right seeking with a deterministic 30s single-tap step and
+     * smooth hold/repeat acceleration (30s -> 45s -> 60s -> 90s -> 120s cap) driven strictly
+     * by monotonic elapsedRealtime() so behavior is identical at 0x, 0.5x, and 1.0x animation scale.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun handleProgressiveDpadSeek(isForward: Boolean, event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_UP) {
+            resetDpadSeekSessionAndFlush()
+            return true
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+
+        val now = SystemClock.elapsedRealtime()
+        val dir = if (isForward) 1 else -1
+        val isNewSession = event.repeatCount == 0 &&
+            (dir != dpadSeekDirection || now - dpadSeekLastStepAtMs > TV_SEEK_HOLD_CONTINUE_WINDOW_MS)
+        if (isNewSession) {
+            dpadSeekDirection = dir
+            dpadSeekHoldStartMs = now
+            dpadSeekSessionDeltaSec = 0
+        }
+
+        val holdDurationMs = if (isNewSession) 0L else (now - dpadSeekHoldStartMs).coerceAtLeast(0L)
+        val stepMs = computeProgressiveSeekStepMs(holdDurationMs)
+        dpadSeekLastStepAtMs = now
+        dpadSeekSessionDeltaSec += (stepMs / 1000L).toInt()
+
+        performRelativeSeek(dir * stepMs)
+        showProgressiveSeekBadge(isForward = isForward, totalSeconds = dpadSeekSessionDeltaSec)
+        resetHideTimer()
+        return true
+    }
+
+    private fun resetDpadSeekSessionAndFlush() {
+        dpadSeekDirection = 0
+        dpadSeekHoldStartMs = 0L
+        dpadSeekLastStepAtMs = 0L
+        dpadSeekSessionDeltaSec = 0
+        if (pendingDispatchedSeekMs != null) {
+            handler.removeCallbacks(dispatchPendingSeekRunnable)
+            dispatchPendingSeekRunnable.run()
+        }
+        resetHideTimer()
+    }
+
+    private fun showProgressiveSeekBadge(isForward: Boolean, totalSeconds: Int) {
+        val badge: TextView?
+        val hideRunnable: Runnable
+        val label = formatSeekDeltaLabel(totalSeconds, isForward)
+        if (isForward) {
+            handler.removeCallbacks(hideRightSeekIndicatorRunnable)
+            badge = tvSeekRightIndicator
+            hideRunnable = hideRightSeekIndicatorRunnable
+        } else {
+            handler.removeCallbacks(hideLeftSeekIndicatorRunnable)
+            badge = tvSeekLeftIndicator
+            hideRunnable = hideLeftSeekIndicatorRunnable
+        }
+        if (badge != null) {
+            badge.animate().cancel()
+            badge.text = label
+            badge.visibility = View.VISIBLE
+            badge.alpha = 1f
+            badge.scaleX = 1f
+            badge.scaleY = 1f
+        }
+        handler.postDelayed(hideRunnable, SEEK_BADGE_TIMEOUT_MS)
     }
 
     /**
@@ -1362,6 +1459,33 @@ class VodPlayerUiController(
         private const val SEEK_COALESCE_DELAY_MS = 120L
         private const val SEEK_BADGE_TIMEOUT_MS = 650L
         private const val LOOKAHEAD_WINDOW_US = 25_000_000L
+        const val TV_SEEK_BASE_STEP_MS = 30_000L
+        const val TV_SEEK_MAX_STEP_MS = 120_000L
+        const val TV_SEEK_HOLD_CONTINUE_WINDOW_MS = 450L
+
+        /**
+         * Animation-scale-independent seek ramp for TV D-pad scrubbing:
+         * single tap is always 30s, sustained hold ramps smoothly up to a safe 120s cap.
+         */
+        internal fun computeProgressiveSeekStepMs(holdDurationMs: Long): Long = when {
+            holdDurationMs < 900L -> TV_SEEK_BASE_STEP_MS
+            holdDurationMs < 2_000L -> 45_000L
+            holdDurationMs < 3_500L -> 60_000L
+            holdDurationMs < 5_500L -> 90_000L
+            else -> TV_SEEK_MAX_STEP_MS
+        }
+
+        internal fun formatSeekDeltaLabel(totalSeconds: Int, isForward: Boolean): String {
+            val secs = totalSeconds.coerceAtLeast(0)
+            val sign = if (isForward) "+" else "−"
+            return if (secs >= 60) {
+                val mins = secs / 60
+                val rem = secs % 60
+                "$sign$mins:${rem.toString().padStart(2, '0')}"
+            } else {
+                "$sign${secs}s"
+            }
+        }
 
         /**
          * Returns AT MOST ONE active subtitle string for [posUs].

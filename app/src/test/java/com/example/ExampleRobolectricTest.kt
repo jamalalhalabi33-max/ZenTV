@@ -3796,8 +3796,19 @@ class ExampleRobolectricTest {
         assertEquals(R.id.btn_rename_save, etValue.nextFocusDownId)
         assertEquals(R.id.et_rename_value, btnSave.nextFocusUpId)
         assertEquals(R.id.et_rename_value, btnCancel.nextFocusUpId)
+
+        // Runtime FocusUtils wiring avoids hardcoded LTR-only XML inversion in RTL locales
+        btnCancel.layoutDirection = android.view.View.LAYOUT_DIRECTION_LTR
+        btnSave.layoutDirection = android.view.View.LAYOUT_DIRECTION_LTR
+        com.example.ui.util.FocusUtils.wireVisualHorizontalRow(listOf(btnCancel, btnSave))
         assertEquals(R.id.btn_rename_cancel, btnSave.nextFocusLeftId)
         assertEquals(R.id.btn_rename_save, btnCancel.nextFocusRightId)
+
+        btnCancel.layoutDirection = android.view.View.LAYOUT_DIRECTION_RTL
+        btnSave.layoutDirection = android.view.View.LAYOUT_DIRECTION_RTL
+        com.example.ui.util.FocusUtils.wireVisualHorizontalRow(listOf(btnCancel, btnSave))
+        assertEquals(R.id.btn_rename_save, btnCancel.nextFocusLeftId)
+        assertEquals(R.id.btn_rename_cancel, btnSave.nextFocusRightId)
     }
 
     @Test

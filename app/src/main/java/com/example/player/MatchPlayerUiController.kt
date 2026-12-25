@@ -215,19 +215,16 @@ class MatchPlayerUiController(
             serversContainer.addView(pill)
         }
 
-        // Clean single-row horizontal D-pad wiring: [Back] <-> [Server 1] <-> [Server 1 HD] <-> [Server 2] ...
-        btnBack.nextFocusRightId = serverButtons.first().id
-        btnBack.nextFocusLeftId = R.id.btn_match_back
-        btnBack.nextFocusUpId = R.id.btn_match_back
-        btnBack.nextFocusDownId = R.id.btn_match_back
-
-        for (i in serverButtons.indices) {
-            val pill = serverButtons[i]
-            pill.nextFocusLeftId = if (i == 0) R.id.btn_match_back else serverButtons[i - 1].id
-            pill.nextFocusRightId = if (i < serverButtons.lastIndex) serverButtons[i + 1].id else pill.id
-            pill.nextFocusUpId = pill.id
-            pill.nextFocusDownId = pill.id
+        // Clean single-row visual horizontal D-pad wiring safe in both LTR and RTL locales
+        val rowViews = ArrayList<View>(serverButtons.size + 1).apply {
+            add(btnBack)
+            addAll(serverButtons)
         }
+        rowViews.forEach { v ->
+            v.nextFocusUpId = v.id
+            v.nextFocusDownId = v.id
+        }
+        FocusUtils.attachVisualHorizontalRow(*rowViews.toTypedArray(), clampEdges = true)
     }
 
     fun selectServerIndex(index: Int, triggerCallback: Boolean) {

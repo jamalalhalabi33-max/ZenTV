@@ -62,6 +62,8 @@ class AddStalkerPortalDialog(
         FocusUtils.applyFocusHighlight(btnSave, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnSave, pressScale = 0.97f)
         FocusUtils.applyDpadPressFeedback(btnSave, pressFactor = 0.96f)
+        FocusUtils.attachVisualHorizontalRow(etMac, etName)
+        FocusUtils.attachVisualHorizontalRow(btnCancel, btnSave)
 
         wireFieldNavigation(etUrl, upTarget = btnSave, downTarget = etMac) {
             etMac.requestFocus()

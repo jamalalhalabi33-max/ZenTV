@@ -60,6 +60,8 @@ class AddPlaylistDialog(
         FocusUtils.applyFocusHighlight(btnAddUrl, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnAddUrl, pressScale = 0.97f)
         FocusUtils.applyDpadPressFeedback(btnAddUrl, pressFactor = 0.96f)
+        FocusUtils.attachVisualHorizontalRow(etName, btnBrowse)
+        FocusUtils.attachVisualHorizontalRow(btnCancel, btnAddUrl)
 
         wireFieldNavigation(etUrl, upTarget = btnAddUrl, downTarget = etName) {
             etName.requestFocus()

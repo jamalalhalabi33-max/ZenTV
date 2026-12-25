@@ -5804,6 +5804,17 @@ class MainActivity : FragmentActivity() {
                 btnAddPlaylist.visibility = addTargetVis
             }
         }
+        val isRtlLayout = contentTopBar.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
+            cfg.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        fun bindSidebarEdge(view: View, sidebarTabId: Int) {
+            if (isRtlLayout) {
+                view.nextFocusRightId = sidebarTabId
+                view.nextFocusLeftId = view.id
+            } else {
+                view.nextFocusLeftId = sidebarTabId
+                view.nextFocusRightId = view.id
+            }
+        }
         if (showHomeAddTop) {
             val hasHomeSources = rvPlaylists.visibility == View.VISIBLE && homeSourceAdapter.itemCount > 0
             val floatingBottomRight = !isTv && !isPortrait && ::flHomeContainer.isInitialized &&
@@ -5815,8 +5826,7 @@ class MainActivity : FragmentActivity() {
                 btnAddPlaylist.nextFocusDownId = if (hasHomeSources) R.id.rv_playlists else R.id.btn_add_playlist
                 btnAddPlaylist.nextFocusUpId = R.id.btn_add_playlist
             }
-            btnAddPlaylist.nextFocusLeftId = R.id.nav_tab_home
-            btnAddPlaylist.nextFocusRightId = R.id.btn_add_playlist
+            bindSidebarEdge(btnAddPlaylist, R.id.nav_tab_home)
         }
 
         val showRefreshMatchesTop = false
@@ -5861,12 +5871,10 @@ class MainActivity : FragmentActivity() {
                     val crumb = stalkerController.getBreadcrumbLabel()
                     if (tvBreadcrumb.text?.toString() != crumb) tvBreadcrumb.text = crumb
                     if (btnPlaylistBack.visibility != View.VISIBLE) btnPlaylistBack.visibility = View.VISIBLE
-                    btnPlaylistBack.nextFocusLeftId = if (isViewingFavoriteSession()) {
-                        R.id.nav_tab_favorites
-                    } else {
-                        R.id.nav_tab_home
-                    }
-                    btnPlaylistBack.nextFocusRightId = R.id.btn_playlist_back
+                    bindSidebarEdge(
+                        btnPlaylistBack,
+                        if (isViewingFavoriteSession()) R.id.nav_tab_favorites else R.id.nav_tab_home
+                    )
                     btnPlaylistBack.nextFocusUpId = R.id.btn_playlist_back
                     btnPlaylistBack.nextFocusDownId = R.id.rv_stalker
                 } else {
@@ -5893,8 +5901,7 @@ class MainActivity : FragmentActivity() {
                             val homeLabel = getString(R.string.nav_home)
                             if (tvBreadcrumb.text?.toString() != homeLabel) tvBreadcrumb.text = homeLabel
                             if (btnPlaylistBack.visibility != View.VISIBLE) btnPlaylistBack.visibility = View.VISIBLE
-                            btnPlaylistBack.nextFocusLeftId = R.id.nav_tab_home
-                            btnPlaylistBack.nextFocusRightId = R.id.btn_playlist_back
+                            bindSidebarEdge(btnPlaylistBack, R.id.nav_tab_home)
                             btnPlaylistBack.nextFocusUpId = R.id.btn_playlist_back
                             btnPlaylistBack.nextFocusDownId = R.id.rv_categories
                             if (tvBreadcrumbBadge.visibility != View.GONE) tvBreadcrumbBadge.visibility = View.GONE
@@ -5922,12 +5929,10 @@ class MainActivity : FragmentActivity() {
                             if (tvBreadcrumb.text?.toString() != nextCrumb) tvBreadcrumb.text = nextCrumb
                             if (btnPlaylistBack.visibility != View.VISIBLE) btnPlaylistBack.visibility = View.VISIBLE
                             if (tvBreadcrumbBadge.visibility != View.GONE) tvBreadcrumbBadge.visibility = View.GONE
-                            btnPlaylistBack.nextFocusLeftId = if (isViewingFavoriteSession()) {
-                                R.id.nav_tab_favorites
-                            } else {
-                                R.id.nav_tab_home
-                            }
-                            btnPlaylistBack.nextFocusRightId = R.id.btn_playlist_back
+                            bindSidebarEdge(
+                                btnPlaylistBack,
+                                if (isViewingFavoriteSession()) R.id.nav_tab_favorites else R.id.nav_tab_home
+                            )
                             btnPlaylistBack.nextFocusUpId = R.id.btn_playlist_back
                             btnPlaylistBack.nextFocusDownId = R.id.rv_channels
                         }
