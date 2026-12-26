@@ -150,6 +150,7 @@ object NetworkClients {
             .dns(FastDns)
             .dispatcher(liveDispatcher)
             .connectionPool(liveConnectionPool)
+            .addInterceptor(HttpsToHttpFallbackInterceptor())
             .apply { if (BuildConfig.LOG_EDITION) addInterceptor(logErrorInterceptor(ZenLogRecorder.LogCategory.PLAYBACK_LIVE, "OkHttp/Live")) }
             .retryOnConnectionFailure(true)
             .followRedirects(true)
@@ -162,6 +163,7 @@ object NetworkClients {
     val liveProbeClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
             .dns(FastDns)
+            .addInterceptor(HttpsToHttpFallbackInterceptor())
             .connectTimeout(1_800L, TimeUnit.MILLISECONDS)
             .readTimeout(2_000L, TimeUnit.MILLISECONDS)
             .writeTimeout(1_800L, TimeUnit.MILLISECONDS)

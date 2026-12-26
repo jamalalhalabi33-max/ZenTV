@@ -7956,17 +7956,27 @@ class MainActivity : FragmentActivity() {
                 when (target) {
                     is BeinChannelTarget.M3uChannelTarget -> {
                         val ch = target.channel
-                        val probeBudget = (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 1_500L)
-                            .coerceIn(300L, 2_000L)
-                        val resolved = withTimeoutOrNull(
-                            (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 400L).coerceAtLeast(250L)
-                        ) {
-                            withContext(Dispatchers.IO) {
-                                com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
-                                    originalUrl = ch.streamUrl,
-                                    fullHlsEnabled = true,
-                                    totalBudgetMs = probeBudget
-                                )
+                        val alreadyHls = com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(ch.streamUrl)
+                        val resolved = if (alreadyHls) {
+                            com.example.player.LiveHlsUrlResolver.ResolvedLiveTarget(
+                                url = ch.streamUrl,
+                                isHls = true,
+                                usedFallbackTs = false,
+                                originalUrl = ch.streamUrl
+                            )
+                        } else {
+                            val probeBudget = (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 1_500L)
+                                .coerceIn(300L, 2_000L)
+                            withTimeoutOrNull(
+                                (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 400L).coerceAtLeast(250L)
+                            ) {
+                                withContext(Dispatchers.IO) {
+                                    com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                                        originalUrl = ch.streamUrl,
+                                        fullHlsEnabled = true,
+                                        totalBudgetMs = probeBudget
+                                    )
+                                }
                             }
                         }
                         if (isFinishing || isDestroyed) return@launch
@@ -8417,12 +8427,13 @@ class MainActivity : FragmentActivity() {
         val openDeadlineElapsedMs =
             SystemClock.elapsedRealtime() + com.example.player.PlayerActivity.CHANNEL_OPEN_TIMEOUT_MS
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
-        if (!fullHlsEnabled) {
+        val alreadyHls = com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(channel.streamUrl)
+        if (!fullHlsEnabled || alreadyHls) {
             launchChannelIntent(
                 channel = channel,
                 resolvedUrl = channel.streamUrl,
                 fallbackTsUrl = null,
-                forceHls = false,
+                forceHls = alreadyHls,
                 channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
             )
             return
