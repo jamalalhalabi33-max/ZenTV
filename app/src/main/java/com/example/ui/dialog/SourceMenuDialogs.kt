@@ -181,7 +181,6 @@ internal object SourceMenuDialogs {
             textSize = spec.formTitleSizeSp
             setTextColor(ContextCompat.getColor(activity, R.color.zen_gold))
             typeface = unbounded
-            setTypeface(unbounded, android.graphics.Typeface.BOLD)
             letterSpacing = -0.02f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -190,7 +189,7 @@ internal object SourceMenuDialogs {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
         }
-        ArabicTypography.setText(tvTitle, title, bold = true)
+        ArabicTypography.setText(tvTitle, title, bold = false)
         root.addView(tvTitle)
 
         if (subtitle.isNotBlank() || subtitleTag != null) {
@@ -460,10 +459,13 @@ internal object SourceMenuDialogs {
             textSize = spec.formTitleSizeSp
             setTextColor(ContextCompat.getColor(activity, R.color.zen_gold))
             typeface = unbounded
-            setTypeface(unbounded, android.graphics.Typeface.BOLD)
             letterSpacing = -0.02f
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         root.addView(tvTitle)
 
@@ -490,7 +492,7 @@ internal object SourceMenuDialogs {
             typeface = grotesk
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = px(spec.headerToContentDp)
@@ -534,7 +536,7 @@ internal object SourceMenuDialogs {
             id = R.id.btn_portal_edit_cancel
             text = activity.getString(R.string.gemini_btn_cancel)
             setBackgroundResource(R.drawable.bg_button_secondary)
-            setTextColor(ContextCompat.getColor(activity, R.color.zen_text_secondary))
+            setTextColor(ContextCompat.getColor(activity, R.color.zen_text_primary))
             textSize = spec.buttonTextSizeSp
             isAllCaps = false
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
@@ -546,7 +548,9 @@ internal object SourceMenuDialogs {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 controlH
             )
+            FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
+            FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
         }
         val btnSave = Button(activity).apply {
             id = R.id.btn_portal_edit_save
@@ -566,11 +570,18 @@ internal object SourceMenuDialogs {
             ).apply {
                 marginStart = gutterPx
             }
+            FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
+            FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
         }
+        etInput.nextFocusDownId = btnSave.id
+        etInput.nextFocusForwardId = btnSave.id
+        btnCancel.nextFocusUpId = etInput.id
+        btnSave.nextFocusUpId = etInput.id
         btnRow.addView(btnCancel)
         btnRow.addView(btnSave)
         root.addView(btnRow)
+        FocusUtils.attachVisualHorizontalRow(btnCancel, btnSave)
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(root)
@@ -587,16 +598,23 @@ internal object SourceMenuDialogs {
                 }
             }
         }
-        etInput.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
+        etInput.setOnEditorActionListener { _, actionId, event ->
+            val isAction = actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_NEXT ||
+                (event != null && event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ENTER)
+            if (isAction) {
                 submit()
                 true
             } else {
-                false
+                event != null && event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_ENTER
             }
         }
         etInput.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+            if (keyCode == KeyEvent.KEYCODE_ENTER) {
+                if (event.action == KeyEvent.ACTION_DOWN) submit()
+                true
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
                 btnSave.requestFocus()
                 true
             } else {

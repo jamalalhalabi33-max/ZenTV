@@ -67,6 +67,7 @@ class SettingsManager(private val context: Context) {
         private const val KEY_BEIN_FAV_CAT_NAME = "bein_fav_category_name"
         private const val KEY_FULL_HLS_MODE = "full_hls_mode"
         private const val KEY_STALKERHEK_ENABLED = "stalkerhek_enabled"
+        private const val KEY_TOKENLESS_PLAYBACK = "tokenless_playback_mode"
         const val PACKAGE_BUILT_IN = "zentv_built_in_player"
 
         private val EXT_TS_REGEX = Regex("""([?&])(extension|output|type)=ts(?=&|$|#)""", RegexOption.IGNORE_CASE)
@@ -104,7 +105,7 @@ class SettingsManager(private val context: Context) {
         StarterTab.fromStored(prefs.getString(KEY_STARTER_TAB, null))
 
     fun setStarterTab(tab: StarterTab) {
-        prefs.edit().putString(KEY_STARTER_TAB, tab.name).apply()
+        prefs.edit().putString(KEY_STARTER_TAB, tab.name).commit()
     }
 
     fun getMatchSourceMode(): MatchSourceMode =
@@ -140,12 +141,38 @@ class SettingsManager(private val context: Context) {
         prefs.edit().putBoolean(KEY_FULL_HLS_MODE, enabled).apply()
     }
 
-    fun isStalkerhekEnabled(): Boolean = prefs.getBoolean(KEY_STALKERHEK_ENABLED, true)
+    fun isStalkerhekEnabled(): Boolean =
+        !isTokenlessPlaybackEnabled() && prefs.getBoolean(KEY_STALKERHEK_ENABLED, true)
 
     fun setStalkerhekEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_STALKERHEK_ENABLED, enabled).apply()
+        val editor = prefs.edit().putBoolean(KEY_STALKERHEK_ENABLED, enabled)
+        if (enabled && isTokenlessPlaybackEnabled()) {
+            editor.putBoolean(KEY_TOKENLESS_PLAYBACK, false)
+        }
+        editor.apply()
         com.example.player.StalkerHlsProxyManager.setEnabled(context, enabled)
     }
+
+    fun isTokenlessPlaybackEnabled(): Boolean = prefs.getBoolean(KEY_TOKENLESS_PLAYBACK, false)
+
+    fun setTokenlessPlaybackEnabled(enabled: Boolean) {
+        val editor = prefs.edit().putBoolean(KEY_TOKENLESS_PLAYBACK, enabled)
+        if (enabled) {
+            editor.putBoolean(KEY_STALKERHEK_ENABLED, false)
+        }
+        editor.apply()
+        if (enabled) {
+            com.example.player.StalkerHlsProxyManager.setEnabled(context, false)
+        }
+    }
+
+    /**
+     * Central gate for all token refresh, proxy, and session-auth playback systems across
+     * Live TV, Movies, and Shows. Turning off Stalkerhek OR enabling Tokenless playback
+     * disables all of them cleanly.
+     */
+    fun isTokenHandlingEnabled(): Boolean =
+        !isTokenlessPlaybackEnabled() && prefs.getBoolean(KEY_STALKERHEK_ENABLED, true)
 
     fun applyLiveM3u8Preference(url: String, isVod: Boolean, forceM3u8: Boolean = false): String {
         val shouldPreferHls = forceM3u8 || isFullHlsModeEnabled()
@@ -312,8 +339,22 @@ class SettingsManager(private val context: Context) {
     ): Intent? {
         val cleanUrl = streamUrl.replace("\r", "").replace("\n", "").trim().replace(" ", "%20")
         if (cleanUrl.isEmpty()) return null
+        val tokenlessEnabled = isTokenlessPlaybackEnabled()
         val effectiveForceHls = !isVod && (forceLiveM3u8 || isFullHlsModeEnabled())
-        val effectiveUrl = applyLiveM3u8Preference(cleanUrl, isVod, forceM3u8 = effectiveForceHls)
+        val baseEffectiveUrl = if (tokenlessEnabled) {
+            com.example.data.stalker.StalkerPortalClient.toTokenlessPlayUrl(
+                url = cleanUrl,
+                mediaType = if (isVod) null else com.example.data.stalker.StalkerMediaType.ITV,
+                preferLiveM3u8 = effectiveForceHls
+            )
+        } else {
+            cleanUrl
+        }
+        val effectiveUrl = if (tokenlessEnabled && com.example.data.stalker.StalkerPortalClient.isPlayPhpEndpoint(baseEffectiveUrl)) {
+            baseEffectiveUrl
+        } else {
+            applyLiveM3u8Preference(baseEffectiveUrl, isVod, forceM3u8 = effectiveForceHls)
+        }
         val uri = try {
             Uri.parse(effectiveUrl)
         } catch (_: Exception) {
@@ -322,18 +363,25 @@ class SettingsManager(private val context: Context) {
         val scheme = uri.scheme?.lowercase()
         if (scheme.isNullOrBlank()) return null
 
-        val cleanFallbackTs = fallbackTsUrl?.trim()
-            ?.takeIf { !isVod && it.isNotEmpty() && it != effectiveUrl }
-            ?: if (!isVod && effectiveUrl != cleanUrl && !com.example.player.LiveHlsUrlResolver.isLocalProxyUrl(cleanUrl)) {
-                cleanUrl
-            } else {
-                null
-            }
+        val cleanFallbackTs = if (tokenlessEnabled) {
+            null
+        } else {
+            fallbackTsUrl?.trim()
+                ?.takeIf { !isVod && it.isNotEmpty() && it != effectiveUrl }
+                ?: if (!isVod && effectiveUrl != cleanUrl && !com.example.player.LiveHlsUrlResolver.isLocalProxyUrl(cleanUrl)) {
+                    cleanUrl
+                } else {
+                    null
+                }
+        }
 
         val cleanHeaders = LinkedHashMap<String, String>(headers.size)
         for ((k, v) in headers) {
             val cleanK = k.trim().filter { it.code in 33..126 && it != ':' }
             val cleanV = v.filter { it.code in 32..126 }.trim()
+            if (tokenlessEnabled && cleanK.equals("Authorization", ignoreCase = true)) {
+                continue
+            }
             if (cleanK.isNotEmpty() && cleanV.isNotEmpty()) {
                 cleanHeaders[cleanK] = cleanV
             }

@@ -17,8 +17,7 @@
         android:fontFamily="@font/unbounded"
         android:maxLines="2"
         android:textColor="@color/zen_gold"
-        android:textSize="16sp"
-        android:textStyle="bold" />
+        android:textSize="16sp" />
 
     <TextView
         android:id="@+id/tv_fav_options_subtitle"
@@ -478,7 +477,7 @@
             android:paddingEnd="16dp"
             android:text="@string/gemini_btn_cancel"
             android:textAllCaps="false"
-            android:textColor="@color/zen_text_secondary"
+            android:textColor="@color/zen_text_primary"
             android:textSize="12.5sp"
             android:textStyle="bold" />
     </LinearLayout>

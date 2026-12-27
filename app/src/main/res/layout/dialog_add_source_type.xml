@@ -17,8 +17,7 @@
         android:maxLines="1"
         android:text="@string/add_source_title"
         android:textColor="@color/zen_gold"
-        android:textSize="19sp"
-        android:textStyle="bold" />
+        android:textSize="19sp" />
 
     <TextView
         android:id="@+id/tv_source_type_subtitle"

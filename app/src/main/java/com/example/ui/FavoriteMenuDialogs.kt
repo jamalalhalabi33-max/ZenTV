@@ -202,12 +202,14 @@ internal object FavoriteMenuDialogs {
                     }
                     pairLine.addView(first)
                     pairLine.addView(second)
+                    com.example.ui.util.FocusUtils.attachVisualHorizontalRow(first, second)
                 } else {
                     first.layoutParams = android.widget.LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         rowHeightPx
                     )
                     pairLine.addView(first)
+                    com.example.ui.util.FocusUtils.attachVisualHorizontalRow(first)
                 }
                 rowsHost.addView(pairLine)
                 idx += 2
@@ -312,7 +314,11 @@ internal object FavoriteMenuDialogs {
             letterSpacing = -0.02f
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            setTypeface(unbounded, android.graphics.Typeface.BOLD)
+            typeface = unbounded
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         val tvSub = TextView(activity).apply {
             textSize = spec.subtitleSizeSp
@@ -622,7 +628,11 @@ internal object FavoriteMenuDialogs {
             letterSpacing = -0.02f
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            setTypeface(unbounded, android.graphics.Typeface.BOLD)
+            typeface = unbounded
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         root.addView(tvTitle)
 
@@ -685,7 +695,7 @@ internal object FavoriteMenuDialogs {
             setPadding(px(14f), 0, px(14f), 0)
             gravity = android.view.Gravity.CENTER_VERTICAL
             isSingleLine = true
-            imeOptions = EditorInfo.IME_ACTION_DONE
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             filters = arrayOf(android.text.InputFilter.LengthFilter(11))
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -714,10 +724,12 @@ internal object FavoriteMenuDialogs {
                 topMargin = px(spec.footerTopGapDp)
             }
         }
+        etHex.id = View.generateViewId()
         val btnCancel = Button(activity).apply {
+            id = View.generateViewId()
             text = activity.getString(R.string.gemini_btn_cancel)
             setBackgroundResource(R.drawable.bg_button_secondary)
-            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary))
+            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary))
             textSize = spec.buttonTextSizeSp
             isAllCaps = false
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
@@ -729,9 +741,12 @@ internal object FavoriteMenuDialogs {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 controlH
             )
+            com.example.ui.util.FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
             com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
+            com.example.ui.util.FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
         }
         val btnSave = Button(activity).apply {
+            id = View.generateViewId()
             text = activity.getString(R.string.action_save)
             setBackgroundResource(R.drawable.bg_button)
             setTextColor(0xFF121212.toInt())
@@ -748,11 +763,18 @@ internal object FavoriteMenuDialogs {
             ).apply {
                 marginStart = gutterPx
             }
+            com.example.ui.util.FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
             com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
+            com.example.ui.util.FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
         }
+        etHex.nextFocusDownId = btnSave.id
+        etHex.nextFocusForwardId = btnSave.id
+        btnCancel.nextFocusUpId = etHex.id
+        btnSave.nextFocusUpId = etHex.id
         btnRow.addView(btnCancel)
         btnRow.addView(btnSave)
         root.addView(btnRow)
+        com.example.ui.util.FocusUtils.attachVisualHorizontalRow(btnCancel, btnSave)
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(root)
@@ -768,16 +790,23 @@ internal object FavoriteMenuDialogs {
                 onColorSelected(key)
             }
         }
-        etHex.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
+        etHex.setOnEditorActionListener { _, actionId, event ->
+            val isAction = actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_NEXT ||
+                (event != null && event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ENTER)
+            if (isAction) {
                 submit()
                 true
             } else {
-                false
+                event != null && event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_ENTER
             }
         }
         etHex.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+            if (keyCode == KeyEvent.KEYCODE_ENTER) {
+                if (event.action == KeyEvent.ACTION_DOWN) submit()
+                true
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
                 btnSave.requestFocus()
                 true
             } else {
@@ -824,10 +853,14 @@ internal object FavoriteMenuDialogs {
             textSize = spec.formTitleSizeSp
             letterSpacing = -0.02f
             setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold))
-            setTypeface(androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded), android.graphics.Typeface.BOLD)
-            com.example.ui.util.ArabicTypography.setText(this, itemTitle, bold = true)
+            typeface = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded)
+            com.example.ui.util.ArabicTypography.setText(this, itemTitle, bold = false)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         root.addView(tvTitle)
 
@@ -1081,7 +1114,11 @@ internal object FavoriteMenuDialogs {
             letterSpacing = -0.02f
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            setTypeface(unbounded, android.graphics.Typeface.BOLD)
+            typeface = unbounded
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         val tvSub = TextView(activity).apply {
             textSize = spec.subtitleSizeSp
@@ -1377,7 +1414,11 @@ internal object FavoriteMenuDialogs {
             letterSpacing = -0.02f
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            setTypeface(unbounded, android.graphics.Typeface.BOLD)
+            typeface = unbounded
+            layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
         }
         root.addView(tvTitle)
 
@@ -1422,7 +1463,7 @@ internal object FavoriteMenuDialogs {
             gravity = android.view.Gravity.CENTER_VERTICAL
             isSingleLine = true
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
-            imeOptions = EditorInfo.IME_ACTION_DONE
+            imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
             layoutParams = android.widget.LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 controlH
@@ -1440,10 +1481,12 @@ internal object FavoriteMenuDialogs {
                 topMargin = px(spec.footerTopGapDp)
             }
         }
+        etUrl.id = View.generateViewId()
         val btnCancel = Button(activity).apply {
+            id = View.generateViewId()
             text = activity.getString(R.string.gemini_btn_cancel)
             setBackgroundResource(R.drawable.bg_button_secondary)
-            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_secondary))
+            setTextColor(androidx.core.content.ContextCompat.getColor(activity, R.color.zen_text_primary))
             textSize = spec.buttonTextSizeSp
             isAllCaps = false
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
@@ -1455,9 +1498,12 @@ internal object FavoriteMenuDialogs {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 controlH
             )
+            com.example.ui.util.FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
             com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
+            com.example.ui.util.FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
         }
         val btnSave = Button(activity).apply {
+            id = View.generateViewId()
             text = activity.getString(R.string.action_save)
             setBackgroundResource(R.drawable.bg_button)
             setTextColor(0xFF121212.toInt())
@@ -1474,11 +1520,18 @@ internal object FavoriteMenuDialogs {
             ).apply {
                 marginStart = gutterPx
             }
+            com.example.ui.util.FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
             com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
+            com.example.ui.util.FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
         }
+        etUrl.nextFocusDownId = btnSave.id
+        etUrl.nextFocusForwardId = btnSave.id
+        btnCancel.nextFocusUpId = etUrl.id
+        btnSave.nextFocusUpId = etUrl.id
         btnRow.addView(btnCancel)
         btnRow.addView(btnSave)
         root.addView(btnRow)
+        com.example.ui.util.FocusUtils.attachVisualHorizontalRow(btnCancel, btnSave)
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(root)
@@ -1495,16 +1548,23 @@ internal object FavoriteMenuDialogs {
                 onSaveStreamUrl(cleaned)
             }
         }
-        etUrl.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
+        etUrl.setOnEditorActionListener { _, actionId, event ->
+            val isAction = actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_NEXT ||
+                (event != null && event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ENTER)
+            if (isAction) {
                 submit()
                 true
             } else {
-                false
+                event != null && event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_ENTER
             }
         }
         etUrl.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+            if (keyCode == KeyEvent.KEYCODE_ENTER) {
+                if (event.action == KeyEvent.ACTION_DOWN) submit()
+                true
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
                 btnSave.requestFocus()
                 true
             } else {
@@ -1564,9 +1624,10 @@ internal object FavoriteMenuDialogs {
             btn.minimumWidth = btnMinW
             btn.textSize = spec.buttonTextSizeSp
             (btn.layoutParams as? ViewGroup.MarginLayoutParams)?.height = controlH
+            com.example.ui.util.FocusUtils.applyFocusHighlight(btn, scale = 1.0f, elevationDp = 0f)
+            com.example.ui.util.FocusUtils.applyPressFeedback(btn, pressScale = 0.96f)
+            com.example.ui.util.FocusUtils.applyDpadPressFeedback(btn, pressFactor = 0.96f)
         }
-        com.example.ui.util.FocusUtils.applyPressFeedback(btnCancel, pressScale = 0.96f)
-        com.example.ui.util.FocusUtils.applyPressFeedback(btnSave, pressScale = 0.96f)
         com.example.ui.util.FocusUtils.attachVisualHorizontalRow(btnCancel, btnSave)
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
@@ -1581,16 +1642,23 @@ internal object FavoriteMenuDialogs {
             dialog.dismiss()
         }
 
-        etName.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
+        etName.setOnEditorActionListener { _, actionId, event ->
+            val isAction = actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_NEXT ||
+                (event != null && event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ENTER)
+            if (isAction) {
                 submit()
                 true
             } else {
-                false
+                event != null && event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_ENTER
             }
         }
         etName.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+            if (keyCode == KeyEvent.KEYCODE_ENTER) {
+                if (event.action == KeyEvent.ACTION_DOWN) submit()
+                true
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
                 btnSave.requestFocus()
                 true
             } else {
@@ -1612,13 +1680,53 @@ internal object FavoriteMenuDialogs {
         onSaveImageUrl: (String) -> Unit
     ) {
         val view = activity.layoutInflater.inflate(R.layout.dialog_change_fav_image, null)
+        val tvTitle = view.findViewById<TextView>(R.id.tv_fav_img_dialog_title)
         val tvChannelName = view.findViewById<TextView>(R.id.tv_fav_img_channel_name)
+        val llBody = view.findViewById<View>(R.id.ll_fav_img_body)
+        val previewBox = view.findViewById<View>(R.id.fl_fav_img_preview_box)
+        val tvLabel = view.findViewById<TextView>(R.id.tv_fav_img_input_label)
         val ivPreview = view.findViewById<ImageView>(R.id.iv_fav_img_preview)
         val etUrl = view.findViewById<EditText>(R.id.et_fav_img_url)
         val btnCancel = view.findViewById<Button>(R.id.btn_fav_img_cancel)
         val btnSave = view.findViewById<Button>(R.id.btn_fav_img_save)
 
-        com.example.ui.util.ArabicTypography.setText(tvChannelName, channelName, bold = true)
+        val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
+        val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
+        val pad = px(spec.paddingDp)
+        val controlH = px(spec.controlHeightDp)
+        val btnMinW = px(spec.footerBtnMinWidthDp)
+
+        view.setPadding(pad, pad, pad, pad)
+        tvTitle?.textSize = spec.formTitleSizeSp
+        tvTitle?.letterSpacing = -0.02f
+        tvChannelName.textSize = spec.subtitleSizeSp
+        com.example.ui.util.ArabicTypography.setText(tvChannelName, channelName, bold = false)
+        (llBody?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(spec.headerToContentDp)
+        val previewSize = px(if (spec.isMobileLandscape) 56f else 64f)
+        previewBox.layoutParams = previewBox.layoutParams?.apply {
+            width = previewSize
+            height = previewSize
+        }
+        tvLabel?.textSize = spec.labelSizeSp
+        etUrl.textSize = spec.rowLabelSizeSp
+        (etUrl.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+            height = controlH
+            topMargin = px(spec.labelToFieldDp)
+        }
+        (btnSave.parent as? ViewGroup)?.let { btnRow ->
+            (btnRow.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(spec.footerTopGapDp)
+        }
+        listOf(btnCancel, btnSave).forEach { btn ->
+            btn.minWidth = btnMinW
+            btn.minimumWidth = btnMinW
+            btn.textSize = spec.buttonTextSizeSp
+            (btn.layoutParams as? ViewGroup.MarginLayoutParams)?.height = controlH
+            com.example.ui.util.FocusUtils.applyFocusHighlight(btn, scale = 1.0f, elevationDp = 0f)
+            com.example.ui.util.FocusUtils.applyPressFeedback(btn, pressScale = 0.96f)
+            com.example.ui.util.FocusUtils.applyDpadPressFeedback(btn, pressFactor = 0.96f)
+        }
+        com.example.ui.util.FocusUtils.attachVisualHorizontalRow(btnCancel, btnSave)
+
         val initial = currentLogoUrl?.trim().orEmpty()
         etUrl.setText(initial)
         etUrl.setSelection(initial.length)
@@ -1652,17 +1760,23 @@ internal object FavoriteMenuDialogs {
             }
         }
 
-        etUrl.setOnEditorActionListener { _, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_DONE) {
+        etUrl.setOnEditorActionListener { _, actionId, event ->
+            val isAction = actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_NEXT ||
+                (event != null && event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ENTER)
+            if (isAction) {
                 submit()
                 true
             } else {
-                false
+                event != null && event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_ENTER
             }
         }
-        com.example.ui.util.FocusUtils.attachVisualHorizontalRow(btnCancel, btnSave)
         etUrl.setOnKeyListener { _, keyCode, event ->
-            if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
+            if (keyCode == KeyEvent.KEYCODE_ENTER) {
+                if (event.action == KeyEvent.ACTION_DOWN) submit()
+                true
+            } else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN) {
                 btnSave.requestFocus()
                 true
             } else {
@@ -1673,7 +1787,7 @@ internal object FavoriteMenuDialogs {
         btnSave.setOnClickListener { submit() }
 
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = 480, adjustResize = true)
+        styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), adjustResize = true, contentView = view)
         etUrl.requestFocus()
     }
 

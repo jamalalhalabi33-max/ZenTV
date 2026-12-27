@@ -64,7 +64,7 @@
             android:paddingStart="18dp"
             android:paddingEnd="18dp"
             android:text="@string/vod_dismiss"
-            android:textColor="@color/zen_text_secondary"
+            android:textColor="@color/zen_text_primary"
             android:textSize="14sp"
             android:textStyle="bold" />
     </LinearLayout>

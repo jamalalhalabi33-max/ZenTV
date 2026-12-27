@@ -190,67 +190,122 @@ class StalkerController(
                 }
             }
 
-        val portalSem = Semaphore(if (isLowRamDevice) 2 else 3)
         val sectionTypes = arrayOf(StalkerMediaType.ITV, StalkerMediaType.VOD, StalkerMediaType.SERIES)
 
-        val sectionJobs = portals.flatMap { portal ->
-            sectionTypes.map { mediaType ->
-                async(Dispatchers.IO) {
-                    portalSem.withPermit {
+        val portalJobs = portals.map { initialPortal ->
+            async(Dispatchers.IO) {
+                if (!prefetchInFlightPortals.add(initialPortal.id)) return@async
+                try {
+                    val missing = sectionTypes.filter { mt ->
+                        val ck = "cat_v2:${initialPortal.id}:${mt.apiType}"
+                        db.playlistCache.getStalkerCache(ck) == null
+                    }
+                    val favIds = db.getStalkerFavoriteIds(initialPortal.id)
+                    val fetchedPortalMap = HashMap<StalkerMediaType, Pair<StalkerPortal, String>>()
+                    var latestPortal = initialPortal
+
+                    // Prime session once before parallelizing missing section fetches so unauthenticated portals
+                    // never trigger 3 concurrent handshakes.
+                    val missingIterator = missing.iterator()
+                    if (latestPortal.lastToken.isNullOrBlank() && missingIterator.hasNext()) {
+                        val firstType = missingIterator.next()
                         runCatching {
-                            val allCategoryLabel = getAllCategoryTitle(mediaType)
-                            val cacheKey = "cat_v2:${portal.id}:${mediaType.apiType}"
-                            val favIds = db.getStalkerFavoriteIds(portal.id)
-                            var rawJson = db.playlistCache.getStalkerCache(cacheKey)
-                            var latestPortal = portal
-                            if (rawJson == null) {
+                            val fetchedPair = withTimeoutOrNull(perRequestTimeoutMs) {
+                                stalkerClient.fetchCategoriesRaw(latestPortal, firstType) { hs ->
+                                    db.updateStalkerPortalSession(initialPortal.id, hs.endpointUrl, hs.token, hs.stbModel, hs.expirationDate)
+                                }
+                            }
+                            if (fetchedPair != null) {
+                                latestPortal = fetchedPair.first
+                                fetchedPortalMap[firstType] = fetchedPair
+                                db.playlistCache.putStalkerCache("cat_v2:${initialPortal.id}:${firstType.apiType}", initialPortal.id, fetchedPair.second)
+                            }
+                        }
+                    }
+
+                    val remainingMissing = missing.filterNot { fetchedPortalMap.containsKey(it) }
+                    if (remainingMissing.isNotEmpty() && !StalkerPortalClient.isHostRateLimited(latestPortal)) {
+                        val remSem = Semaphore(2)
+                        remainingMissing.map { mt ->
+                            async(Dispatchers.IO) {
+                                remSem.withPermit {
+                                    runCatching {
+                                        val fetchedPair = withTimeoutOrNull(perRequestTimeoutMs) {
+                                            stalkerClient.fetchCategoriesRaw(latestPortal, mt) { hs ->
+                                                db.updateStalkerPortalSession(initialPortal.id, hs.endpointUrl, hs.token, hs.stbModel, hs.expirationDate)
+                                            }
+                                        }
+                                        if (fetchedPair != null) {
+                                            db.playlistCache.putStalkerCache("cat_v2:${initialPortal.id}:${mt.apiType}", initialPortal.id, fetchedPair.second)
+                                            mt to fetchedPair
+                                        } else null
+                                    }.getOrNull()
+                                }
+                            }
+                        }.awaitAll().filterNotNull().forEach { (mt, pair) ->
+                            latestPortal = pair.first
+                            fetchedPortalMap[mt] = pair
+                        }
+                    } else {
+                        for (mt in remainingMissing) {
+                            runCatching {
                                 val fetchedPair = withTimeoutOrNull(perRequestTimeoutMs) {
-                                    stalkerClient.fetchCategoriesRaw(portal, mediaType) { hs ->
-                                        db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                                    stalkerClient.fetchCategoriesRaw(latestPortal, mt) { hs ->
+                                        db.updateStalkerPortalSession(initialPortal.id, hs.endpointUrl, hs.token, hs.stbModel, hs.expirationDate)
                                     }
                                 }
                                 if (fetchedPair != null) {
                                     latestPortal = fetchedPair.first
-                                    rawJson = fetchedPair.second
-                                    db.playlistCache.putStalkerCache(cacheKey, portal.id, rawJson)
-                                }
-                            }
-                            if (rawJson != null) {
-                                val rawCats = StalkerPortalClient.parseCategoriesJson(rawJson, mediaType)
-                                val allCatId = db.buildStalkerFavoriteId(portal.id, mediaType, StalkerItemKind.CATEGORY, "*")
-                                val combined = ArrayList<StalkerCategory>(rawCats.size + 1)
-                                if (rawCats.none { it.isAllCategory }) {
-                                    combined.add(
-                                        StalkerCategory(
-                                            id = "*",
-                                            title = allCategoryLabel,
-                                            mediaType = mediaType,
-                                            isAllCategory = true,
-                                            isFavorite = favIds.contains(allCatId)
-                                        )
-                                    )
-                                }
-                                for (cat in rawCats) {
-                                    val favId = db.buildStalkerFavoriteId(portal.id, mediaType, StalkerItemKind.CATEGORY, cat.id)
-                                    val displayTitle = if (cat.isAllCategory) allCategoryLabel else cat.title
-                                    combined.add(cat.copy(title = displayTitle, isFavorite = favIds.contains(favId)))
-                                }
-                                withContext(Dispatchers.Main) {
-                                    if (!activity.isFinishing && !activity.isDestroyed) {
-                                        portalFavoriteIdsCache[portal.id] = HashSet(favIds)
-                                        cachedPortalsById[latestPortal.id] = latestPortal
-                                        cachedSectionCategories.put(cacheKey, combined)
-                                    }
+                                    fetchedPortalMap[mt] = fetchedPair
+                                    db.playlistCache.putStalkerCache("cat_v2:${initialPortal.id}:${mt.apiType}", initialPortal.id, fetchedPair.second)
                                 }
                             }
                         }
                     }
+
+                    for (mediaType in sectionTypes) {
+                        val cacheKey = "cat_v2:${initialPortal.id}:${mediaType.apiType}"
+                        val rawJson = fetchedPortalMap[mediaType]?.second
+                            ?: db.playlistCache.getStalkerCache(cacheKey)
+                            ?: continue
+                        runCatching {
+                            val allCategoryLabel = getAllCategoryTitle(mediaType)
+                            val rawCats = StalkerPortalClient.parseCategoriesJson(rawJson, mediaType)
+                            val allCatId = db.buildStalkerFavoriteId(initialPortal.id, mediaType, StalkerItemKind.CATEGORY, "*")
+                            val combined = ArrayList<StalkerCategory>(rawCats.size + 1)
+                            if (rawCats.none { it.isAllCategory }) {
+                                combined.add(
+                                    StalkerCategory(
+                                        id = "*",
+                                        title = allCategoryLabel,
+                                        mediaType = mediaType,
+                                        isAllCategory = true,
+                                        isFavorite = favIds.contains(allCatId)
+                                    )
+                                )
+                            }
+                            for (cat in rawCats) {
+                                val favId = db.buildStalkerFavoriteId(initialPortal.id, mediaType, StalkerItemKind.CATEGORY, cat.id)
+                                val displayTitle = if (cat.isAllCategory) allCategoryLabel else cat.title
+                                combined.add(cat.copy(title = displayTitle, isFavorite = favIds.contains(favId)))
+                            }
+                            withContext(Dispatchers.Main) {
+                                if (!activity.isFinishing && !activity.isDestroyed) {
+                                    portalFavoriteIdsCache[initialPortal.id] = HashSet(favIds)
+                                    cachedPortalsById[latestPortal.id] = latestPortal
+                                    cachedSectionCategories.put(cacheKey, combined)
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    prefetchInFlightPortals.remove(initialPortal.id)
                 }
             }
         }
 
         favCatJobs.awaitAll()
-        sectionJobs.awaitAll()
+        portalJobs.awaitAll()
     }
     private var nextPage = 1
     private var hasMore = false
@@ -308,79 +363,99 @@ class StalkerController(
         serverSearchContextKey = ""
     }
 
+    private val prefetchInFlightPortals = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
     private fun prefetchPortalCategoriesAndExpiration(portal: StalkerPortal) {
         val pid = portal.id
+        if (!prefetchInFlightPortals.add(pid)) return
         activity.lifecycleScope.launch(Dispatchers.IO) {
-            if (portal.expirationDate.isNullOrBlank() && !portal.endpointUrl.isNullOrBlank()) {
-                runCatching {
-                    val exp = stalkerClient.fetchPortalExpirationDate(portal) { hs ->
-                        db.updateStalkerPortalSession(pid, hs.endpointUrl, hs.token, hs.stbModel, hs.expirationDate)
-                    }
-                    if (!exp.isNullOrBlank()) {
-                        db.updateStalkerPortalExpiration(pid, exp)
-                        val updated = (cachedPortalsById[pid] ?: portal).copy(expirationDate = exp)
-                        withContext(Dispatchers.Main) {
-                            cachedPortalsById[pid] = updated
-                            cachedPortals = null
-                            if (activePortal?.id == pid) activePortal = updated
-                        }
-                    }
+            try {
+                var currentPortal = cachedPortalsById[pid] ?: portal
+                val sectionTypes = arrayOf(StalkerMediaType.ITV, StalkerMediaType.VOD, StalkerMediaType.SERIES)
+                val missing = sectionTypes.filter { mt ->
+                    val ck = "cat_v2:$pid:${mt.apiType}"
+                    cachedSectionCategories.get(ck) == null && db.playlistCache.getStalkerCache(ck) == null
                 }
-            }
-            val sectionTypes = arrayOf(StalkerMediaType.ITV, StalkerMediaType.VOD, StalkerMediaType.SERIES)
-            val missing = sectionTypes.filter { mt ->
-                val ck = "cat_v2:$pid:${mt.apiType}"
-                cachedSectionCategories.get(ck) == null && db.playlistCache.getStalkerCache(ck) == null
-            }
-            if (missing.isEmpty()) return@launch
-            val rateLimited = StalkerPortalClient.isHostRateLimited(portal)
-            val sem = Semaphore(if (rateLimited) 1 else 3)
-            missing.map { mediaType ->
-                async(Dispatchers.IO) {
-                    sem.withPermit {
-                        runCatching {
-                            val ck = "cat_v2:$pid:${mediaType.apiType}"
-                            val (up, rawJson) = stalkerClient.fetchCategoriesRaw(
-                                cachedPortalsById[pid] ?: portal,
-                                mediaType
-                            ) { hs ->
-                                db.updateStalkerPortalSession(pid, hs.endpointUrl, hs.token, hs.stbModel, hs.expirationDate)
-                            }
-                            if (rawJson.isBlank()) return@runCatching
-                            db.playlistCache.putStalkerCache(ck, pid, rawJson)
-                            val allLabel = getAllCategoryTitle(mediaType)
-                            val rawCats = StalkerPortalClient.parseCategoriesJson(rawJson, mediaType)
-                            if (rawCats.isEmpty()) return@runCatching
-                            val favIds = db.getStalkerFavoriteIds(pid)
-                            val allCatId = db.buildStalkerFavoriteId(pid, mediaType, StalkerItemKind.CATEGORY, "*")
-                            val combined = ArrayList<StalkerCategory>(rawCats.size + 1)
-                            if (rawCats.none { it.isAllCategory }) {
-                                combined.add(
-                                    StalkerCategory(
-                                        id = "*",
-                                        title = allLabel,
-                                        mediaType = mediaType,
-                                        isAllCategory = true,
-                                        isFavorite = favIds.contains(allCatId)
-                                    )
+
+                // Helper to fetch and cache a single missing section
+                suspend fun fetchAndCacheSection(targetPortal: StalkerPortal, mediaType: StalkerMediaType): StalkerPortal? {
+                    return runCatching {
+                        val ck = "cat_v2:$pid:${mediaType.apiType}"
+                        val (up, rawJson) = stalkerClient.fetchCategoriesRaw(targetPortal, mediaType) { hs ->
+                            db.updateStalkerPortalSession(pid, hs.endpointUrl, hs.token, hs.stbModel, hs.expirationDate)
+                        }
+                        if (rawJson.isBlank()) return@runCatching up
+                        db.playlistCache.putStalkerCache(ck, pid, rawJson)
+                        val allLabel = getAllCategoryTitle(mediaType)
+                        val rawCats = StalkerPortalClient.parseCategoriesJson(rawJson, mediaType)
+                        if (rawCats.isEmpty()) return@runCatching up
+                        val favIds = db.getStalkerFavoriteIds(pid)
+                        val allCatId = db.buildStalkerFavoriteId(pid, mediaType, StalkerItemKind.CATEGORY, "*")
+                        val combined = ArrayList<StalkerCategory>(rawCats.size + 1)
+                        if (rawCats.none { it.isAllCategory }) {
+                            combined.add(
+                                StalkerCategory(
+                                    id = "*",
+                                    title = allLabel,
+                                    mediaType = mediaType,
+                                    isAllCategory = true,
+                                    isFavorite = favIds.contains(allCatId)
                                 )
+                            )
+                        }
+                        for (cat in rawCats) {
+                            val favId = db.buildStalkerFavoriteId(pid, mediaType, StalkerItemKind.CATEGORY, cat.id)
+                            val displayTitle = if (cat.isAllCategory) allLabel else cat.title
+                            combined.add(cat.copy(title = displayTitle, isFavorite = favIds.contains(favId)))
+                        }
+                        withContext(Dispatchers.Main) {
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                portalFavoriteIdsCache[pid] = HashSet(favIds)
+                                cachedPortalsById[up.id] = up
+                                cachedSectionCategories.put(ck, combined)
                             }
-                            for (cat in rawCats) {
-                                val favId = db.buildStalkerFavoriteId(pid, mediaType, StalkerItemKind.CATEGORY, cat.id)
-                                val displayTitle = if (cat.isAllCategory) allLabel else cat.title
-                                combined.add(cat.copy(title = displayTitle, isFavorite = favIds.contains(favId)))
-                            }
+                        }
+                        up
+                    }.getOrNull()
+                }
+
+                // Prime session once before parallelizing remaining fetches when token is missing
+                val toFetch = if (currentPortal.lastToken.isNullOrBlank() && missing.isNotEmpty()) {
+                    fetchAndCacheSection(currentPortal, missing.first())?.let { currentPortal = it }
+                    missing.drop(1)
+                } else {
+                    missing
+                }
+
+                if (toFetch.isNotEmpty()) {
+                    val rateLimited = StalkerPortalClient.isHostRateLimited(currentPortal)
+                    val sem = Semaphore(if (rateLimited) 1 else 2)
+                    toFetch.map { mediaType ->
+                        async(Dispatchers.IO) {
+                            sem.withPermit { fetchAndCacheSection(currentPortal, mediaType) }
+                        }
+                    }.awaitAll().filterNotNull().lastOrNull()?.let { currentPortal = it }
+                }
+
+                if (currentPortal.expirationDate.isNullOrBlank() && !currentPortal.endpointUrl.isNullOrBlank()) {
+                    runCatching {
+                        val exp = stalkerClient.fetchPortalExpirationDate(currentPortal) { hs ->
+                            db.updateStalkerPortalSession(pid, hs.endpointUrl, hs.token, hs.stbModel, hs.expirationDate)
+                        }
+                        if (!exp.isNullOrBlank()) {
+                            db.updateStalkerPortalExpiration(pid, exp)
+                            val updated = (cachedPortalsById[pid] ?: currentPortal).copy(expirationDate = exp)
                             withContext(Dispatchers.Main) {
-                                if (!activity.isFinishing && !activity.isDestroyed) {
-                                    portalFavoriteIdsCache[pid] = HashSet(favIds)
-                                    cachedPortalsById[up.id] = up
-                                    cachedSectionCategories.put(ck, combined)
-                                }
+                                cachedPortalsById[pid] = updated
+                                cachedPortals = null
+                                if (activePortal?.id == pid) activePortal = updated
                             }
                         }
                     }
                 }
-            }.awaitAll()
+            } finally {
+                prefetchInFlightPortals.remove(pid)
+            }
         }
     }
 
@@ -3605,18 +3680,31 @@ class StalkerController(
                 cancelHandle.cancel()
             }
             try {
-                val fullHlsEnabled = com.example.data.settings.SettingsManager(activity).isFullHlsModeEnabled()
+                val uiSettings = com.example.data.settings.SettingsManager(activity)
+                val fullHlsEnabled = uiSettings.isFullHlsModeEnabled()
+                val tokenlessEnabled = uiSettings.isTokenlessPlaybackEnabled()
+                val tokenHandlingEnabled = uiSettings.isTokenHandlingEnabled()
                 val resolveStep: suspend () -> Triple<StalkerPortal, String, com.example.player.StalkerHlsProxyManager.ProxiedStream?>? = {
-                    val (updatedPortal, streamUrl) = withContext(Dispatchers.IO) {
+                    val (updatedPortal, rawStreamUrl) = withContext(Dispatchers.IO) {
                         StalkerPortalClient.withCancellationHandle(cancelHandle) {
                             stalkerClient.resolvePlaybackUrl(
                                 portal = portal,
                                 item = item,
-                                preferLiveM3u8 = fullHlsEnabled
+                                preferLiveM3u8 = fullHlsEnabled,
+                                tokenlessMode = tokenlessEnabled
                             ) { hs ->
                                 db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
                             }
                         }
+                    }
+                    val streamUrl = if (tokenlessEnabled && !rawStreamUrl.isNullOrBlank()) {
+                        StalkerPortalClient.toTokenlessPlayUrl(
+                            rawStreamUrl,
+                            item.mediaType,
+                            preferLiveM3u8 = !isVod && fullHlsEnabled
+                        )
+                    } else {
+                        rawStreamUrl
                     }
                     if (activePortal?.id == updatedPortal.id) {
                         activePortal = updatedPortal
@@ -3628,9 +3716,13 @@ class StalkerController(
                         val seedHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
                             portal = updatedPortal,
                             streamUrl = streamUrl,
-                            includeLiveSessionAuth = !isVod
+                            includeLiveSessionAuth = !isVod && tokenHandlingEnabled
                         )
-                        val effectiveUpstreamUrl = if (!isVod && fullHlsEnabled) {
+                        val skipHlsProbe = isVod ||
+                            !fullHlsEnabled ||
+                            (tokenlessEnabled && StalkerPortalClient.isPlayPhpEndpoint(streamUrl)) ||
+                            com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(streamUrl)
+                        val effectiveUpstreamUrl = if (!skipHlsProbe) {
                             val probeBudget = (openDeadlineElapsedMs - android.os.SystemClock.elapsedRealtime() - 1_500L)
                                 .coerceIn(300L, 2_000L)
                             withContext(Dispatchers.IO) {
@@ -3650,10 +3742,10 @@ class StalkerController(
                             StalkerPortalClient.buildStreamPlaybackHeaders(
                                 portal = updatedPortal,
                                 streamUrl = effectiveUpstreamUrl,
-                                includeLiveSessionAuth = !isVod
+                                includeLiveSessionAuth = !isVod && tokenHandlingEnabled
                             )
                         }
-                        val proxied = if (!isVod) {
+                        val proxied = if (!isVod && tokenHandlingEnabled) {
                             withContext(Dispatchers.IO) {
                                 com.example.player.StalkerHlsProxyManager.prepareLiveStream(
                                     context = activity.applicationContext,
@@ -3709,7 +3801,7 @@ class StalkerController(
                     StalkerPortalClient.buildStreamPlaybackHeaders(
                         portal = updatedPortal,
                         streamUrl = effectiveUpstreamUrl,
-                        includeLiveSessionAuth = !isVod
+                        includeLiveSessionAuth = !isVod && tokenHandlingEnabled
                     )
                 }
                 val showTitle = activeShow?.name?.trim().orEmpty()

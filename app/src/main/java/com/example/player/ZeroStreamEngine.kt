@@ -166,6 +166,7 @@ class ZeroStreamEngine(
     private var lastObservedBufferedMs: Long = -1L
     private var lastPlaybackAdvanceElapsedMs: Long = 0L
     private var lastBufferAdvanceElapsedMs: Long = 0L
+    private val lastNetworkBytesElapsedMs = java.util.concurrent.atomic.AtomicLong(0L)
     private var isWatchdogActive = false
     @androidx.annotation.VisibleForTesting
     internal var channelOpenElapsedMs: Long = 0L
@@ -359,9 +360,81 @@ class ZeroStreamEngine(
             .setInitialBitrateEstimate(if (isVodContent) 20_000_000L else 6_000_000L)
             .build()
 
+        val byteProgressListener = object : androidx.media3.datasource.TransferListener {
+            override fun onTransferInitializing(
+                source: DataSource,
+                dataSpec: androidx.media3.datasource.DataSpec,
+                isNetwork: Boolean
+            ) = Unit
+
+            override fun onTransferStart(
+                source: DataSource,
+                dataSpec: androidx.media3.datasource.DataSpec,
+                isNetwork: Boolean
+            ) {
+                if (isNetwork) {
+                    lastNetworkBytesElapsedMs.set(SystemClock.elapsedRealtime())
+                }
+            }
+
+            override fun onBytesTransferred(
+                source: DataSource,
+                dataSpec: androidx.media3.datasource.DataSpec,
+                isNetwork: Boolean,
+                bytesTransferred: Int
+            ) {
+                if (isNetwork && bytesTransferred > 0) {
+                    lastNetworkBytesElapsedMs.set(SystemClock.elapsedRealtime())
+                }
+            }
+
+            override fun onTransferEnd(
+                source: DataSource,
+                dataSpec: androidx.media3.datasource.DataSpec,
+                isNetwork: Boolean
+            ) = Unit
+        }
+
         val httpFactory = OkHttpDataSource.Factory(okHttp)
             .setUserAgent(userAgent)
-            .setTransferListener(bandwidthMeter)
+            .setTransferListener(object : androidx.media3.datasource.TransferListener {
+                override fun onTransferInitializing(
+                    source: DataSource,
+                    dataSpec: androidx.media3.datasource.DataSpec,
+                    isNetwork: Boolean
+                ) {
+                    bandwidthMeter.onTransferInitializing(source, dataSpec, isNetwork)
+                    byteProgressListener.onTransferInitializing(source, dataSpec, isNetwork)
+                }
+
+                override fun onTransferStart(
+                    source: DataSource,
+                    dataSpec: androidx.media3.datasource.DataSpec,
+                    isNetwork: Boolean
+                ) {
+                    bandwidthMeter.onTransferStart(source, dataSpec, isNetwork)
+                    byteProgressListener.onTransferStart(source, dataSpec, isNetwork)
+                }
+
+                override fun onBytesTransferred(
+                    source: DataSource,
+                    dataSpec: androidx.media3.datasource.DataSpec,
+                    isNetwork: Boolean,
+                    bytesTransferred: Int
+                ) {
+                    bandwidthMeter.onBytesTransferred(source, dataSpec, isNetwork, bytesTransferred)
+                    byteProgressListener.onBytesTransferred(source, dataSpec, isNetwork, bytesTransferred)
+                }
+
+                override fun onTransferEnd(
+                    source: DataSource,
+                    dataSpec: androidx.media3.datasource.DataSpec,
+                    isNetwork: Boolean
+                ) {
+                    bandwidthMeter.onTransferEnd(source, dataSpec, isNetwork)
+                    byteProgressListener.onTransferEnd(source, dataSpec, isNetwork)
+                }
+            })
 
         if (cleanHeaders.isNotEmpty()) {
             httpFactory.setDefaultRequestProperties(cleanHeaders)
@@ -1237,6 +1310,7 @@ class ZeroStreamEngine(
         lastObservedBufferedMs = -1L
         lastPlaybackAdvanceElapsedMs = now
         lastBufferAdvanceElapsedMs = now
+        lastNetworkBytesElapsedMs.set(0L)
         player?.let { exo ->
             val mediaSource = createConfiguredMediaSource(mediaItem)
             if (startPositionMs > 0L) {
@@ -1420,6 +1494,14 @@ class ZeroStreamEngine(
 
         when (exo.playbackState) {
             Player.STATE_BUFFERING -> {
+                val lastNetMs = lastNetworkBytesElapsedMs.get()
+                val activelyDownloadingFirstSegment = !hasOpenedCurrentChannel &&
+                    lastNetMs >= channelOpenElapsedMs &&
+                    (now - lastNetMs) < DEAD_BUFFERING_STALL_MS &&
+                    (now - channelOpenElapsedMs) < MAX_OPEN_BYTE_FLOW_WAIT_MS
+                if (activelyDownloadingFirstSegment) {
+                    return
+                }
                 // Dead socket / hung segment (including position 0 after connect/reconnect)
                 if ((playStalledMs >= DEAD_BUFFERING_STALL_MS && bufStalledMs >= DEAD_BUFFERING_STALL_MS) ||
                     playStalledMs >= MAX_BUFFERING_STALL_MS
@@ -1585,6 +1667,7 @@ class ZeroStreamEngine(
         private const val WATCHDOG_INTERVAL_MS = 400L
         private const val MIN_WATCHDOG_REFRESH_GAP_MS = 1_500L
         internal const val CHANNEL_OPEN_GRACE_PERIOD_MS = 5_000L
+        private const val MAX_OPEN_BYTE_FLOW_WAIT_MS = 12_000L
         private const val DEAD_BUFFERING_STALL_MS = 2_000L
         private const val MAX_BUFFERING_STALL_MS = 3_500L
         private const val READY_FREEZE_STALL_MS = 2_000L

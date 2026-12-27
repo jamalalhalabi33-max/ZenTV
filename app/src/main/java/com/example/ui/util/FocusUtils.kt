@@ -355,17 +355,33 @@ object FocusUtils {
 
     /**
      * Returns [views] ordered strictly by visual screen position from left to right.
-     * Uses measured X coordinates when available and falls back to layout direction so
-     * pressing DPAD_LEFT always moves visually left and DPAD_RIGHT visually right in both LTR and RTL.
+     * Uses real on-screen X coordinates (or parent-relative left) when laid out and falls back
+     * to layout direction so pressing DPAD_LEFT always moves visually left and DPAD_RIGHT visually
+     * right in both LTR and RTL.
      */
     fun resolveVisualLeftToRight(views: List<View>): List<View> {
         if (views.size <= 1) return views
-        val hasMeasuredPositions = views.all { it.width > 0 } &&
-            views.map { it.left }.distinct().size > 1
-        if (hasMeasuredPositions) return views.sortedBy { it.left }
+        val allLaidOut = views.all { it.width > 0 }
+        if (allLaidOut) {
+            val screenXs = views.map { v ->
+                val loc = IntArray(2)
+                v.getLocationOnScreen(loc)
+                loc[0]
+            }
+            if (screenXs.distinct().size > 1) {
+                return views.zip(screenXs).sortedBy { it.second }.map { it.first }
+            }
+            if (views.map { it.left }.distinct().size > 1) {
+                return views.sortedBy { it.left }
+            }
+        }
         val sample = views.first()
-        val isRtl = sample.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
-            sample.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val isRtl = if (sample.isAttachedToWindow) {
+            sample.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        } else {
+            sample.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
+                sample.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        }
         return if (isRtl) views.reversed() else views
     }
 
@@ -380,18 +396,31 @@ object FocusUtils {
         val ordered = resolveVisualLeftToRight(active)
         for (i in ordered.indices) {
             val v = ordered[i]
-            v.nextFocusLeftId = if (i > 0) ordered[i - 1].id else if (clampEdges) v.id else View.NO_ID
-            v.nextFocusRightId = if (i < ordered.lastIndex) ordered[i + 1].id else if (clampEdges) v.id else View.NO_ID
+            val targetLeft = if (i > 0) ordered[i - 1].id else if (clampEdges) v.id else View.NO_ID
+            val targetRight = if (i < ordered.lastIndex) ordered[i + 1].id else if (clampEdges) v.id else View.NO_ID
+            if (v.nextFocusLeftId != targetLeft) v.nextFocusLeftId = targetLeft
+            if (v.nextFocusRightId != targetRight) v.nextFocusRightId = targetRight
         }
     }
 
     /**
-     * Applies visual horizontal focus wiring immediately and re-verifies once laid out
-     * so real on-screen coordinates guarantee zero D-pad inversion.
+     * Applies visual horizontal focus wiring immediately, after post, and on every layout change
+     * so real on-screen coordinates guarantee zero D-pad inversion after dialog measure/IME resize.
      */
     fun attachVisualHorizontalRow(vararg views: View, clampEdges: Boolean = true) {
         val list = views.toList()
         wireVisualHorizontalRow(list, clampEdges)
-        list.firstOrNull()?.post { wireVisualHorizontalRow(list, clampEdges) }
+        val first = list.firstOrNull() ?: return
+        first.post { wireVisualHorizontalRow(list, clampEdges) }
+        val host = (first.parent as? View) ?: first
+        val prev = host.getTag(com.example.R.id.tag_focus_row_listener) as? View.OnLayoutChangeListener
+        if (prev != null) {
+            host.removeOnLayoutChangeListener(prev)
+        }
+        val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            wireVisualHorizontalRow(list, clampEdges)
+        }
+        host.setTag(com.example.R.id.tag_focus_row_listener, listener)
+        host.addOnLayoutChangeListener(listener)
     }
 }

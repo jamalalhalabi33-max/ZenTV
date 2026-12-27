@@ -65,13 +65,31 @@ class AddStalkerPortalDialog(
         FocusUtils.attachVisualHorizontalRow(etMac, etName)
         FocusUtils.attachVisualHorizontalRow(btnCancel, btnSave)
 
-        wireFieldNavigation(etUrl, upTarget = btnSave, downTarget = etMac) {
-            etMac.requestFocus()
+        wireFieldNavigation(
+            field = etUrl,
+            upTarget = btnSave,
+            downTarget = etMac,
+            forwardTarget = etMac,
+            imeAction = EditorInfo.IME_ACTION_NEXT
+        ) {
+            focusFieldWithKeyboard(etMac)
         }
-        wireFieldNavigation(etMac, upTarget = etUrl, downTarget = etName) {
-            etName.requestFocus()
+        wireFieldNavigation(
+            field = etMac,
+            upTarget = etUrl,
+            downTarget = etName,
+            forwardTarget = etName,
+            imeAction = EditorInfo.IME_ACTION_NEXT
+        ) {
+            focusFieldWithKeyboard(etName)
         }
-        wireFieldNavigation(etName, upTarget = etMac, downTarget = btnSave) {
+        wireFieldNavigation(
+            field = etName,
+            upTarget = etMac,
+            downTarget = btnSave,
+            forwardTarget = btnSave,
+            imeAction = EditorInfo.IME_ACTION_DONE
+        ) {
             hideKeyboard(etName)
             btnSave.requestFocus()
         }
@@ -171,26 +189,47 @@ class AddStalkerPortalDialog(
         }
     }
 
+    private fun focusFieldWithKeyboard(target: EditText) {
+        target.requestFocus()
+        target.setSelection(target.text?.length ?: 0)
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
+    }
+
     private fun wireFieldNavigation(
         field: EditText,
         upTarget: View,
         downTarget: View,
+        forwardTarget: View,
+        imeAction: Int,
         onImeDoneOrNext: () -> Unit
     ) {
+        field.nextFocusUpId = upTarget.id
+        field.nextFocusDownId = downTarget.id
+        field.nextFocusForwardId = forwardTarget.id
+        field.imeOptions = imeAction or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         field.setOnEditorActionListener { _, actionId, event ->
             val isAction = actionId == EditorInfo.IME_ACTION_NEXT ||
                 actionId == EditorInfo.IME_ACTION_DONE ||
                 actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_SEND ||
+                actionId == EditorInfo.IME_ACTION_SEARCH ||
                 (event != null && event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_ENTER)
             if (isAction) {
                 onImeDoneOrNext()
                 true
             } else {
-                false
+                event != null && event.action == KeyEvent.ACTION_UP && event.keyCode == KeyEvent.KEYCODE_ENTER
             }
         }
 
         field.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == KeyEvent.KEYCODE_ENTER) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    onImeDoneOrNext()
+                }
+                return@setOnKeyListener true
+            }
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_DOWN -> {

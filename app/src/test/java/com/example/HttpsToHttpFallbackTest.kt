@@ -129,9 +129,123 @@ class HttpsToHttpFallbackTest {
         assertTrue(HttpsToHttpFallbackInterceptor.shouldFallbackToHttp(SSLHandshakeException("Handshake failed")))
         assertTrue(HttpsToHttpFallbackInterceptor.shouldFallbackToHttp(SocketTimeoutException("failed to connect to host/1.2.3.4 (port 443)")))
         assertTrue(HttpsToHttpFallbackInterceptor.shouldFallbackToHttp(IOException("wrap", ConnectException("refused"))))
+        // OkHttp withConnectTimeout() throws bare SocketTimeoutException("timeout") within connect window
+        assertTrue(
+            HttpsToHttpFallbackInterceptor.shouldFallbackToHttp(
+                SocketTimeoutException("timeout"),
+                elapsedMs = 1_820L,
+                connectWindowMs = 3_000L
+            )
+        )
+        assertTrue(
+            HttpsToHttpFallbackInterceptor.shouldFallbackToHttp(
+                SocketTimeoutException(""),
+                elapsedMs = 1_500L,
+                connectWindowMs = 3_000L
+            )
+        )
 
         assertFalse(HttpsToHttpFallbackInterceptor.shouldFallbackToHttp(SocketTimeoutException("Read timed out")))
+        assertFalse(
+            HttpsToHttpFallbackInterceptor.shouldFallbackToHttp(
+                SocketTimeoutException("timeout"),
+                elapsedMs = 15_000L,
+                connectWindowMs = 3_000L
+            )
+        )
         assertFalse(HttpsToHttpFallbackInterceptor.shouldFallbackToHttp(IOException("stream reset")))
+    }
+
+    @Test
+    fun fallsBackToHttpOnFastHttpsConnectTimeoutWindow() {
+        val nowMs = AtomicLong(1_000_000L)
+        val httpsCalls = AtomicInteger(0)
+        val httpCalls = AtomicInteger(0)
+        val interceptor = HttpsToHttpFallbackInterceptor(
+            clockMs = { nowMs.get() },
+            triggerPort = 443,
+            fallbackPort = 80,
+            fastHttpsConnectTimeoutMs = 1_800,
+            cacheTtlMs = 60_000L
+        )
+        val client = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .addInterceptor(interceptor)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.url.isHttps) {
+                    httpsCalls.incrementAndGet()
+                    assertEquals(1_800, chain.connectTimeoutMillis())
+                    nowMs.addAndGet(1_810L)
+                    throw SocketTimeoutException("timeout")
+                } else {
+                    httpCalls.incrementAndGet()
+                    okhttp3.Response.Builder()
+                        .request(req)
+                        .protocol(okhttp3.Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(okhttp3.ResponseBody.create(null, "#EXTM3U\n"))
+                        .build()
+                }
+            }
+            .build()
+
+        val req = Request.Builder()
+            .url("https://edge02.cdn.omxx.net/live/ar/qa/bein/bein_sport_1_fhd/index.m3u8")
+            .build()
+        client.newCall(req).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertEquals("http", resp.request.url.scheme)
+        }
+        // Second call uses cached HTTP downgrade without touching dead HTTPS port 443
+        client.newCall(req).execute().use { resp ->
+            assertEquals(200, resp.code)
+            assertEquals("http", resp.request.url.scheme)
+        }
+        assertEquals(1, httpsCalls.get())
+        assertEquals(2, httpCalls.get())
+    }
+
+    @Test
+    fun doesNotFallbackOnSlowReadTimeoutOutsideConnectWindow() {
+        val nowMs = AtomicLong(2_000_000L)
+        val httpCalls = AtomicInteger(0)
+        val interceptor = HttpsToHttpFallbackInterceptor(
+            clockMs = { nowMs.get() },
+            triggerPort = 443,
+            fallbackPort = 80,
+            fastHttpsConnectTimeoutMs = 1_800
+        )
+        val client = OkHttpClient.Builder()
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .addInterceptor(interceptor)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.url.isHttps) {
+                    nowMs.addAndGet(15_000L)
+                    throw SocketTimeoutException("timeout")
+                } else {
+                    httpCalls.incrementAndGet()
+                    throw IOException("should not fallback on read timeout")
+                }
+            }
+            .build()
+
+        val req = Request.Builder()
+            .url("https://healthy-tls.example.com/live/stream/index.m3u8")
+            .build()
+        var threw = false
+        try {
+            client.newCall(req).execute().close()
+        } catch (_: SocketTimeoutException) {
+            threw = true
+        }
+        assertTrue(threw)
+        assertEquals(0, httpCalls.get())
+        assertFalse(HttpsToHttpFallbackInterceptor.isHostDowngraded("healthy-tls.example.com"))
     }
 
     @Test

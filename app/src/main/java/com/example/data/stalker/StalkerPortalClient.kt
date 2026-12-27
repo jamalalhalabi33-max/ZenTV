@@ -1790,6 +1790,60 @@ class StalkerPortalClient(
             return match == null || match.groupValues[1].trim().isBlank()
         }
 
+        /**
+         * Strips `play_token` and `token` query parameters from Stalker `/play/live.php`,
+         * `/play/movie.php`, and `/play/series.php` URLs while preserving `mac`, `stream`,
+         * `type` (`movie`/`series`), and all other non-token parameters untouched.
+         * For live `/play/live.php` URLs with [preferLiveM3u8] = true, also switches
+         * `extension=ts` (or missing/empty extension) to `extension=m3u8`.
+         */
+        fun toTokenlessPlayUrl(
+            url: String,
+            mediaType: StalkerMediaType? = null,
+            preferLiveM3u8: Boolean = true
+        ): String {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty() || !isPlayPhpEndpoint(trimmed)) return trimmed
+            val qIdx = trimmed.indexOf('?')
+            if (qIdx < 0) return trimmed
+            val base = trimmed.substring(0, qIdx)
+            val rawQuery = trimmed.substring(qIdx + 1).substringBefore('#')
+            val fragment = if (trimmed.contains('#')) "#" + trimmed.substringAfter('#') else ""
+
+            val queryMap = LinkedHashMap<String, String>()
+            if (rawQuery.isNotBlank()) {
+                for (pair in rawQuery.split('&')) {
+                    if (pair.isBlank()) continue
+                    val eq = pair.indexOf('=')
+                    val k = if (eq >= 0) pair.substring(0, eq).trim() else pair.trim()
+                    val v = if (eq >= 0) pair.substring(eq + 1).trim() else ""
+                    if (k.isEmpty()) continue
+                    if (k.equals("play_token", ignoreCase = true) || k.equals("token", ignoreCase = true)) {
+                        continue
+                    }
+                    queryMap[k] = v
+                }
+            }
+
+            val lowerBase = base.lowercase()
+            val isLivePlay = lowerBase.contains("/play/live.php") || mediaType == StalkerMediaType.ITV
+            if (isLivePlay && preferLiveM3u8) {
+                val curExt = queryMap["extension"]?.lowercase().orEmpty()
+                if (curExt.isBlank() || curExt == "null" || curExt == "undefined" || curExt == "hls" || curExt == "ts") {
+                    queryMap["extension"] = "m3u8"
+                }
+            }
+
+            val rebuiltQuery = queryMap.entries.joinToString("&") { (k, v) ->
+                if (k.equals("mac", ignoreCase = true)) {
+                    "$k=$v"
+                } else {
+                    "$k=${v.replace(" ", "%20")}"
+                }
+            }
+            return if (rebuiltQuery.isNotEmpty()) "$base?$rebuiltQuery$fragment" else "$base$fragment"
+        }
+
         fun repairPlayEndpointUrl(
             url: String,
             macAddress: String,
@@ -3477,12 +3531,20 @@ class StalkerPortalClient(
         forceSessionRefresh: Boolean = false,
         avoidStaleUrl: String? = null,
         preferLiveM3u8: Boolean = true,
+        tokenlessMode: Boolean = false,
         onSessionUpdated: ((HandshakeResult) -> Unit)? = null
     ): Pair<StalkerPortal, String?> {
         var current = portal
         val rawCmd = item.cmd.takeUnless { it.equals("null", ignoreCase = true) }?.trim().orEmpty()
         val rawParentCmd = item.parentCmd.takeUnless { it.equals("null", ignoreCase = true) }?.trim().orEmpty()
         val effectiveCmd = rawCmd.ifBlank { rawParentCmd }
+        if (tokenlessMode && effectiveCmd.isNotBlank()) {
+            val decoded = tryDecodeBase64Command(effectiveCmd) ?: effectiveCmd
+            val cleaned = cleanCommandPrefix(decoded)
+            if (isPlayPhpEndpoint(cleaned) && isValidPlayableUrl(cleaned) && !isLoopbackUrl(cleaned)) {
+                return current to toTokenlessPlayUrl(cleaned, item.mediaType, preferLiveM3u8 = preferLiveM3u8)
+            }
+        }
         val resolvedStreamId = item.streamId.ifBlank {
             extractStreamIdFromText(effectiveCmd)
                 .ifBlank { extractStreamIdFromText(item.id) }
@@ -3552,7 +3614,7 @@ class StalkerPortalClient(
                 )
                 current = u
                 refreshedOnce = true
-                if (resolved != null && isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl)) {
+                if (resolved != null && !tokenlessMode && isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl)) {
                     val refreshedPortal = runCatching {
                         refreshSession(current, onSessionUpdated, forceNewHandshake = true)
                     }.getOrDefault(current)
@@ -3575,6 +3637,9 @@ class StalkerPortalClient(
                     if (freshResolved != null) resolved = freshResolved
                 }
                 if (resolved != null) {
+                    if (tokenlessMode) {
+                        return current to toTokenlessPlayUrl(resolved, StalkerMediaType.ITV, preferLiveM3u8 = preferLiveM3u8)
+                    }
                     if (!needsPlayToken(resolved)) {
                         return current to resolved
                     } else if (fallbackCandidateUrl == null) {
@@ -3604,7 +3669,9 @@ class StalkerPortalClient(
                     onSessionUpdated = onSessionUpdated
                 )
                 current = u
-                if (resolved != null && !needsPlayToken(resolved)) {
+                if (resolved != null && tokenlessMode) {
+                    return current to toTokenlessPlayUrl(resolved, StalkerMediaType.ITV, preferLiveM3u8 = preferLiveM3u8)
+                } else if (resolved != null && !needsPlayToken(resolved)) {
                     return current to resolved
                 } else if (resolved != null && fallbackCandidateUrl == null) {
                     fallbackCandidateUrl = resolved
@@ -3612,7 +3679,11 @@ class StalkerPortalClient(
             }
 
             if (fallbackCandidateUrl != null) {
-                return current to fallbackCandidateUrl
+                return current to if (tokenlessMode) {
+                    toTokenlessPlayUrl(fallbackCandidateUrl, StalkerMediaType.ITV, preferLiveM3u8 = preferLiveM3u8)
+                } else {
+                    fallbackCandidateUrl
+                }
             }
 
             // Final fallback: direct playable stream URL embedded directly in channel cmd
@@ -3620,7 +3691,7 @@ class StalkerPortalClient(
                 val decoded = tryDecodeBase64Command(effectiveCmd) ?: effectiveCmd
                 val direct = cleanCommandPrefix(decoded)
                 if (isValidPlayableUrl(direct) && !isLoopbackUrl(direct)) {
-                    return current to repairPlayEndpointUrl(
+                    val repaired = repairPlayEndpointUrl(
                         url = direct,
                         macAddress = current.macAddress,
                         mediaType = StalkerMediaType.ITV,
@@ -3628,6 +3699,11 @@ class StalkerPortalClient(
                         fallbackExtension = resolvedExt,
                         preferLiveM3u8 = preferLiveM3u8
                     )
+                    return current to if (tokenlessMode) {
+                        toTokenlessPlayUrl(repaired, StalkerMediaType.ITV, preferLiveM3u8 = preferLiveM3u8)
+                    } else {
+                        repaired
+                    }
                 }
             }
             return current to null
@@ -3717,6 +3793,9 @@ class StalkerPortalClient(
                     resolvedInput = rawResolved
                 )
                 if (resolved != null) {
+                    if (tokenlessMode) {
+                        return current to toTokenlessPlayUrl(resolved, item.mediaType, preferLiveM3u8 = false)
+                    }
                     if (!needsPlayToken(resolved) && (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl))) {
                         return current to resolved
                     } else if (fallbackCandidateUrl == null) {
@@ -3788,6 +3867,9 @@ class StalkerPortalClient(
                         resolvedInput = rawResolved
                     )
                     if (resolved != null) {
+                        if (tokenlessMode) {
+                            return current to toTokenlessPlayUrl(resolved, item.mediaType, preferLiveM3u8 = false)
+                        }
                         if (!needsPlayToken(resolved) && (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl))) {
                             return current to resolved
                         } else if (fallbackCandidateUrl == null) {
@@ -3872,6 +3954,9 @@ class StalkerPortalClient(
                     resolvedInput = rawResolved
                 )
                 if (resolved != null) {
+                    if (tokenlessMode) {
+                        return current to toTokenlessPlayUrl(resolved, item.mediaType, preferLiveM3u8 = false)
+                    }
                     if (!needsPlayToken(resolved) && (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl))) {
                         return current to resolved
                     } else if (fallbackCandidateUrl == null) {
@@ -3882,7 +3967,11 @@ class StalkerPortalClient(
         }
 
         if (fallbackCandidateUrl != null) {
-            return current to fallbackCandidateUrl
+            return current to if (tokenlessMode) {
+                toTokenlessPlayUrl(fallbackCandidateUrl, item.mediaType, preferLiveM3u8 = false)
+            } else {
+                fallbackCandidateUrl
+            }
         }
 
         // Final fallback: direct playable URL already present in cmd
@@ -3890,7 +3979,7 @@ class StalkerPortalClient(
             val decoded = tryDecodeBase64Command(effectiveCmd) ?: effectiveCmd
             val direct = cleanCommandPrefix(decoded)
             if (isValidPlayableUrl(direct) && !isLoopbackUrl(direct)) {
-                return current to repairPlayEndpointUrl(
+                val repaired = repairPlayEndpointUrl(
                     url = direct,
                     macAddress = current.macAddress,
                     mediaType = item.mediaType,
@@ -3898,6 +3987,11 @@ class StalkerPortalClient(
                     fallbackExtension = resolvedExt,
                     preferLiveM3u8 = false
                 )
+                return current to if (tokenlessMode) {
+                    toTokenlessPlayUrl(repaired, item.mediaType, preferLiveM3u8 = false)
+                } else {
+                    repaired
+                }
             }
         }
 

@@ -245,7 +245,12 @@ class PlayerActivity : AppCompatActivity() {
         activeStalkerContext = StalkerPlaybackContext.fromJsonString(
             targetIntent?.getStringExtra(EXTRA_STALKER_CONTEXT)
         )
-        val nextProxySessionId = activeStalkerContext?.proxySessionId
+        val tokenHandlingEnabled = PlayerUiSettingsManager(applicationContext).isTokenHandlingEnabled()
+        val rawProxySessionId = activeStalkerContext?.proxySessionId
+        val nextProxySessionId = if (tokenHandlingEnabled) rawProxySessionId else null
+        if (!tokenHandlingEnabled && rawProxySessionId != null) {
+            StalkerHlsProxyManager.stopSession(rawProxySessionId)
+        }
         if (activeProxySessionId != null && activeProxySessionId != nextProxySessionId) {
             StalkerHlsProxyManager.stopSession(activeProxySessionId)
         }
@@ -629,11 +634,32 @@ class PlayerActivity : AppCompatActivity() {
                 container.addView(it)
             }
 
+            val uiMgr = PlayerUiSettingsManager(applicationContext)
+            val tokenlessEnabled = uiMgr.isTokenlessPlaybackEnabled()
+            val tokenHandlingEnabled = uiMgr.isTokenHandlingEnabled()
+            val effectiveVodUri = if (tokenlessEnabled) {
+                Uri.parse(
+                    StalkerPortalClient.toTokenlessPlayUrl(
+                        streamUri.toString(),
+                        preferLiveM3u8 = false
+                    )
+                )
+            } else {
+                streamUri
+            }
+            val effectiveVodHeaders = if (tokenlessEnabled) {
+                headers.filterNot { it.key.equals("Authorization", ignoreCase = true) }
+            } else {
+                headers
+            }
+            activeStreamUri = effectiveVodUri
+            activeHeaders = effectiveVodHeaders
+
             val controller = prevController ?: run {
                 val hudView = layoutInflater.inflate(R.layout.view_vod_controller, container, false)
                 container.addView(hudView)
                 val titleDisplay = activeTitle.ifBlank {
-                    streamUri.lastPathSegment ?: getString(R.string.app_name)
+                    effectiveVodUri.lastPathSegment ?: getString(R.string.app_name)
                 }
                 VodPlayerUiController(
                     activity = this,
@@ -642,20 +668,21 @@ class PlayerActivity : AppCompatActivity() {
                     controllerRoot = hudView,
                     aiSubtitleView = subOverlay,
                     streamTitle = titleDisplay,
-                    streamUri = streamUri,
-                    headers = headers,
+                    streamUri = effectiveVodUri,
+                    headers = effectiveVodHeaders,
                     externalSubtitleUrl = activeExternalSubUrl,
                     onClosePlayer = { closeAndFinishPlayer() }
                 ).also { vodUiController = it }
             }
 
-            val rawStreamStr = streamUri.toString()
-            val canRefreshToken = activeStalkerContext != null || StalkerPortalClient.isPlayPhpEndpoint(rawStreamStr)
+            val rawStreamStr = effectiveVodUri.toString()
+            val canRefreshToken = tokenHandlingEnabled &&
+                (activeStalkerContext != null || StalkerPortalClient.isPlayPhpEndpoint(rawStreamStr))
             val engine = VodExoPlayerEngine(
                 context = this,
-                extraHeaders = headers,
+                extraHeaders = effectiveVodHeaders,
                 liveCueBuffer = sharedLiveCueBuffer,
-                initialStreamUri = streamUri,
+                initialStreamUri = effectiveVodUri,
                 tokenRefresher = if (canRefreshToken) {
                     { failedUri, _ -> refreshVodTokenSync(failedUri.toString()) }
                 } else {
@@ -685,7 +712,7 @@ class PlayerActivity : AppCompatActivity() {
             controller.updatePlayerView(pv)
             controller.attachEngine(engine)
 
-            val mediaItem = engine.buildMediaItem(streamUri, activeExternalSubUrl)
+            val mediaItem = engine.buildMediaItem(effectiveVodUri, activeExternalSubUrl)
             engine.playStream(mediaItem, startPositionMs)
         } catch (_: Throwable) {
             // Silently ignored — no error popups or crashes
@@ -844,10 +871,39 @@ class PlayerActivity : AppCompatActivity() {
             val initialCookies = StalkerPortalClient.getSessionCookiesForHost(portalHost)
 
             val uiSettingsMgr = PlayerUiSettingsManager(applicationContext)
+            val tokenlessEnabled = uiSettingsMgr.isTokenlessPlaybackEnabled()
+            val tokenHandlingEnabled = uiSettingsMgr.isTokenHandlingEnabled()
+            val effectiveLiveUri = if (tokenlessEnabled) {
+                Uri.parse(
+                    StalkerPortalClient.toTokenlessPlayUrl(
+                        streamUri.toString(),
+                        mediaType = com.example.data.stalker.StalkerMediaType.ITV,
+                        preferLiveM3u8 = forceLiveM3u8Playback || uiSettingsMgr.isFullHlsModeEnabled()
+                    )
+                )
+            } else {
+                streamUri
+            }
+            val effectiveLiveHeaders = if (tokenlessEnabled) {
+                headers.filterNot { it.key.equals("Authorization", ignoreCase = true) }
+            } else {
+                headers
+            }
+            activeStreamUri = effectiveLiveUri
+            activeHeaders = effectiveLiveHeaders
+            if (tokenlessEnabled) {
+                fallbackLiveTsUrl = null
+                activeUpstreamUrl = effectiveLiveUri.toString()
+            }
+            val effectiveEngineSettings = if (tokenHandlingEnabled) {
+                settings
+            } else {
+                settings.copy(zeroRefreshEngine = false)
+            }
             val engine = ZeroStreamEngine(
                 context = this,
-                settings = settings,
-                extraHeaders = headers,
+                settings = effectiveEngineSettings,
+                extraHeaders = effectiveLiveHeaders,
                 isVodContent = false,
                 forceSoftwareAudio = forceSoftwareAudio,
                 forceStereoPcm = forceStereoPcm,
@@ -857,8 +913,8 @@ class PlayerActivity : AppCompatActivity() {
                     if (!isFinishing && !isDestroyed && recoveryTier < 2) {
                         Log.i(tag, "Live TV audio software fallback (${req.reason}) -> swAudio=${req.forceSoftwareAudio}, stereo=${req.forceStereoPcm}")
                         startLiveTvPlayback(
-                            streamUri = activeStreamUri ?: streamUri,
-                            headers = activeHeaders.ifEmpty { headers },
+                            streamUri = activeStreamUri ?: effectiveLiveUri,
+                            headers = activeHeaders.ifEmpty { effectiveLiveHeaders },
                             forceSoftwareAudio = req.forceSoftwareAudio,
                             forceStereoPcm = req.forceStereoPcm,
                             recoveryTier = recoveryTier + 1
@@ -866,8 +922,8 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 },
                 portalHost = portalHost,
-                initialSessionCookies = initialCookies,
-                onRefreshLiveSource = if (stalkerCtx != null) {
+                initialSessionCookies = if (tokenHandlingEnabled) initialCookies else emptyMap(),
+                onRefreshLiveSource = if (tokenHandlingEnabled && stalkerCtx != null) {
                     {
                         val currentCtx = activeStalkerContext ?: stalkerCtx
                         val staleUrl = activeUpstreamUrl
@@ -908,7 +964,7 @@ class PlayerActivity : AppCompatActivity() {
                                     streamUrl = freshUrl,
                                     includeLiveSessionAuth = true
                                 )
-                                val finalUrl = if (preferM3u8) {
+                                val finalUrl = if (preferM3u8 && !LiveHlsUrlResolver.isProbablyHlsUrl(freshUrl)) {
                                     LiveHlsUrlResolver.resolveWithTsFallback(
                                         originalUrl = freshUrl,
                                         headers = seedHeaders,
@@ -1083,7 +1139,7 @@ class PlayerActivity : AppCompatActivity() {
             })
 
             scheduleLiveChannelOpenTimeout()
-            val mediaItem = engine.buildMediaItem(streamUri)
+            val mediaItem = engine.buildMediaItem(effectiveLiveUri)
             engine.playStream(mediaItem)
         } catch (_: Throwable) {
             // Silently ignored — no error popups or crashes
@@ -1642,7 +1698,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     companion object {
-        const val CHANNEL_OPEN_TIMEOUT_MS = 7_500L
+        const val CHANNEL_OPEN_TIMEOUT_MS = 15_000L
         const val EXTRA_CHANNEL_OPEN_DEADLINE_ELAPSED_MS = "extra_channel_open_deadline_elapsed_ms"
         const val EXTRA_IS_VOD = "extra_is_vod"
         const val EXTRA_TITLE = "extra_title"

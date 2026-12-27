@@ -7,18 +7,19 @@
     android:background="@drawable/bg_starter_tab_card"
     android:clickable="true"
     android:focusable="true"
+    android:focusableInTouchMode="false"
     android:gravity="center_vertical"
-    android:minHeight="52dp"
+    android:minHeight="42dp"
     android:orientation="horizontal"
-    android:paddingStart="14dp"
-    android:paddingTop="10dp"
-    android:paddingEnd="14dp"
-    android:paddingBottom="10dp">
+    android:paddingStart="12dp"
+    android:paddingTop="7dp"
+    android:paddingEnd="12dp"
+    android:paddingBottom="7dp">
 
     <ImageView
         android:id="@+id/iv_bein_cat_star"
-        android:layout_width="18dp"
-        android:layout_height="18dp"
+        android:layout_width="16dp"
+        android:layout_height="16dp"
         android:contentDescription="@null"
         android:src="@drawable/ic_star_filled"
         android:tint="@color/zen_gold"
@@ -27,37 +28,37 @@
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="12dp"
+        android:layout_marginStart="10dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
         <TextView
             android:id="@+id/tv_bein_cat_name"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:ellipsize="end"
             android:fontFamily="@font/space_grotesk"
             android:maxLines="1"
             android:textColor="@color/zen_text_primary"
-            android:textSize="13.5sp"
+            android:textSize="12.5sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tv_bein_cat_sub"
-            android:layout_width="wrap_content"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="1dp"
             android:ellipsize="end"
             android:fontFamily="@font/space_grotesk"
             android:maxLines="1"
             android:textColor="@color/zen_text_muted"
-            android:textSize="11sp" />
+            android:textSize="10.5sp" />
     </LinearLayout>
 
     <ImageView
         android:id="@+id/iv_bein_cat_check"
-        android:layout_width="20dp"
-        android:layout_height="20dp"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_marginStart="8dp"
         android:contentDescription="@null"
         android:src="@drawable/ic_check_circle"
         android:visibility="gone" />

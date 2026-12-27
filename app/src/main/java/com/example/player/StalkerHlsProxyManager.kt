@@ -71,6 +71,10 @@ object StalkerHlsProxyManager {
     fun isNativeEngineInitialized(): Boolean = nativeInitialized
 
     fun isEnabled(context: Context): Boolean {
+        val tokenless = runCatching {
+            com.example.data.settings.SettingsManager(context.applicationContext).isTokenlessPlaybackEnabled()
+        }.getOrDefault(false)
+        if (tokenless) return false
         val cached = enabledState
         if (cached != null) return cached
         return runCatching {
@@ -1795,7 +1799,7 @@ object StalkerHlsProxyManager {
                     streamUrl = freshUrl,
                     includeLiveSessionAuth = true
                 )
-                val effectiveUrl = if (preferM3u8) {
+                val effectiveUrl = if (preferM3u8 && !LiveHlsUrlResolver.isProbablyHlsUrl(freshUrl)) {
                     val hlsBudget = if (sess.hasServedFirstMedia.get()) {
                         2_500L
                     } else {
@@ -2463,8 +2467,8 @@ object StalkerHlsProxyManager {
 
         companion object {
             // Matching github.com/kidpoleon/stalkerhek/hls/channel.go
-            private const val OPEN_BUDGET_MS = 4_500L
-            private const val OPEN_REFRESH_CUTOFF_MS = 3_800L
+            private const val OPEN_BUDGET_MS = 10_000L
+            private const val OPEN_REFRESH_CUTOFF_MS = 8_500L
             private const val HLS_LINK_TTL_MS = 180_000L
             private const val MEDIA_LINK_TTL_MS = 45_000L
             private const val IDLE_SESSION_TIMEOUT_MS = 120_000L

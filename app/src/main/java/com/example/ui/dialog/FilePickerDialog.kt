@@ -98,10 +98,17 @@ class FilePickerDialog(
         val btnStorage: Button = view.findViewById(R.id.btn_quick_storage)
         val btnCancel: Button = view.findViewById(R.id.btn_picker_cancel)
 
-        FocusUtils.applyFocusHighlight(btnUp, scale = 1.0f, elevationDp = 2f)
-        FocusUtils.applyFocusHighlight(btnDownloads, scale = 1.0f, elevationDp = 2f)
-        FocusUtils.applyFocusHighlight(btnStorage, scale = 1.0f, elevationDp = 2f)
-        FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 2f)
+        val spec = ZenDialogSpec.of(context)
+        val pad = ZenDialogSpec.dp(context, spec.paddingDp)
+        view.setPadding(pad, pad, pad, pad)
+        view.findViewById<TextView>(R.id.tv_file_picker_title)?.textSize = spec.formTitleSizeSp
+
+        listOf(btnUp, btnDownloads, btnStorage, btnCancel).forEach { btn ->
+            FocusUtils.applyFocusHighlight(btn, scale = 1.0f, elevationDp = 0f)
+            FocusUtils.applyPressFeedback(btn, pressScale = 0.96f)
+            FocusUtils.applyDpadPressFeedback(btn, pressFactor = 0.96f)
+        }
+        FocusUtils.attachVisualHorizontalRow(btnUp, btnDownloads, btnStorage)
 
         btnCancel.setOnClickListener {
             handleCancel()

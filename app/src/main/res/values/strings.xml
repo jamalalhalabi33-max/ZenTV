@@ -88,12 +88,13 @@
     <string name="setting_full_hls_mode_on">On</string>
     <string name="setting_full_hls_mode_off">Off</string>
     <string name="setting_stalkerhek_title">Stalkerhek</string>
+    <string name="setting_tokenless_playback_title">Tokenless playback</string>
     <string name="matches_source_dialog_title">Match source</string>
     <string name="match_source_default_name">Default</string>
-    <string name="match_source_bein_name">beIN SPORTS</string>
-    <string name="match_source_bein_subtitle">beIN SPORTS 1–9 schedule</string>
+    <string name="match_source_bein_name">beIN Sports</string>
+    <string name="match_source_bein_subtitle">beIN Sports Schedule</string>
     <string name="match_source_default_subtitle">Standard match schedule</string>
-    <string name="bein_pick_category_header">Pick the Favorites category with beIN 1–9</string>
+    <string name="bein_pick_category_header">Pick the Favorites category</string>
     <string name="bein_pick_category_empty">No favorite categories yet. Save your beIN category from Home first.</string>
     <string name="fav_color_custom_hex">Custom Hex Color</string>
     <string name="fav_hex_dialog_title">Custom Hex Color</string>

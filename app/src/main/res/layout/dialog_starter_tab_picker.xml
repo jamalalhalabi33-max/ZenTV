@@ -1,63 +1,60 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
-    android:layout_width="480dp"
+    android:id="@+id/ll_dialog_starter_tab_content"
+    android:layout_width="500dp"
     android:layout_height="wrap_content"
     android:background="@drawable/bg_dialog"
     android:orientation="vertical"
-    android:paddingStart="20dp"
-    android:paddingTop="18dp"
-    android:paddingEnd="20dp"
-    android:paddingBottom="16dp">
+    android:padding="14dp">
 
     <TextView
         android:id="@+id/tv_starter_dialog_title"
-        android:layout_width="wrap_content"
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:ellipsize="end"
         android:fontFamily="@font/unbounded"
+        android:letterSpacing="-0.02"
+        android:maxLines="1"
         android:text="@string/starter_tab_dialog_title"
         android:textColor="@color/zen_gold"
-        android:textSize="17sp"
-        android:textStyle="bold" />
+        android:textSize="19sp" />
 
-    <!-- 3-COLUMN ICON GRID: HOME, FAVORITES, MATCHES -->
+    <!-- COMPACT HORIZONTAL ICON-CHIP CARDS (matches MatchesSourceDialog & AddSourceTypeDialog) -->
     <LinearLayout
         android:id="@+id/ll_starter_tab_grid"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
+        android:layout_marginTop="12dp"
         android:baselineAligned="false"
         android:orientation="horizontal">
 
         <LinearLayout
             android:id="@+id/card_starter_home"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
+            android:layout_height="56dp"
+            android:layout_marginEnd="4dp"
             android:layout_weight="1"
             android:background="@drawable/bg_starter_tab_card"
             android:clickable="true"
             android:contentDescription="@string/nav_home"
             android:focusable="true"
-            android:gravity="center"
-            android:minHeight="104dp"
-            android:orientation="vertical"
-            android:paddingStart="8dp"
-            android:paddingTop="14dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="14dp">
+            android:focusableInTouchMode="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="10dp">
 
             <FrameLayout
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:background="@drawable/bg_settings_icon_box">
+                android:id="@+id/fl_starter_home_icon_box"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:background="@drawable/bg_settings_icon_box"
+                android:padding="7dp">
 
                 <ImageView
                     android:id="@+id/iv_starter_home_icon"
-                    android:layout_width="25dp"
-                    android:layout_height="25dp"
-                    android:layout_gravity="center"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
                     android:contentDescription="@null"
                     android:scaleType="fitCenter"
                     android:src="@drawable/ic_nav_home"
@@ -67,23 +64,23 @@
 
             <TextView
                 android:id="@+id/tv_starter_home_label"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginStart="9dp"
+                android:layout_weight="1"
                 android:ellipsize="end"
                 android:fontFamily="@font/space_grotesk"
-                android:gravity="center"
                 android:maxLines="1"
                 android:text="@string/nav_home"
                 android:textColor="@color/zen_text_primary"
-                android:textSize="13sp"
+                android:textSize="13.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/card_starter_favorites"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="56dp"
             android:layout_marginStart="4dp"
             android:layout_marginEnd="4dp"
             android:layout_weight="1"
@@ -91,24 +88,22 @@
             android:clickable="true"
             android:contentDescription="@string/nav_favorites"
             android:focusable="true"
-            android:gravity="center"
-            android:minHeight="104dp"
-            android:orientation="vertical"
-            android:paddingStart="8dp"
-            android:paddingTop="14dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="14dp">
+            android:focusableInTouchMode="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="10dp">
 
             <FrameLayout
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:background="@drawable/bg_settings_icon_box">
+                android:id="@+id/fl_starter_favorites_icon_box"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:background="@drawable/bg_settings_icon_box"
+                android:padding="7dp">
 
                 <ImageView
                     android:id="@+id/iv_starter_favorites_icon"
-                    android:layout_width="25dp"
-                    android:layout_height="25dp"
-                    android:layout_gravity="center"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
                     android:contentDescription="@null"
                     android:scaleType="fitCenter"
                     android:src="@drawable/ic_nav_favorites"
@@ -118,47 +113,45 @@
 
             <TextView
                 android:id="@+id/tv_starter_favorites_label"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginStart="9dp"
+                android:layout_weight="1"
                 android:ellipsize="end"
                 android:fontFamily="@font/space_grotesk"
-                android:gravity="center"
                 android:maxLines="1"
                 android:text="@string/nav_favorites"
                 android:textColor="@color/zen_text_primary"
-                android:textSize="13sp"
+                android:textSize="13.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
         <LinearLayout
             android:id="@+id/card_starter_matches"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_height="56dp"
+            android:layout_marginStart="4dp"
             android:layout_weight="1"
             android:background="@drawable/bg_starter_tab_card"
             android:clickable="true"
             android:contentDescription="@string/nav_matches"
             android:focusable="true"
-            android:gravity="center"
-            android:minHeight="104dp"
-            android:orientation="vertical"
-            android:paddingStart="8dp"
-            android:paddingTop="14dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="14dp">
+            android:focusableInTouchMode="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="10dp">
 
             <FrameLayout
-                android:layout_width="46dp"
-                android:layout_height="46dp"
-                android:background="@drawable/bg_settings_icon_box">
+                android:id="@+id/fl_starter_matches_icon_box"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:background="@drawable/bg_settings_icon_box"
+                android:padding="7dp">
 
                 <ImageView
                     android:id="@+id/iv_starter_matches_icon"
-                    android:layout_width="25dp"
-                    android:layout_height="25dp"
-                    android:layout_gravity="center"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
                     android:contentDescription="@null"
                     android:scaleType="fitCenter"
                     android:src="@drawable/ic_nav_matches"
@@ -168,40 +161,41 @@
 
             <TextView
                 android:id="@+id/tv_starter_matches_label"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginStart="9dp"
+                android:layout_weight="1"
                 android:ellipsize="end"
                 android:fontFamily="@font/space_grotesk"
-                android:gravity="center"
                 android:maxLines="1"
                 android:text="@string/nav_matches"
                 android:textColor="@color/zen_text_primary"
-                android:textSize="13sp"
+                android:textSize="13.5sp"
                 android:textStyle="bold" />
         </LinearLayout>
 
     </LinearLayout>
 
     <LinearLayout
+        android:id="@+id/ll_starter_footer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:gravity="end">
+        android:layout_marginTop="12dp"
+        android:gravity="end|center_vertical">
 
         <Button
             android:id="@+id/btn_starter_cancel"
             android:layout_width="wrap_content"
-            android:layout_height="44dp"
+            android:layout_height="36dp"
             android:background="@drawable/bg_button_secondary"
             android:focusable="true"
             android:fontFamily="@font/space_grotesk"
-            android:minWidth="88dp"
+            android:minWidth="100dp"
             android:paddingStart="16dp"
             android:paddingEnd="16dp"
             android:text="@string/gemini_btn_cancel"
             android:textAllCaps="false"
-            android:textColor="@color/zen_text_secondary"
+            android:textColor="@color/zen_text_primary"
             android:textSize="12.5sp"
             android:textStyle="bold" />
     </LinearLayout>

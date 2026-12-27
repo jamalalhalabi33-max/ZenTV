@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <set xmlns:android="http://schemas.android.com/apk/res/android"
-    android:interpolator="@android:anim/accelerate_interpolator">
+    android:fillAfter="true"
+    android:fillBefore="true"
+    android:shareInterpolator="false">
     <translate
-        android:duration="200"
+        android:duration="185"
         android:fromYDelta="0%"
-        android:toYDelta="100%" />
+        android:interpolator="@anim/sheet_interpolator_exit"
+        android:toYDelta="32%" />
     <alpha
-        android:duration="160"
+        android:duration="150"
         android:fromAlpha="1.0"
+        android:interpolator="@android:anim/accelerate_interpolator"
         android:toAlpha="0.0" />
 </set>
