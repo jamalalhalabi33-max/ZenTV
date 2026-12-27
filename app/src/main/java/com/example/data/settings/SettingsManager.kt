@@ -65,6 +65,7 @@ class SettingsManager(private val context: Context) {
         private const val KEY_MATCH_SOURCE_MODE = "matches_source_mode"
         private const val KEY_BEIN_FAV_CAT_ID = "bein_fav_category_id"
         private const val KEY_BEIN_FAV_CAT_NAME = "bein_fav_category_name"
+        private const val KEY_BEIN_HIDE_UNMATCHED = "bein_hide_unmatched_matches"
         private const val KEY_FULL_HLS_MODE = "full_hls_mode"
         private const val KEY_STALKERHEK_ENABLED = "stalkerhek_enabled"
         private const val KEY_TOKENLESS_PLAYBACK = "tokenless_playback_mode"
@@ -133,6 +134,13 @@ class SettingsManager(private val context: Context) {
             .remove(KEY_BEIN_FAV_CAT_ID)
             .remove(KEY_BEIN_FAV_CAT_NAME)
             .apply()
+    }
+
+    fun isHideUnmatchedBeinMatchesEnabled(): Boolean =
+        prefs.getBoolean(KEY_BEIN_HIDE_UNMATCHED, false)
+
+    fun setHideUnmatchedBeinMatchesEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BEIN_HIDE_UNMATCHED, enabled).apply()
     }
 
     fun isFullHlsModeEnabled(): Boolean = prefs.getBoolean(KEY_FULL_HLS_MODE, true)

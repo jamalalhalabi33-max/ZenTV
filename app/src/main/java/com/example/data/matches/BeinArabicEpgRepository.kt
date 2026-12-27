@@ -21,31 +21,37 @@ import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.BufferedInputStream
 import java.io.InputStream
-import java.io.StringReader
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
-import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Lightweight backend EPG repository for Arabic beIN SPORTS (channels 1–9).
+ * Lightweight backend EPG repository for beIN SPORTS MENA (channels 1–9).
  *
  * Responsibilities:
- * - Operates strictly in the app backend to map today's matches to beIN SPORTS channels 1..9.
- * - Updates only on the hour (e.g. 18:00, 19:00, 20:00 local time), never every minute.
- * - Keeps today's match-to-channel schedule for the entire day, and purges it automatically 3 hours
- *   after the day is over (at 03:00 AM on the following day, cleaned up on next app launch/access).
- * - Matches clicked fixtures to beIN broadcast channels using multilingual Arabic/English aliases,
- *   token stripping, canonical hints, and fuzzy similarity, with seamless fallback to the default source.
+ * - Primary backend schedule from [PRIMARY_EPG_URLS] (`al7omed/bein-epg`), automatically falling
+ *   back to Yallakora, legacy XMLTV mirrors, and beIN web schedules if unavailable.
+ * - Filters out non-numbered channels and non-match content (`AFC`, `beIN Xtra`, `Max`, `News`,
+ *   `NBA`, `NFL`, non-Arabic language feeds, replays, highlights, and studio magazines).
+ * - Caches the day's channel schedule locally in memory + disk and purges/renews it once daily
+ *   after 02:00 AM local time on the user's next app open or resume (no background alarms).
+ * - Matches default-source fixtures to exact beIN channels 1..9 across Arabic, English, French,
+ *   Spanish, German, Italian, Portuguese, and Turkish club/national names with strict ambiguity
+ *   guards so shared city/prefix tokens never collide.
  */
 object BeinArabicEpgRepository {
 
     val PRIMARY_EPG_URLS = listOf(
+        "https://al7omed.github.io/bein-epg/guide.xml",
+        "https://raw.githubusercontent.com/al7omed/bein-epg/main/docs/guide.xml"
+    )
+
+    val FALLBACK_XMLTV_URLS = listOf(
         "https://epgshare01.online/epgshare01/epg_ripper_BEIN1.xml.gz",
         "https://raw.githubusercontent.com/epgshare01/share01/master/epg_ripper_BEIN1.xml.gz"
     )
@@ -53,7 +59,13 @@ object BeinArabicEpgRepository {
     const val YALLAKORA_URL = "https://www.yallakora.com/match-center"
 
     @Volatile
+    internal var primaryEpgUrlsOverride: List<String>? = null
+
+    @Volatile
     internal var yallakoraUrlOverride: String? = null
+
+    @Volatile
+    internal var fallbackXmltvUrlsOverride: List<String>? = null
 
     private const val DISK_SCHEDULE_PREFS = "zentv_bein_epg_cache_v2"
     private const val KEY_DAY_KEY = "day_key"
@@ -61,9 +73,10 @@ object BeinArabicEpgRepository {
     private const val KEY_FETCHED_AT_MS = "fetched_at_ms"
     private const val KEY_EXPIRATION_MS = "expiration_ms"
     private const val KEY_MATCHES_JSON = "matches_json"
+    private const val DAILY_PURGE_HOUR_OF_DAY = 2
     internal const val CACHE_TTL_MS = 24L * 60L * 60L * 1000L
 
-    private const val MIN_MATCH_SCORE = 200
+    private const val MIN_MATCH_SCORE = 250
 
     @Volatile
     private var appContext: Context? = null
@@ -72,9 +85,13 @@ object BeinArabicEpgRepository {
     private var cachedSchedule: List<BeinChannelMatchEntry> = emptyList()
 
     @Volatile
+    private var cachedExpirationMs: Long = 0L
+
+    @Volatile
     private var cachedPreparedIndex: Pair<List<BeinChannelMatchEntry>, PreparedScheduleIndex>? = null
 
     private val inFlightFetchLock = Any()
+
     @Volatile
     private var inFlightFetchDeferred: CompletableDeferred<List<BeinChannelMatchEntry>>? = null
 
@@ -84,9 +101,15 @@ object BeinArabicEpgRepository {
     private val TOKEN_SPLIT_REGEX = Regex("""[\s\-_/]+""")
     private val HTML_TAG_REGEX = Regex("<[^>]*>")
     private val YK_TEAMA_IMG_REGEX =
-        Regex("""class="teams\s+teamA"[^>]*>.*?<img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>.*?<p>([^<]+)</p>""", RegexOption.DOT_MATCHES_ALL)
+        Regex(
+            """class="teams\s+teamA"[^>]*>.*?<img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>.*?<p>([^<]+)</p>""",
+            RegexOption.DOT_MATCHES_ALL
+        )
     private val YK_TEAMB_IMG_REGEX =
-        Regex("""class="teams\s+teamB"[^>]*>.*?<img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>.*?<p>([^<]+)</p>""", RegexOption.DOT_MATCHES_ALL)
+        Regex(
+            """class="teams\s+teamB"[^>]*>.*?<img[^>]*?(?:data-src|src)="([^"]+)"[^>]*>.*?<p>([^<]+)</p>""",
+            RegexOption.DOT_MATCHES_ALL
+        )
     private val YK_SCORE_REGEX = Regex("""class="score">([^<]+)</span>""")
     private val YK_MATCH_STATUS_REGEX = Regex("""class="matchStatus"[^>]*>\s*<span>([^<]+)</span>""")
     private val BEIN_INLINE_CH_REGEX = Regex("""(?:bein|بي ان|بين)[^\d]*([1-9])(?![0-9])""")
@@ -102,10 +125,24 @@ object BeinArabicEpgRepository {
     )
     private val TEAM_COLON_PREFIX_REGEX = Regex("""^[^:|\-–—]{2,48}[:|]\s*(.+)$""")
     private val PAREN_CONTENT_REGEX = Regex("""\([^)]*\)""")
+    private val TRAILING_COMPETITION_SPLIT_REGEX = Regex("""\s+(?:[-–—|])\s+""")
+    private val EXCLUDED_LANG_REGEX = Regex(
+        """(?:^|[._\s-])(?:en|english|fr|french|tr|turk|es|spain|espanol|aus|usa|hk|my|sg|th|id|ph|nz)(?:$|[._\s-\d])""",
+        RegexOption.IGNORE_CASE
+    )
+    private val EXCLUDED_CHANNEL_KEYWORD_REGEX = Regex(
+        """(?:^|[._\s-])(?:xtra|extra|news|max|afc|nba)(?:$|[._\s-\d])""",
+        RegexOption.IGNORE_CASE
+    )
     private val BEIN_WEB_ROW_REGEX =
         Regex("""<tr[^>]*class=['"][^'"]*event[^'"]*['"][^>]*>(.*?)</tr>""", RegexOption.DOT_MATCHES_ALL)
     private val BEIN_WEB_CH_REGEX = Regex("""bein[_\s-]*sports?[_\s-]*([1-9])""", RegexOption.IGNORE_CASE)
     private val BEIN_WEB_TITLE_REGEX = Regex("""class=['"][^'"]*title[^'"]*['"][^>]*>([^<]+)""", RegexOption.IGNORE_CASE)
+    private val ARABIC_CHAR_REGEX = Regex("""[\u0600-\u06FF]""")
+    private val CLUB_DESCRIPTOR_TOKEN_REGEX = Regex(
+        """\b(?:fc|sc|cf|ac|afc|sfc|rsc|fsc|sk|jk|fk|bk|cd|ud|rc|rcd|as|us|ss|ogc|hsc|sv|fsv|tsg|vfb|vfl|rb|bsc|gnk|ksa|uae|egy|mar|tun|qat|rsa|cmr|tan|moz|ang|alg|jor|oma|irn|uzb|vie|jpn|tha|chn|hkg|sgp|club)\b""",
+        RegexOption.IGNORE_CASE
+    )
 
     private val localClockFmt = object : ThreadLocal<SimpleDateFormat>() {
         override fun initialValue(): SimpleDateFormat =
@@ -189,20 +226,27 @@ object BeinArabicEpgRepository {
         if (appContext == null) {
             appContext = context.applicationContext
         }
+        com.example.player.FastDns.prewarm("al7omed.github.io")
+        com.example.player.FastDns.prewarm("raw.githubusercontent.com")
         com.example.player.FastDns.prewarm("www.yallakora.com")
-        repositoryScope.launch {
-            val now = System.currentTimeMillis()
-            if (!purgeExpiredCacheIfAny(now) && cachedSchedule.isEmpty()) {
-                val diskEntries = readDiskScheduleCache()
-                if (diskEntries.isNotEmpty()) {
-                    cachedSchedule = diskEntries
-                    getOrBuildPreparedIndex(diskEntries)
+        val now = System.currentTimeMillis()
+        val wasPurged = purgeExpiredCacheIfAny(now)
+        if (!wasPurged && cachedSchedule.isEmpty()) {
+            repositoryScope.launch {
+                if (cachedSchedule.isEmpty() && !purgeExpiredCacheIfAny(System.currentTimeMillis())) {
+                    val diskEntries = readDiskScheduleCache()
+                    if (diskEntries.isNotEmpty()) {
+                        cachedSchedule = diskEntries
+                        cachedExpirationMs = schedulePrefs()?.getLong(KEY_EXPIRATION_MS, 0L) ?: 0L
+                        getOrBuildPreparedIndex(diskEntries)
+                    }
                 }
             }
         }
     }
 
     fun prefetchAsync() {
+        com.example.player.FastDns.prewarm("al7omed.github.io")
         com.example.player.FastDns.prewarm("www.yallakora.com")
         repositoryScope.launch {
             runCatching { ensureSchedule() }
@@ -211,6 +255,7 @@ object BeinArabicEpgRepository {
 
     fun clearCachesForTest() {
         cachedSchedule = emptyList()
+        cachedExpirationMs = 0L
         cachedPreparedIndex = null
         schedulePrefs()?.edit()?.clear()?.commit()
     }
@@ -221,19 +266,17 @@ object BeinArabicEpgRepository {
     }
 
     /**
-     * Calculates the expiration timestamp for the day's beIN schedule:
-     * exactly 3 hours after the day is over (03:00 AM on the subsequent day, in user local time).
+     * Calculates the daily expiration timestamp for the beIN schedule:
+     * 02:00 AM local time on the upcoming morning after [nowMs].
      */
     internal fun computeDayExpirationMs(nowMs: Long): Long {
         val cal = Calendar.getInstance().apply {
             timeInMillis = nowMs
-            set(Calendar.HOUR_OF_DAY, 3)
+            set(Calendar.HOUR_OF_DAY, DAILY_PURGE_HOUR_OF_DAY)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        // If now is >= 03:00 today, this day's schedule stays valid until 03:00 tomorrow morning.
-        // If now is before 03:00 today (early hours), the current active day's cutoff is 03:00 today.
         if (cal.timeInMillis <= nowMs) {
             cal.add(Calendar.DAY_OF_YEAR, 1)
         }
@@ -241,34 +284,48 @@ object BeinArabicEpgRepository {
     }
 
     /**
-     * Purges disk & memory cache if the 03:00 AM expiration cutoff has passed.
+     * Purges disk & memory cache if the daily 02:00 AM local expiration cutoff has passed.
      */
     internal fun purgeExpiredCacheIfAny(nowMs: Long = System.currentTimeMillis()): Boolean {
-        val prefs = schedulePrefs() ?: return false
-        val expMs = prefs.getLong(KEY_EXPIRATION_MS, 0L)
-        if (expMs > 0L && nowMs >= expMs) {
-            prefs.edit().clear().apply()
+        val prefs = schedulePrefs()
+        val diskExpMs = prefs?.getLong(KEY_EXPIRATION_MS, 0L) ?: 0L
+        val fetchedAtMs = prefs?.getLong(KEY_FETCHED_AT_MS, 0L) ?: 0L
+        val fallbackExpMs = if (fetchedAtMs > 0L) computeDayExpirationMs(fetchedAtMs) else 0L
+        val effectiveExpMs = listOf(cachedExpirationMs, diskExpMs, fallbackExpMs)
+            .filter { it > 0L }
+            .minOrNull() ?: 0L
+        val expiredByTime = (effectiveExpMs > 0L && nowMs >= effectiveExpMs) ||
+            (fetchedAtMs > 0L && (nowMs - fetchedAtMs) >= CACHE_TTL_MS)
+        val untimestampedLegacy = prefs != null &&
+            !prefs.getString(KEY_MATCHES_JSON, "").isNullOrBlank() &&
+            diskExpMs <= 0L && fetchedAtMs <= 0L
+        if (expiredByTime || untimestampedLegacy) {
+            prefs?.edit()?.clear()?.apply()
             cachedSchedule = emptyList()
+            cachedExpirationMs = 0L
+            cachedPreparedIndex = null
             return true
         }
         return false
     }
 
     /**
-     * Checks if a schedule refresh is due.
-     * The beIN schedule is lightweight text and stays cached for 24 hours without hourly polling.
+     * Checks if the cached beIN schedule needs a daily refresh (expired past 02:00 AM or empty).
      */
     fun isHourlyUpdateDue(nowMs: Long = System.currentTimeMillis()): Boolean {
         if (purgeExpiredCacheIfAny(nowMs)) return true
         val prefs = schedulePrefs() ?: return true
         if (cachedSchedule.isEmpty() && prefs.getString(KEY_MATCHES_JSON, "").isNullOrBlank()) return true
+        val expMs = prefs.getLong(KEY_EXPIRATION_MS, 0L)
+        if (expMs > 0L && nowMs >= expMs) return true
         val fetchedAtMs = prefs.getLong(KEY_FETCHED_AT_MS, 0L)
         if (fetchedAtMs <= 0L) return true
-        return (nowMs - fetchedAtMs) >= CACHE_TTL_MS
+        return (nowMs - fetchedAtMs) >= CACHE_TTL_MS || nowMs >= computeDayExpirationMs(fetchedAtMs)
     }
 
     /**
-     * Triggers a lightweight background refresh only when the 24-hour cache has expired.
+     * Triggers a lightweight background refresh only when cached data has expired after 02:00 AM
+     * or has never been populated.
      */
     fun checkAndTriggerHourlyUpdate(nowMs: Long = System.currentTimeMillis()) {
         if (!isHourlyUpdateDue(nowMs)) return
@@ -278,7 +335,7 @@ object BeinArabicEpgRepository {
     }
 
     /**
-     * Ensures the beIN channel schedule is cached in memory and disk for today.
+     * Ensures the beIN channel schedule is cached in memory and disk until the next 02:00 AM.
      * Coalesces concurrent requests into a single shared fetch on [repositoryScope]
      * so short caller timeouts never discard an almost-finished download.
      */
@@ -297,6 +354,7 @@ object BeinArabicEpgRepository {
             val diskEntries = readDiskScheduleCache()
             if (diskEntries.isNotEmpty()) {
                 cachedSchedule = diskEntries
+                cachedExpirationMs = schedulePrefs()?.getLong(KEY_EXPIRATION_MS, 0L) ?: computeDayExpirationMs(nowMs)
                 getOrBuildPreparedIndex(diskEntries)
                 return@withContext diskEntries
             }
@@ -322,21 +380,24 @@ object BeinArabicEpgRepository {
                     val fetched = fetchBackendBeinSchedule(nowMs)
                     if (fetched.isNotEmpty()) {
                         cachedSchedule = fetched
+                        cachedExpirationMs = computeDayExpirationMs(nowMs)
                         getOrBuildPreparedIndex(fetched)
                         writeDiskScheduleCache(nowMs, fetched)
                         deferredToAwait.complete(fetched)
                     } else {
-                        val fallback = readDiskScheduleCache()
+                        val fallback = if (!purgeExpiredCacheIfAny(nowMs)) readDiskScheduleCache() else emptyList()
                         if (fallback.isNotEmpty()) {
                             cachedSchedule = fallback
+                            cachedExpirationMs = schedulePrefs()?.getLong(KEY_EXPIRATION_MS, 0L) ?: computeDayExpirationMs(nowMs)
                             getOrBuildPreparedIndex(fallback)
                         }
                         deferredToAwait.complete(cachedSchedule)
                     }
-                } catch (t: Throwable) {
-                    val fallback = readDiskScheduleCache()
+                } catch (_: Throwable) {
+                    val fallback = if (!purgeExpiredCacheIfAny(nowMs)) readDiskScheduleCache() else emptyList()
                     if (fallback.isNotEmpty()) {
                         cachedSchedule = fallback
+                        cachedExpirationMs = schedulePrefs()?.getLong(KEY_EXPIRATION_MS, 0L) ?: computeDayExpirationMs(nowMs)
                         getOrBuildPreparedIndex(fallback)
                     }
                     deferredToAwait.complete(cachedSchedule)
@@ -373,11 +434,12 @@ object BeinArabicEpgRepository {
     }
 
     /**
-     * Annotates default-source fixtures confirmed on a beIN SPORTS Arabic channel (1..9) while
-     * preserving all remaining default-source matches (live, upcoming, and ended) so no matches are hidden.
+     * Annotates default-source fixtures confirmed on a beIN SPORTS channel (1..9).
+     * When [hideUnmatched] is true, filters out fixtures that did not match any beIN channel.
      */
     suspend fun filterMatchesForBeinMode(
         defaultMatches: List<SportMatch>,
+        hideUnmatched: Boolean = false,
         nowMs: Long = System.currentTimeMillis()
     ): List<SportMatch> = withContext(Dispatchers.IO) {
         if (defaultMatches.isEmpty()) return@withContext emptyList()
@@ -400,7 +462,7 @@ object BeinArabicEpgRepository {
                         channelLabel = "beIN SPORTS $bestChannel"
                     )
                 )
-            } else {
+            } else if (!hideUnmatched) {
                 annotated.add(match)
             }
         }
@@ -409,144 +471,67 @@ object BeinArabicEpgRepository {
 
     /**
      * Computes similarity between a clicked fixture and a candidate beIN broadcast.
-     * Resilient to Arabic vs English team names, typos, and slight kickoff offsets.
+     * Resilient to Arabic vs English/European/Turkish team names and minor kickoff offsets.
      */
     internal fun computeMatchSimilarityScore(
         clicked: SportMatch,
         candidate: BeinChannelMatchEntry
     ): Int {
-        val homeA = clicked.homeName
-        val awayA = clicked.awayName
-        val homeB = candidate.homeName
-        val awayB = candidate.awayName
-
-        val hMatchesH = isSameTeam(homeA, homeB)
-        val aMatchesA = isSameTeam(awayA, awayB)
-        val hMatchesA = isSameTeam(homeA, awayB)
-        val aMatchesH = isSameTeam(awayA, homeB)
-
-        // 1. Both teams match (direct or reversed)
-        if ((hMatchesH && aMatchesA) || (hMatchesA && aMatchesH)) {
-            var score = 1000
-            if (clicked.startEpochMs > 0L && candidate.startEpochMs > 0L) {
-                val diffMin = Math.abs(clicked.startEpochMs - candidate.startEpochMs) / 60_000L
-                score -= diffMin.toInt().coerceAtMost(300)
-            }
-            return score
+        val homeKey = prepareTeamKey(clicked.homeName)
+        val awayKey = prepareTeamKey(clicked.awayName)
+        val candHomeKey = prepareTeamKey(candidate.homeName)
+        val candAwayKey = prepareTeamKey(candidate.awayName)
+        val rawNoAl = if (candidate.rawTitle.isNotBlank()) {
+            FootballTeamLogoResolver.stripArabicDefiniteArticle(
+                FootballTeamLogoResolver.normalizeTeamName(candidate.rawTitle)
+            )
+        } else {
+            ""
         }
-
-        // 2. At least one team matches
-        if (hMatchesH || aMatchesA || hMatchesA || aMatchesH) {
-            var score = 500
-            if (clicked.startEpochMs > 0L && candidate.startEpochMs > 0L) {
-                val diffMin = Math.abs(clicked.startEpochMs - candidate.startEpochMs) / 60_000L
-                if (diffMin <= 180L) {
-                    score -= diffMin.toInt().coerceAtMost(200)
-                    return score
-                }
-            } else {
-                return 400
-            }
-        }
-
-        // 3. Candidate raw title check (e.g. EPG program description mentioning teams)
-        val titleHome = isTeamInText(homeA, candidate.rawTitle)
-        val titleAway = isTeamInText(awayA, candidate.rawTitle)
-        if (titleHome && titleAway) {
-            return 900
-        }
-        if (titleHome || titleAway) {
-            if (clicked.startEpochMs > 0L && candidate.startEpochMs > 0L) {
-                val diffMin = Math.abs(clicked.startEpochMs - candidate.startEpochMs) / 60_000L
-                if (diffMin <= 180L) return 450 - diffMin.toInt().coerceAtMost(200)
-            } else {
-                return 350
-            }
-        }
-
-        return 0
+        return computePreparedScore(
+            clicked = clicked,
+            homeA = homeKey,
+            awayA = awayKey,
+            candidate = PreparedScheduleEntry(candidate, candHomeKey, candAwayKey, rawNoAl)
+        )
     }
 
     /**
-     * Multilingual team name comparison:
-     * - Canonical Wikipedia title hints
-     * - Arabic normalization & definite article ("ال") stripping
-     * - Multilingual translation dictionary
-     * - Token overlap and Jaro-Winkler string similarity
+     * Multilingual team name comparison across Arabic, English, French, Spanish, German, Italian,
+     * Portuguese, and Turkish team names with strict ambiguity guards.
      */
     internal fun isSameTeam(nameA: String, nameB: String): Boolean {
         if (nameA.isBlank() || nameB.isBlank()) return false
-
-        // 1. Wikipedia / Canonical title hint
-        val hintA = FootballTeamLogoResolver.lookupWikipediaTitleHint(nameA)
-        val hintB = FootballTeamLogoResolver.lookupWikipediaTitleHint(nameB)
-        if (hintA != null && hintB != null && hintA.equals(hintB, ignoreCase = true)) {
-            return true
-        }
-        // 2. Normalized team names
-        val normA = FootballTeamLogoResolver.normalizeTeamName(nameA)
-        val normB = FootballTeamLogoResolver.normalizeTeamName(nameB)
-        if (normA.isNotEmpty() && normA == normB) return true
-
-        // 3. Strip Arabic definite article ("ال")
-        val noAlA = FootballTeamLogoResolver.stripArabicDefiniteArticle(normA)
-        val noAlB = FootballTeamLogoResolver.stripArabicDefiniteArticle(normB)
-        if (noAlA.isNotEmpty() && noAlA == noAlB) return true
-
-        // 4. Multilingual alias lookup
-        val aliasA = lookupMultilingualAlias(noAlA)
-        val aliasB = lookupMultilingualAlias(noAlB)
-        if (aliasA.isNotEmpty() && aliasB.isNotEmpty() && aliasA == aliasB) {
-            return true
-        }
-
-        // 5. Significant token overlap
-        val tokensA = extractSignificantTokens(noAlA)
-        val tokensB = extractSignificantTokens(noAlB)
-        for (tA in tokensA) {
-            for (tB in tokensB) {
-                if (tA == tB) return true
-                if (tA.length >= 4 && tB.length >= 4) {
-                    if (tA.contains(tB) || tB.contains(tA)) return true
-                    if (jaroWinkler(tA, tB) >= 0.82) return true
-                }
-            }
-        }
-
-        // 6. Direct string similarity if lengths are sufficient
-        if (noAlA.length >= 4 && noAlB.length >= 4 && jaroWinkler(noAlA, noAlB) >= 0.82) {
-            return true
-        }
-
-        return false
+        return isSamePreparedTeam(prepareTeamKey(nameA), prepareTeamKey(nameB))
     }
 
     private fun isTeamInText(teamName: String, text: String): Boolean {
         if (teamName.isBlank() || text.isBlank()) return false
-        val normTeam = FootballTeamLogoResolver.stripArabicDefiniteArticle(
-            FootballTeamLogoResolver.normalizeTeamName(teamName)
-        )
-        if (normTeam.length < 3) return false
-        val normText = FootballTeamLogoResolver.stripArabicDefiniteArticle(
+        val rawNoAl = FootballTeamLogoResolver.stripArabicDefiniteArticle(
             FootballTeamLogoResolver.normalizeTeamName(text)
         )
-        if (normText.contains(normTeam)) return true
-        val hint = FootballTeamLogoResolver.lookupWikipediaTitleHint(teamName)
-        if (hint != null) {
-            val normHint = FootballTeamLogoResolver.normalizeTeamName(hint)
-            if (normHint.length >= 4 && normText.contains(normHint)) return true
-        }
-        return false
+        return isPreparedTeamInText(prepareTeamKey(teamName), rawNoAl)
     }
 
     private class PreparedTeamKey(
         val wikiHintLower: String,
         val norm: String,
         val noAl: String,
+        val cleanNoAl: String,
         val alias: String,
-        val tokens: List<String>
+        val tokens: List<String>,
+        val rawTokens: List<String>,
+        val distinguishingTokens: List<String>,
+        val latinSkeleton: String,
+        val hasArabic: Boolean
     ) {
         val isEmpty: Boolean get() = norm.isEmpty() && wikiHintLower.isEmpty() && noAl.isEmpty()
+        val canonicalId: String
+            get() = when {
+                alias.isNotEmpty() -> "a:$alias"
+                wikiHintLower.isNotEmpty() -> "w:$wikiHintLower"
+                else -> ""
+            }
     }
 
     private class PreparedScheduleEntry(
@@ -561,21 +546,24 @@ object BeinArabicEpgRepository {
         private val byWikiHint: Map<String, List<PreparedScheduleEntry>>,
         private val byNoAl: Map<String, List<PreparedScheduleEntry>>,
         private val byAlias: Map<String, List<PreparedScheduleEntry>>,
-        private val byToken: Map<String, List<PreparedScheduleEntry>>
+        private val byDistToken: Map<String, List<PreparedScheduleEntry>>
     ) {
         fun findBestChannel(
             match: SportMatch,
             homeKey: PreparedTeamKey,
             awayKey: PreparedTeamKey
         ): Int? {
-            // 1. O(1) inverted bucket lookup on exact hints / normalized names / aliases / tokens
+            // 1. O(1) inverted bucket lookup on exact hints / normalized names / aliases / distinguishing tokens
             val candidates = LinkedHashSet<PreparedScheduleEntry>(8)
             fun addBucket(key: PreparedTeamKey) {
                 if (key.wikiHintLower.isNotEmpty()) byWikiHint[key.wikiHintLower]?.let { candidates.addAll(it) }
                 if (key.noAl.isNotEmpty()) byNoAl[key.noAl]?.let { candidates.addAll(it) }
+                if (key.cleanNoAl.isNotEmpty() && key.cleanNoAl != key.noAl) {
+                    byNoAl[key.cleanNoAl]?.let { candidates.addAll(it) }
+                }
                 if (key.alias.isNotEmpty()) byAlias[key.alias]?.let { candidates.addAll(it) }
-                for (tok in key.tokens) {
-                    byToken[tok]?.let { candidates.addAll(it) }
+                for (tok in key.distinguishingTokens) {
+                    byDistToken[tok]?.let { candidates.addAll(it) }
                 }
             }
             addBucket(homeKey)
@@ -594,7 +582,7 @@ object BeinArabicEpgRepository {
                 return bestChannel
             }
 
-            // 2. Fuzzy/rawTitle fallback over precomputed keys (only skips entries already scored above)
+            // 2. Fuzzy / cross-script / rawTitle fallback over remaining entries
             for (cand in entries) {
                 if (candidates.contains(cand)) continue
                 val score = computePreparedScore(match, homeKey, awayKey, cand)
@@ -608,15 +596,59 @@ object BeinArabicEpgRepository {
     }
 
     private fun prepareTeamKey(name: String): PreparedTeamKey {
-        if (name.isBlank()) return PreparedTeamKey("", "", "", "", emptyList())
-        val hintLower = FootballTeamLogoResolver.lookupWikipediaTitleHint(name)
-            ?.lowercase(Locale.US)
-            .orEmpty()
-        val norm = FootballTeamLogoResolver.normalizeTeamName(name)
+        if (name.isBlank()) {
+            return PreparedTeamKey("", "", "", "", "", emptyList(), emptyList(), emptyList(), "", false)
+        }
+        val rawNorm = FootballTeamLogoResolver.normalizeTeamName(name)
+        val rawTokens = if (rawNorm.isNotEmpty()) {
+            rawNorm.split(TOKEN_SPLIT_REGEX).mapNotNull { t -> t.trim().takeIf { it.isNotEmpty() } }
+        } else {
+            emptyList()
+        }
+        val strippedParen = PAREN_CONTENT_REGEX.replace(name, " ")
+        val norm = FootballTeamLogoResolver.normalizeTeamName(strippedParen)
         val noAl = if (norm.isNotEmpty()) FootballTeamLogoResolver.stripArabicDefiniteArticle(norm) else ""
-        val alias = if (noAl.isNotEmpty()) lookupMultilingualAlias(noAl) else ""
-        val tokens = if (noAl.isNotEmpty()) extractSignificantTokens(noAl) else emptyList()
-        return PreparedTeamKey(hintLower, norm, noAl, alias, tokens)
+        val cleanNorm = CLUB_DESCRIPTOR_TOKEN_REGEX.replace(norm, " ").replace(WHITESPACE_REGEX, " ").trim()
+        val cleanNoAl = if (cleanNorm.isNotEmpty()) FootballTeamLogoResolver.stripArabicDefiniteArticle(cleanNorm) else ""
+
+        val hintLower = (
+            FootballTeamLogoResolver.lookupWikipediaTitleHint(name)
+                ?: FootballTeamLogoResolver.lookupWikipediaTitleHint(strippedParen)
+                ?: FootballTeamLogoResolver.lookupWikipediaTitleHint(cleanNorm)
+            )?.lowercase(Locale.US).orEmpty()
+
+        val alias = lookupMultilingualAlias(noAl).ifEmpty {
+            if (cleanNoAl != noAl) lookupMultilingualAlias(cleanNoAl) else ""
+        }.ifEmpty {
+            if (norm != noAl) lookupMultilingualAlias(norm) else ""
+        }.ifEmpty {
+            if (hintLower.isNotEmpty()) {
+                val hintNoAl = FootballTeamLogoResolver.stripArabicDefiniteArticle(
+                    FootballTeamLogoResolver.normalizeTeamName(hintLower)
+                )
+                lookupMultilingualAlias(hintNoAl)
+            } else {
+                ""
+            }
+        }
+
+        val tokens = if (cleanNoAl.isNotEmpty()) extractSignificantTokens(cleanNoAl) else emptyList()
+        val distinguishing = tokens.filter { it !in NON_UNIQUE_CLUB_TOKENS }
+        val hasArabic = ARABIC_CHAR_REGEX.containsMatchIn(noAl)
+        val skeleton = buildPhoneticLatinSkeleton(cleanNoAl.ifEmpty { noAl }, hasArabic)
+
+        return PreparedTeamKey(
+            wikiHintLower = hintLower,
+            norm = norm,
+            noAl = noAl,
+            cleanNoAl = cleanNoAl,
+            alias = alias,
+            tokens = tokens,
+            rawTokens = rawTokens,
+            distinguishingTokens = distinguishing,
+            latinSkeleton = skeleton,
+            hasArabic = hasArabic
+        )
     }
 
     private fun getOrBuildPreparedIndex(schedule: List<BeinChannelMatchEntry>): PreparedScheduleIndex {
@@ -628,7 +660,7 @@ object BeinArabicEpgRepository {
         val byWikiHint = HashMap<String, ArrayList<PreparedScheduleEntry>>()
         val byNoAl = HashMap<String, ArrayList<PreparedScheduleEntry>>()
         val byAlias = HashMap<String, ArrayList<PreparedScheduleEntry>>()
-        val byToken = HashMap<String, ArrayList<PreparedScheduleEntry>>()
+        val byDistToken = HashMap<String, ArrayList<PreparedScheduleEntry>>()
 
         fun indexKey(key: PreparedTeamKey, p: PreparedScheduleEntry) {
             if (key.wikiHintLower.isNotEmpty()) {
@@ -637,16 +669,20 @@ object BeinArabicEpgRepository {
             if (key.noAl.isNotEmpty()) {
                 byNoAl.getOrPut(key.noAl) { ArrayList(2) }.add(p)
             }
+            if (key.cleanNoAl.isNotEmpty() && key.cleanNoAl != key.noAl) {
+                byNoAl.getOrPut(key.cleanNoAl) { ArrayList(2) }.add(p)
+            }
             if (key.alias.isNotEmpty()) {
                 byAlias.getOrPut(key.alias) { ArrayList(2) }.add(p)
             }
-            for (tok in key.tokens) {
-                byToken.getOrPut(tok) { ArrayList(4) }.add(p)
+            for (tok in key.distinguishingTokens) {
+                byDistToken.getOrPut(tok) { ArrayList(4) }.add(p)
             }
         }
 
         for (e in schedule) {
             if (e.channelNumber !in 1..9) continue
+            if (isReplayOrNonLiveProgramme(e.rawTitle, "", "")) continue
             val h = keyCache.getOrPut(e.homeName) { prepareTeamKey(e.homeName) }
             val a = keyCache.getOrPut(e.awayName) { prepareTeamKey(e.awayName) }
             val rawNoAl = if (e.rawTitle.isNotBlank()) {
@@ -662,39 +698,114 @@ object BeinArabicEpgRepository {
             indexKey(a, p)
         }
 
-        val built = PreparedScheduleIndex(prepared, byWikiHint, byNoAl, byAlias, byToken)
+        val built = PreparedScheduleIndex(prepared, byWikiHint, byNoAl, byAlias, byDistToken)
         cachedPreparedIndex = schedule to built
         return built
     }
 
     private fun isSamePreparedTeam(a: PreparedTeamKey, b: PreparedTeamKey): Boolean {
         if (a.isEmpty || b.isEmpty) return false
-        if (a.wikiHintLower.isNotEmpty() && a.wikiHintLower == b.wikiHintLower) return true
+
+        // Reject senior vs women/youth squad collisions before any alias shortcut
+        if (hasSquadQualifierMismatch(a.rawTokens, b.rawTokens)) return false
+
+        // 1. Canonical multilingual aliases & Wikipedia titles (exact, zero false-positive risk)
+        if (a.alias.isNotEmpty() && b.alias.isNotEmpty()) {
+            return a.alias == b.alias
+        }
+        if (a.wikiHintLower.isNotEmpty() && b.wikiHintLower.isNotEmpty()) {
+            return a.wikiHintLower == b.wikiHintLower
+        }
         if (a.norm.isNotEmpty() && a.norm == b.norm) return true
         if (a.noAl.isNotEmpty() && a.noAl == b.noAl) return true
-        if (a.alias.isNotEmpty() && a.alias == b.alias) return true
+        if (a.cleanNoAl.isNotEmpty() && b.cleanNoAl.isNotEmpty() && a.cleanNoAl == b.cleanNoAl) return true
 
-        for (tA in a.tokens) {
-            for (tB in b.tokens) {
-                if (tA == tB) return true
-                if (tA.length >= 4 && tB.length >= 4) {
-                    if (tA.contains(tB) || tB.contains(tA)) return true
-                    if (jaroWinkler(tA, tB) >= 0.82) return true
+        // 2. Distinguishing token verification (all unique tokens of the shorter name must match)
+        val distA = a.distinguishingTokens
+        val distB = b.distinguishingTokens
+        if (distA.isNotEmpty() && distB.isNotEmpty()) {
+            val (shorter, longer) = if (distA.size <= distB.size) distA to distB else distB to distA
+            val allMatch = shorter.all { sTok ->
+                longer.any { lTok ->
+                    sTok == lTok ||
+                        (sTok.length >= 4 && lTok.length >= 4 &&
+                            sTok[0] == lTok[0] &&
+                            kotlin.math.abs(sTok.length - lTok.length) <= 2 &&
+                            jaroWinkler(sTok, lTok) >= 0.90)
+                }
+            }
+            if (allMatch) return true
+        }
+
+        // 3. Cross-script Arabic <-> Latin phonetic comparison (guarded strictly against short noise)
+        if (a.hasArabic != b.hasArabic) {
+            val skA = a.latinSkeleton
+            val skB = b.latinSkeleton
+            if (skA.length >= 5 && skB.length >= 5) {
+                val sim = jaroWinkler(skA.replace(" ", ""), skB.replace(" ", ""))
+                if (sim >= 0.89 && skA.first() == skB.first()) {
+                    return true
                 }
             }
         }
-        if (a.noAl.length >= 4 && b.noAl.length >= 4 && jaroWinkler(a.noAl, b.noAl) >= 0.82) {
-            return true
+
+        // 4. Same-script strict Jaro-Winkler fallback (only when distinguishing tokens don't contradict)
+        if (a.hasArabic == b.hasArabic && a.cleanNoAl.length >= 5 && b.cleanNoAl.length >= 5) {
+            if (distA.isNotEmpty() && distB.isNotEmpty() &&
+                distA.none { dA -> distB.any { dB -> jaroWinkler(dA, dB) >= 0.86 } }
+            ) {
+                return false
+            }
+            val sim = jaroWinkler(a.cleanNoAl, b.cleanNoAl)
+            if (sim >= 0.91) return true
         }
+
         return false
+    }
+
+    private fun hasSquadQualifierMismatch(tokensA: List<String>, tokensB: List<String>): Boolean {
+        val womenA = tokensA.any { it in WOMEN_TOKENS }
+        val womenB = tokensB.any { it in WOMEN_TOKENS }
+        if (womenA != womenB) return true
+        val youthA = tokensA.firstOrNull { it in YOUTH_TOKENS }
+        val youthB = tokensB.firstOrNull { it in YOUTH_TOKENS }
+        return youthA != youthB
     }
 
     private fun isPreparedTeamInText(team: PreparedTeamKey, rawTitleNoAl: String): Boolean {
         if (rawTitleNoAl.isEmpty() || team.isEmpty) return false
-        if (team.noAl.length >= 3 && rawTitleNoAl.contains(team.noAl)) return true
+        val probe = team.cleanNoAl.ifEmpty { team.noAl }
+        if (probe.length >= 4 && containsWholePhrase(rawTitleNoAl, probe)) return true
         if (team.wikiHintLower.isNotEmpty()) {
-            val normHint = FootballTeamLogoResolver.normalizeTeamName(team.wikiHintLower)
-            if (normHint.length >= 4 && rawTitleNoAl.contains(normHint)) return true
+            val normHint = CLUB_DESCRIPTOR_TOKEN_REGEX.replace(
+                FootballTeamLogoResolver.normalizeTeamName(team.wikiHintLower),
+                " "
+            ).replace(WHITESPACE_REGEX, " ").trim()
+            if (normHint.length >= 4 && containsWholePhrase(rawTitleNoAl, normHint)) return true
+        }
+        return false
+    }
+
+    private fun containsWholePhrase(haystack: String, needle: String): Boolean {
+        val idx = haystack.indexOf(needle)
+        if (idx < 0) return false
+        val beforeOk = idx == 0 || !haystack[idx - 1].isLetterOrDigit()
+        val endIdx = idx + needle.length
+        val afterOk = endIdx >= haystack.length || !haystack[endIdx].isLetterOrDigit()
+        return beforeOk && afterOk
+    }
+
+    private fun areKnownDifferentClubs(a: PreparedTeamKey, b: PreparedTeamKey): Boolean {
+        val cA = a.canonicalId
+        val cB = b.canonicalId
+        if (cA.isNotEmpty() && cB.isNotEmpty() && cA != cB) return true
+        val distA = a.distinguishingTokens
+        val distB = b.distinguishingTokens
+        if (distA.isNotEmpty() && distB.isNotEmpty()) {
+            val anyOverlap = distA.any { tA ->
+                distB.any { tB -> tA == tB || (tA.length >= 4 && tB.length >= 4 && jaroWinkler(tA, tB) >= 0.85) }
+            }
+            if (!anyOverlap && a.hasArabic == b.hasArabic) return true
         }
         return false
     }
@@ -711,39 +822,51 @@ object BeinArabicEpgRepository {
         val hMatchesA = isSamePreparedTeam(homeA, candidate.away)
         val aMatchesH = isSamePreparedTeam(awayA, candidate.home)
 
+        // 1. Both teams match (direct or swapped)
         if ((hMatchesH && aMatchesA) || (hMatchesA && aMatchesH)) {
             var score = 1000
             if (clicked.startEpochMs > 0L && candEntry.startEpochMs > 0L) {
-                val diffMin = Math.abs(clicked.startEpochMs - candEntry.startEpochMs) / 60_000L
-                score -= diffMin.toInt().coerceAtMost(300)
+                val diffMin = kotlin.math.abs(clicked.startEpochMs - candEntry.startEpochMs) / 60_000L
+                if (diffMin <= 20L) score += 50
+                score -= diffMin.toInt().coerceAtMost(250)
             }
             return score
         }
 
-        if (hMatchesH || aMatchesA || hMatchesA || aMatchesH) {
-            var score = 500
-            if (clicked.startEpochMs > 0L && candEntry.startEpochMs > 0L) {
-                val diffMin = Math.abs(clicked.startEpochMs - candEntry.startEpochMs) / 60_000L
-                if (diffMin <= 180L) {
-                    score -= diffMin.toInt().coerceAtMost(200)
-                    return score
+        // 2. Single-team match ONLY if the opponent is NOT a known conflicting club
+        val matchedPair = when {
+            hMatchesH -> awayA to candidate.away
+            aMatchesA -> homeA to candidate.home
+            hMatchesA -> awayA to candidate.home
+            aMatchesH -> homeA to candidate.away
+            else -> null
+        }
+        if (matchedPair != null) {
+            val (unmatchedClicked, unmatchedCand) = matchedPair
+            if (!areKnownDifferentClubs(unmatchedClicked, unmatchedCand)) {
+                var score = 500
+                if (clicked.startEpochMs > 0L && candEntry.startEpochMs > 0L) {
+                    val diffMin = kotlin.math.abs(clicked.startEpochMs - candEntry.startEpochMs) / 60_000L
+                    if (diffMin <= 180L) {
+                        score -= (diffMin * 2L).toInt().coerceAtMost(240)
+                        return score
+                    }
+                } else {
+                    return 400
                 }
-            } else {
-                return 400
             }
         }
 
+        // 3. Raw program title fallback (requires explicit whole-phrase matches)
         if (candidate.rawTitleNoAl.isNotEmpty()) {
             val titleHome = isPreparedTeamInText(homeA, candidate.rawTitleNoAl)
             val titleAway = isPreparedTeamInText(awayA, candidate.rawTitleNoAl)
-            if (titleHome && titleAway) return 900
-            if (titleHome || titleAway) {
+            if (titleHome && titleAway) {
                 if (clicked.startEpochMs > 0L && candEntry.startEpochMs > 0L) {
-                    val diffMin = Math.abs(clicked.startEpochMs - candEntry.startEpochMs) / 60_000L
-                    if (diffMin <= 180L) return 450 - diffMin.toInt().coerceAtMost(200)
-                } else {
-                    return 350
+                    val diffMin = kotlin.math.abs(clicked.startEpochMs - candEntry.startEpochMs) / 60_000L
+                    return 900 - diffMin.toInt().coerceAtMost(250)
                 }
+                return 900
             }
         }
         return 0
@@ -754,13 +877,77 @@ object BeinArabicEpgRepository {
         return normalized.split(TOKEN_SPLIT_REGEX)
             .mapNotNull { raw ->
                 val t = raw.trim()
-                if (t.length >= 3 && !ignored.contains(t)) t else null
+                if (t.length >= 2 && !ignored.contains(t)) t else null
             }
     }
 
+    private fun buildPhoneticLatinSkeleton(cleanNoAl: String, isArabic: Boolean): String {
+        if (cleanNoAl.isEmpty()) return ""
+        if (!isArabic) {
+            return cleanNoAl.filter { it in 'a'..'z' || it in '0'..'9' || it == ' ' }
+                .replace("ph", "f")
+                .replace("ou", "o")
+                .replace("oo", "o")
+                .replace("ee", "i")
+                .replace("ch", "sh")
+                .replace("c", "k")
+                .replace(WHITESPACE_REGEX, " ")
+                .trim()
+        }
+        val sb = StringBuilder(cleanNoAl.length * 2)
+        for (ch in cleanNoAl) {
+            when (ch) {
+                'ا', 'ع', 'ء' -> Unit
+                'ب' -> sb.append('b')
+                'ت', 'ط' -> sb.append('t')
+                'ث' -> sb.append("th")
+                'ج', 'غ' -> sb.append('g')
+                'ح', 'ه' -> sb.append('h')
+                'خ' -> sb.append("kh")
+                'د', 'ض' -> sb.append('d')
+                'ذ', 'ز', 'ظ' -> sb.append('z')
+                'ر' -> sb.append('r')
+                'س', 'ص' -> sb.append('s')
+                'ش' -> sb.append("sh")
+                'ف' -> sb.append('f')
+                'ق', 'ك' -> sb.append('k')
+                'ل' -> sb.append('l')
+                'م' -> sb.append('m')
+                'ن' -> sb.append('n')
+                'و' -> sb.append('o')
+                'ي' -> sb.append('i')
+                'پ' -> sb.append('b')
+                'ڤ' -> sb.append('v')
+                'چ' -> sb.append('j')
+                ' ' -> sb.append(' ')
+                in 'a'..'z', in '0'..'9' -> sb.append(ch)
+            }
+        }
+        return sb.toString().replace(WHITESPACE_REGEX, " ").trim()
+    }
+
     private val SIGNIFICANT_IGNORED_TOKENS = setOf(
-        "fc", "sc", "cf", "afc", "ac", "club", "team", "de", "del", "el", "al", "la", "le",
-        "نادي", "فريق", "سبورتينغ", "سبورتنج", "اتحاد", "اهلي", "اهلى", "مدينة", "سيتي", "يونايتد"
+        "fc", "sc", "cf", "afc", "sfc", "rsc", "fsc", "ac", "club", "team", "de", "del", "da", "do", "el", "al", "la", "le", "les",
+        "du", "des", "di", "of", "and", "the", "a",
+        "نادي", "فريق", "منتخب", "المنتخب", "مدينة"
+    )
+
+    private val WOMEN_TOKENS = setOf("women", "womens", "ladies", "w", "feminine", "feminin", "femenino", "frauen", "سيدات", "نسائي", "للسيدات")
+    private val YOUTH_TOKENS = setOf("u17", "u18", "u19", "u20", "u21", "u23", "b", "ii", "youth", "reserves", "الشباب", "الناشئين", "تحت")
+
+    private val NON_UNIQUE_CLUB_TOKENS = setOf(
+        "real", "city", "united", "madrid", "manchester", "milan", "milano", "inter",
+        "saint", "st", "san", "santa", "sporting", "olympique", "olympic", "athletic", "atletico",
+        "dynamo", "dinamo", "borussia", "eintracht", "club", "deportivo", "racing",
+        "royal", "union", "red", "star", "west", "east", "north", "south", "new", "port",
+        "sheffield", "bristol", "nottingham", "al", "el", "ahly", "ahli", "hilal", "ittihad",
+        "nasr", "nassr", "shabab", "wahda", "wehda", "arab", "arabi", "faisaly",
+        "riyadh", "saudi", "qatar", "egypt", "morocco", "tunisia",
+        "ريال", "سيتي", "يونايتد", "مانشستر", "مدريد", "ميلان", "ميلانو", "إنتر", "انتر",
+        "سان", "سانت", "سبورتينغ", "سبورتنج", "أولمبيك", "اولمبيك", "أتلتيك", "اتلتيك",
+        "أتلتيكو", "اتلتيكو", "بوروسيا", "بروسيا", "دينامو", "ديبورتيفو", "كلوب",
+        "اتحاد", "اهلي", "اهلى", "هلال", "شباب", "وحدة", "عربي", "نجم", "نهضة", "شبيبة", "مولودية",
+        "الرياضي", "رياضي", "بيضاوي", "تونس", "السعودي", "المصري", "الإماراتي", "الاماراتي", "القطري"
     )
 
     private val MULTILINGUAL_ALIASES: Map<String, String> = buildMap {
@@ -770,35 +957,276 @@ object BeinArabicEpgRepository {
                     FootballTeamLogoResolver.normalizeTeamName(n)
                 )
                 if (norm.isNotEmpty()) put(norm, canonical)
+                val stripped = CLUB_DESCRIPTOR_TOKEN_REGEX.replace(norm, " ")
+                    .replace(WHITESPACE_REGEX, " ")
+                    .trim()
+                if (stripped.isNotEmpty()) putIfAbsent(stripped, canonical)
             }
         }
 
-        add("bayern", "بايرن ميونخ", "بايرن ميونيخ", "بايرن", "bayern", "bayern munich", "bayern munchen")
-        add("dortmund", "بوروسيا دورتموند", "دورتموند", "dortmund", "borussia dortmund")
-        add("leverkusen", "باير ليفركوزن", "ليفركوزن", "leverkusen", "bayer leverkusen")
-        add("psg", "باريس سان جيرمان", "باريس", "psg", "paris saint germain")
-        add("mancity", "مانشستر سيتي", "مان سيتي", "سيتي", "manchester city", "man city")
-        add("manutd", "مانشستر يونايتد", "مان يونايتد", "يونايتد", "manchester united", "man utd")
-        add("arsenal", "أرسنال", "ارسنال", "arsenal")
-        add("liverpool", "ليفربول", "liverpool")
-        add("chelsea", "تشيلسي", "تشلسي", "chelsea")
-        add("tottenham", "توتنهام", "توتنهام هوتسبير", "tottenham", "spurs")
-        add("realmadrid", "ريال مدريد", "ريال", "real madrid")
-        add("barcelona", "برشلونة", "برشلونه", "برسا", "barcelona", "barca")
-        add("atleticomadrid", "أتلتيكو مدريد", "اتلتيكو مدريد", "أتلتيكو", "atletico madrid", "atletico")
-        add("inter", "إنتر ميلان", "انتر ميلان", "إنتر", "انتر", "inter milan", "inter")
-        add("acmilan", "أي سي ميلان", "اي سي ميلان", "ميلان", "ac milan", "milan")
+        // Premier League & EFL
+        add("arsenal", "أرسنال", "ارسنال", "آرسنال", "arsenal", "arsenal fc")
+        add("astonvilla", "أستون فيلا", "استون فيلا", "aston villa")
+        add("bournemouth", "بورنموث", "bournemouth", "afc bournemouth")
+        add("brentford", "برينتفورد", "برنتفورد", "brentford")
+        add("brighton", "برايتون", "برايتون هوف ألبيون", "brighton", "brighton hove albion", "brighton and hove albion")
+        add("chelsea", "تشيلسي", "تشلسي", "chelsea", "chelsea fc")
+        add("crystalpalace", "كريستال بالاس", "crystal palace")
+        add("everton", "إيفرتون", "ايفرتون", "everton")
+        add("fulham", "فولهام", "fulham")
+        add("liverpool", "ليفربول", "ليفرپول", "liverpool", "liverpool fc")
+        add("mancity", "مانشستر سيتي", "مان سيتي", "السيتي", "سيتي", "manchester city", "man city")
+        add("manutd", "مانشستر يونايتد", "مان يونايتد", "اليونايتد", "يونايتد", "manchester united", "man united", "man utd")
+        add("newcastle", "نيوكاسل يونايتد", "نيوكاسل", "newcastle", "newcastle united")
+        add("nottinghamforest", "نوتينغهام فورست", "نوتنغهام فورست", "نوتنجهام فورست", "نوتنجهام", "nottingham forest")
+        add("tottenham", "توتنهام", "توتنهام هوتسبير", "توتنهام هوتسبر", "tottenham", "tottenham hotspur", "spurs")
+        add("westham", "وست هام", "وست هام يونايتد", "ويست هام", "west ham", "west ham united")
+        add("wolves", "وولفرهامبتون", "ولفرهامبتون", "wolves", "wolverhampton", "wolverhampton wanderers")
+        add("ipswich", "إيبسويتش تاون", "ايبسويتش", "إيبسويتش", "ipswich", "ipswich town")
+        add("leicester", "ليستر سيتي", "ليستر", "leicester", "leicester city")
+        add("southampton", "ساوثهامبتون", "ساوثامبتون", "southampton")
+        add("leeds", "ليدز يونايتد", "ليدز", "leeds", "leeds united")
+        add("sunderland", "سندرلاند", "sunderland")
+        add("burnley", "بيرنلي", "برنلي", "burnley")
+        add("sheffutd", "شيفيلد يونايتد", "sheffield united", "sheff utd")
+        add("sheffwed", "شيفيلد وينزداي", "sheffield wednesday", "sheff wed")
+        add("coventry", "كوفنتري سيتي", "كوفنتري", "coventry", "coventry city")
+        add("blackburn", "بلاكبيرن", "بلاكبيرن روفرز", "blackburn", "blackburn rovers")
+        add("birmingham", "برمنغهام", "برمنجهام", "برمنغهام سيتي", "birmingham", "birmingham city")
+        add("middlesbrough", "ميدلزبره", "ميدلزبره", "middlesbrough")
+        add("norwich", "نورويتش سيتي", "نوريتش سيتي", "نورويتش", "norwich", "norwich city")
+        add("westbrom", "وست بروميتش", "وست بروميتش ألبيون", "west bromwich", "west bromwich albion", "west brom")
+        add("luton", "لوتون تاون", "لوتون", "luton", "luton town")
+
+        // La Liga & Segunda
+        add("realmadrid", "ريال مدريد", "الريال", "ريال", "real madrid", "real madrid cf")
+        add("barcelona", "برشلونة", "برشلونه", "البرسا", "برسا", "barcelona", "fc barcelona", "barca")
+        add("atleticomadrid", "أتلتيكو مدريد", "أتليتكو مدريد", "اتلتيكو مدريد", "اتليتكو مدريد", "أتلتيكو", "اتلتيكو", "atletico madrid", "atletico de madrid", "atletico")
+        add("athleticbilbao", "أتلتيك بلباو", "أتليتك بلباو", "اتلتيك بلباو", "بلباو", "athletic bilbao", "athletic club")
+        add("realsociedad", "ريال سوسيداد", "سوسيداد", "real sociedad")
+        add("realbetis", "ريال بيتيس", "بيتيس", "real betis", "betis")
+        add("villarreal", "فياريال", "villarreal")
+        add("valencia", "فالنسيا", "valencia")
+        add("sevilla", "إشبيلية", "اشبيلية", "sevilla", "seville")
+        add("girona", "جيرونا", "girona")
+        add("celtavigo", "سيلتا فيغو", "سيلتا فيجو", "celta vigo", "rc celta", "celta")
+        add("osasuna", "أوساسونا", "اوساسونا", "osasuna")
+        add("mallorca", "مايوركا", "ريال مايوركا", "mallorca", "rcd mallorca")
+        add("rayovallecano", "رايو فاليكانو", "rayo vallecano")
+        add("getafe", "خيتافي", "خيتافى", "getafe")
+        add("espanyol", "إسبانيول", "اسبانيول", "espanyol", "rcd espanyol")
+        add("alaves", "ألافيس", "ديبورتيفو ألافيس", "ديبورتيفو الافيس", "الافيس", "alaves", "deportivo alaves")
+        add("deportivolacoruna", "ديبورتيفو لاكورونيا", "لاكورونيا", "deportivo la coruna", "deportivo de a coruna", "deportivo coruna")
+        add("leganes", "ليغانيس", "ليجانيس", "leganes")
+        add("laspalmas", "لاس بالماس", "las palmas")
+        add("valladolid", "بلد الوليد", "ريال بلد الوليد", "valladolid", "real valladolid")
+        add("malaga", "مالاجا", "مالقا", "مالقة", "malaga")
+        add("levante", "ليفانتي", "ليفانتى", "levante")
+        add("cadiz", "قادش", "cadiz")
+        add("granada", "غرناطة", "granada")
+        add("almeria", "ألميريا", "الميريا", "almeria")
+        add("elche", "إلتشي", "التيش", "التشي", "elche")
+        add("zaragoza", "سرقسطة", "ريال سرقسطة", "zaragoza", "real zaragoza")
+        add("realoviedo", "ريال أوفييدو", "ريال اوفييدو", "أوفييدو", "real oviedo", "oviedo")
+
+        // Serie A
+        add("inter", "إنتر ميلان", "انتر ميلان", "إنتر ميلانو", "انتر ميلانو", "إنتر", "انتر", "inter milan", "inter", "internazionale")
+        add("acmilan", "أي سي ميلان", "اي سي ميلان", "إي سي ميلان", "ميلان", "الميلان", "ac milan", "milan")
         add("juventus", "يوفنتوس", "يوفي", "juventus", "juve")
-        add("roma", "روما", "roma")
-        add("napoli", "نابولي", "napoli")
-        add("alhilal", "الهلال", "hilal", "al hilal")
-        add("alnassr", "النصر", "nassr", "al nassr")
-        add("alittihad", "الاتحاد", "ittihad", "al ittihad")
-        add("alahly", "الأهلي", "الاهلي", "ahly", "al ahly")
-        add("zamalek", "الزمالك", "zamalek")
-        add("esperance", "الترجي", "ترجي", "esperance")
-        add("wydad", "الوداد", "wydad")
-        add("raja", "الرجاء", "raja")
+        add("napoli", "نابولي", "نابولى", "napoli", "ssc napoli")
+        add("roma", "روما", "إي إس روما", "اي اس روما", "as roma", "roma")
+        add("lazio", "لاتسيو", "لاتزيو", "lazio", "ss lazio")
+        add("atalanta", "أتالانتا", "اتالانتا", "atalanta")
+        add("fiorentina", "فيورنتينا", "fiorentina")
+        add("bologna", "بولونيا", "bologna")
+        add("torino", "تورينو", "torino")
+        add("udinese", "أودينيزي", "اودينيزي", "udinese")
+        add("como", "كومو", "como")
+        add("cagliari", "كالياري", "cagliari")
+        add("parma", "بارما", "parma")
+        add("monza", "مونزا", "monza")
+        add("genoa", "جنوى", "جنوة", "genoa")
+        add("venezia", "فينيزيا", "venezia")
+        add("sassuolo", "ساسولو", "sassuolo")
+        add("verona", "هيلاس فيرونا", "فيرونا", "verona", "hellas verona")
+        add("lecce", "ليتشي", "lecce")
+        add("empoli", "إمبولي", "امبولي", "empoli")
+
+        // Bundesliga
+        add("bayern", "بايرن ميونخ", "بايرن ميونيخ", "البايرن", "بايرن", "bayern", "bayern munich", "bayern munchen")
+        add("dortmund", "بروسيا دورتموند", "بوروسيا دورتموند", "دورتموند", "dortmund", "borussia dortmund", "bvb")
+        add("leverkusen", "باير ليفركوزن", "بايرن ليفركوزن", "ليفركوزن", "leverkusen", "bayer leverkusen")
+        add("leipzig", "لايبزيغ", "ار بي لايبزيج", "لايبزيج", "rb leipzig", "leipzig")
+        add("stuttgart", "شتوتغارت", "شتوتجارت", "stuttgart", "vfb stuttgart")
+        add("frankfurt", "آينتراخت فرانكفورت", "اينتراخت فرانكفورت", "فرانكفورت", "eintracht frankfurt", "frankfurt")
+        add("wolfsburg", "فولفسبورغ", "فولفسبورج", "wolfsburg")
+        add("freiburg", "فرايبورغ", "فرايبورج", "freiburg")
+        add("monchengladbach", "بوروسيا مونشنغلادباخ", "مونشنغلادباخ", "مونشنجلادباخ", "monchengladbach", "borussia monchengladbach", "gladbach")
+        add("hoffenheim", "هوفنهايم", "hoffenheim")
+        add("werderbremen", "فيردر بريمن", "بريمن", "werder bremen", "bremen")
+        add("unionberlin", "يونيون برلين", "أونيون برلين", "union berlin")
+        add("mainz", "ماينز", "ماينتس", "mainz", "mainz 05")
+        add("augsburg", "أوغسبورغ", "اوغسبورج", "augsburg")
+        add("stpauli", "سانت باولي", "st pauli", "fc st pauli")
+        add("hsv", "هامبورغ", "هامبورج", "hamburger sv", "hamburger", "hsv")
+        add("koln", "كولن", "koln", "fc koln", "cologne")
+
+        // Ligue 1 & Ligue 2
+        add("psg", "باريس سان جيرمان", "باريس سانجيرمان", "باريس", "بي اس جي", "psg", "paris saint germain", "paris sg")
+        add("marseille", "مارسيليا", "أولمبيك مارسيليا", "اولمبيك مارسيليا", "marseille", "olympique marseille", "olympique de marseille")
+        add("monaco", "موناكو", "monaco", "as monaco")
+        add("lyon", "ليون", "أولمبيك ليون", "اولمبيك ليون", "lyon", "olympique lyonnais", "olympique lyon")
+        add("lille", "ليل", "lille", "losc", "lille osc")
+        add("nice", "نيس", "nice", "ogc nice")
+        add("rennes", "رين", "ستاد رين", "rennes", "stade rennais")
+        add("lens", "لانس", "لنس", "lens", "rc lens")
+        add("brest", "بريست", "ستاد بريست", "brest", "stade brestois", "stade brestois 29")
+        add("strasbourg", "ستراسبورغ", "ستراسبورج", "strasbourg", "rc strasbourg")
+        add("nantes", "نانت", "nantes", "fc nantes")
+        add("toulouse", "تولوز", "toulouse")
+        add("lehavre", "لوهافر", "لو هافر", "le havre", "havre", "havre ac")
+        add("lorient", "لوريان", "lorient", "fc lorient")
+        add("montpellier", "مونبلييه", "مونبيلييه", "montpellier")
+        add("stetienne", "سانت إيتيان", "سانت ايتيان", "سانت إتيان", "saint etienne", "st etienne", "asse")
+        add("reims", "ريمس", "ستاد ريمس", "reims", "stade de reims")
+        add("auxerre", "أوكسير", "اوكسير", "auxerre", "aj auxerre")
+        add("angers", "أنجيه", "انجيه", "angers", "angers sco")
+        add("troyes", "تروا", "troyes", "estac troyes")
+        add("sochaux", "سوشو", "sochaux")
+
+        // Europe, Turkey, Americas
+        add("ajax", "أياكس", "اياكس", "أياكس أمستردام", "ajax")
+        add("psv", "أيندهوفن", "ايندهوفن", "psv", "psv eindhoven")
+        add("feyenoord", "فينورد", "فاينورد", "feyenoord")
+        add("az", "ألكمار", "الكمار", "az alkmaar", "alkmaar")
+        add("twente", "تفينتي", "twente")
+        add("benfica", "بنفيكا", "benfica", "sl benfica")
+        add("porto", "بورتو", "porto", "fc porto")
+        add("sportingcp", "سبورتينغ لشبونة", "سبورتنج لشبونة", "sporting cp", "sporting lisbon")
+        add("braga", "سبورتينغ براغا", "براغا", "سبورتنج براجا", "braga", "sc braga")
+        add("galatasaray", "غلطة سراي", "جالطة سراي", "جالاطا سراي", "غلاطة سراي", "galatasaray", "galatasaray sk")
+        add("fenerbahce", "فنربخشة", "فنربخشه", "فنار بخشه", "فنربهتشه", "fenerbahce", "fenerbahce sk")
+        add("besiktas", "بشكتاش", "بشيكتاش", "besiktas", "besiktas jk")
+        add("trabzonspor", "طرابزون سبور", "ترابزون سبور", "طرابزون", "trabzonspor")
+        add("basaksehir", "باشاك شهير", "إسطنبول باشاك شهير", "basaksehir", "istanbul basaksehir")
+        add("kasimpasa", "قاسم باشا", "kasimpasa")
+        add("samsunspor", "سامسون سبور", "samsunspor")
+        add("konyaspor", "قونيا سبور", "كونيا سبور", "konyaspor")
+        add("antalyaspor", "أنطاليا سبور", "انطاليا سبور", "antalyaspor")
+        add("goztepe", "غوزتيبي", "جوزتيبي", "goztepe")
+        add("celtic", "سيلتك", "سلتيك", "celtic")
+        add("rangers", "رينجرز", "جلاسكو رينجرز", "rangers")
+        add("salzburg", "ريد بول سالزبورغ", "سالزبورغ", "سالزبورج", "salzburg", "rb salzburg")
+        add("shakhtar", "شاختار دونيتسك", "شاختار", "shakhtar", "shakhtar donetsk")
+        add("dynamokyiv", "دينامو كييف", "dynamo kyiv")
+        add("clubbrugge", "كلوب بروج", "club brugge", "brugge")
+        add("anderlecht", "أندرلخت", "اندرلخت", "anderlecht")
+        add("olympiacos", "أولمبياكوس", "اولمبياكوس", "olympiacos")
+        add("paok", "باوك", "paok")
+        add("panathinaikos", "باناثينايكوس", "panathinaikos")
+        add("dinamozagreb", "دينامو زغرب", "dinamo zagreb")
+        add("spartaprague", "سبارتا براغ", "sparta prague")
+        add("slaviaprague", "سلافيا براغ", "slavia prague")
+        add("youngboys", "يانغ بويز", "يونغ بويز", "young boys")
+        add("copenhagen", "كوبنهاغن", "كوبنهاجن", "copenhagen", "fc copenhagen")
+        add("bodoglimt", "بودو غليمت", "بودو جليمت", "bodo glimt")
+        add("intermiami", "إنتر ميامي", "انتر ميامي", "inter miami")
+        add("flamengo", "فلامينغو", "فلامنجو", "flamengo")
+        add("palmeiras", "بالميراس", "palmeiras")
+        add("riverplate", "ريفر بليت", "river plate")
+        add("bocajuniors", "بوكا جونيورز", "boca juniors")
+
+        // MENA, CAF & AFC clubs (common in beIN schedules)
+        add("alhilal", "الهلال", "الهلال السعودي", "al hilal", "al hilal sfc")
+        add("alnassr", "النصر", "النصر السعودي", "al nassr", "al nassr club")
+        add("alittihad", "الاتحاد", "الاتحاد السعودي", "اتحاد جدة", "al ittihad")
+        add("alahlisaudi", "الأهلي السعودي", "الاهلي السعودي", "اهلي جدة", "أهلي جدة", "al ahli saudi", "al ahli")
+        add("alshabab", "الشباب", "الشباب السعودي", "al shabab")
+        add("alettifaq", "الاتفاق", "الاتفاق السعودي", "al ettifaq")
+        add("alqadsiah", "القادسية", "القادسية السعودي", "al qadsiah", "al qadisiya")
+        add("altaawoun", "التعاون", "al taawoun")
+        add("alfateh", "الفتح", "al fateh")
+        add("alahlyegy", "الأهلي", "الأهلي المصري", "الاهلي المصري", "الاهلي", "al ahly", "al ahly sc")
+        add("zamalek", "الزمالك", "zamalek", "zamalek sc")
+        add("pyramids", "بيراميدز", "pyramids", "pyramids fc")
+        add("wydad", "الوداد", "الوداد البيضاوي", "الوداد الرياضي", "wydad", "wydad ac", "wac")
+        add("raja", "الرجاء", "الرجاء البيضاوي", "الرجاء الرياضي", "raja", "raja casablanca", "rca")
+        add("asfar", "الجيش الملكي", "as far", "asfar")
+        add("rsberkane", "نهضة بركان", "بركان", "rs berkane", "rsb")
+        add("masfes", "المغرب الفاسي", "المغرب الفاسى", "mas de fes", "mas fes")
+        add("esperance", "الترجي", "الترجي التونسي", "الترجي الرياضي", "esperance", "esperance de tunis", "est")
+        add("etoilesahel", "النجم الساحلي", "النجم الرياضي الساحلي", "etoile du sahel", "ess")
+        add("cssfaxien", "الصفاقسي", "النادي الصفاقسي", "cs sfaxien", "sfaxien")
+        add("clubafricain", "الإفريقي", "الافريقي", "النادي الإفريقي", "النادي الافريقي", "club africain")
+        add("mcalger", "مولودية الجزائر", "mc alger", "mca")
+        add("crbelouizdad", "شباب بلوزداد", "cr belouizdad", "crb")
+        add("jskabylie", "شبيبة القبائل", "js kabylie", "jsk")
+        add("usmalger", "اتحاد الجزائر", "اتحاد العاصمة", "usm alger", "usma")
+        add("sundowns", "صن داونز", "ماميلودي صن داونز", "mamelodi sundowns", "sundowns")
+        add("orlandopirates", "أورلاندو بايرتس", "اورلاندو بايرتس", "orlando pirates", "opfc")
+        add("simbasc", "سيمبا", "simba", "simba sc")
+        add("yanga", "يانج أفريكانز", "يانغ أفريكانز", "young africans", "yanga")
+        add("tpmazembe", "مازيمبي", "تي بي مازيمبي", "tp mazembe", "mazembe")
+        add("alain", "العين", "العين الإماراتي", "العين الاماراتي", "al ain")
+        add("alwasl", "الوصل", "الوصل الإماراتي", "الوصل الاماراتي", "al wasl")
+        add("shababalahli", "شباب الأهلي", "شباب اهلي دبي", "shabab al ahli")
+        add("sharjah", "الشارقة", "sharjah")
+        add("aljazira", "الجزيرة", "الجزيرة الإماراتي", "al jazira")
+        add("alsadd", "السد", "السد القطري", "al sadd")
+        add("alduhail", "الدحيل", "al duhail")
+        add("alrayyan", "الريان", "الريان القطري", "al rayyan")
+        add("algharafa", "الغرافة", "al gharafa")
+        add("alshorta", "الشرطة", "الشرطة العراقي", "al shorta")
+        add("alquwa", "القوة الجوية", "al quwa al jawiya")
+        add("alfaisalyjor", "الفيصلي", "الفيصلي الأردني", "al faisaly")
+        add("esteghlal", "الاستقلال", "الإستقلال", "esteghlal")
+        add("persepolis", "برسبوليس", "بيرسبوليس", "persepolis")
+        add("tractor", "تراكتور", "تراكتور سازي", "tractor")
+        add("pakhtakor", "باختاكور", "باختاكور", "pakhtakor")
+        add("neftchi", "نيفتشي", "نيفتشي فرغانة", "neftchi", "pfc neftchi")
+
+        // National teams
+        add("nat_france", "فرنسا", "منتخب فرنسا", "france")
+        add("nat_spain", "إسبانيا", "اسبانيا", "منتخب اسبانيا", "spain")
+        add("nat_england", "إنجلترا", "انجلترا", "منتخب انجلترا", "england")
+        add("nat_germany", "ألمانيا", "المانيا", "منتخب المانيا", "germany")
+        add("nat_italy", "إيطاليا", "ايطاليا", "منتخب ايطاليا", "italy")
+        add("nat_portugal", "البرتغال", "منتخب البرتغال", "portugal")
+        add("nat_netherlands", "هولندا", "منتخب هولندا", "netherlands", "holland")
+        add("nat_belgium", "بلجيكا", "منتخب بلجيكا", "belgium")
+        add("nat_croatia", "كرواتيا", "منتخب كرواتيا", "croatia")
+        add("nat_switzerland", "سويسرا", "منتخب سويسرا", "switzerland")
+        add("nat_turkey", "تركيا", "منتخب تركيا", "turkey", "turkiye")
+        add("nat_brazil", "البرازيل", "منتخب البرازيل", "brazil")
+        add("nat_argentina", "الأرجنتين", "الارجنتين", "منتخب الارجنتين", "argentina")
+        add("nat_uruguay", "أوروغواي", "اوروغواي", "uruguay")
+        add("nat_colombia", "كولومبيا", "colombia")
+        add("nat_usa", "الولايات المتحدة", "أمريكا", "امريكا", "usa", "united states")
+        add("nat_mexico", "المكسيك", "mexico")
+        add("nat_morocco", "المغرب", "منتخب المغرب", "morocco")
+        add("nat_egypt", "مصر", "منتخب مصر", "egypt")
+        add("nat_algeria", "الجزائر", "منتخب الجزائر", "algeria")
+        add("nat_tunisia", "تونس", "منتخب تونس", "tunisia")
+        add("nat_saudi", "السعودية", "السعوديه", "منتخب السعودية", "saudi arabia")
+        add("nat_qatar", "قطر", "منتخب قطر", "qatar")
+        add("nat_iraq", "العراق", "منتخب العراق", "iraq")
+        add("nat_jordan", "الأردن", "الاردن", "منتخب الاردن", "jordan")
+        add("nat_uae", "الإمارات", "الامارات", "uae", "united arab emirates")
+        add("nat_bahrain", "البحرين", "bahrain")
+        add("nat_oman", "عمان", "سلطنة عمان", "oman")
+        add("nat_kuwait", "الكويت", "منتخب الكويت", "kuwait")
+        add("nat_syria", "سوريا", "منتخب سوريا", "syria")
+        add("nat_palestine", "فلسطين", "منتخب فلسطين", "palestine")
+        add("nat_ivorycoast", "كوت ديفوار", "ساحل العاج", "ivory coast", "cote divoire")
+        add("nat_senegal", "السنغال", "senegal")
+        add("nat_nigeria", "نيجيريا", "nigeria")
+        add("nat_cameroon", "الكاميرون", "cameroon")
+        add("nat_ghana", "غانا", "منتخب غانا", "ghana")
+        add("nat_japan", "اليابان", "japan")
+        add("nat_southkorea", "كوريا الجنوبية", "south korea", "korea republic")
+        add("nat_iran", "إيران", "ايران", "iran")
+        add("nat_uzbekistan", "أوزبكستان", "اوزبكستان", "uzbekistan")
+        add("nat_australia", "أستراليا", "استراليا", "australia")
     }
 
     private fun lookupMultilingualAlias(noAlName: String): String {
@@ -845,7 +1273,6 @@ object BeinArabicEpgRepository {
         val m = matches.toDouble()
         val jaro = (m / s1.length + m / s2.length + (m - transpositions / 2.0) / m) / 3.0
 
-        // Winkler prefix bonus (up to 4 matching initial chars)
         var prefix = 0
         val maxPrefix = min(4, min(s1.length, s2.length))
         for (i in 0 until maxPrefix) {
@@ -855,29 +1282,56 @@ object BeinArabicEpgRepository {
     }
 
     /**
-     * Fetches today's beIN channel schedule using Yallakora and fallbacks.
+     * Fetches today's beIN channel schedule:
+     * 1. Primary: `al7omed/bein-epg` auto-updating guide (`guide.xml` + GitHub raw mirror)
+     * 2. Fallback 1: Yallakora match center
+     * 3. Fallback 2: Legacy XMLTV mirrors
+     * 4. Fallback 3: beIN official web schedule
      */
     private suspend fun fetchBackendBeinSchedule(nowMs: Long): List<BeinChannelMatchEntry> {
-        // 1. Primary: Yallakora match center
+        val (dayStartMs, dayEndMs) = computeLocalDayBounds(nowMs)
+
+        // Support legacy isolated tests that only set yallakoraUrlOverride
+        if (yallakoraUrlOverride != null && primaryEpgUrlsOverride == null) {
+            val ykOverrideMatches = runCatching { fetchYallakoraMatches(nowMs) }.getOrDefault(emptyList())
+            if (ykOverrideMatches.isNotEmpty()) return ykOverrideMatches
+        }
+
+        // 1. Primary: al7omed/bein-epg XMLTV feed
+        val primaryUrls = primaryEpgUrlsOverride ?: PRIMARY_EPG_URLS
+        val primaryMatches = runCatching {
+            raceXmltvUrlList(primaryUrls, dayStartMs, dayEndMs, nowMs)
+        }.getOrDefault(emptyList())
+        if (primaryMatches.isNotEmpty()) {
+            return primaryMatches
+        }
+
+        // 2. Fallback 1: Yallakora match center
         val ykMatches = runCatching { fetchYallakoraMatches(nowMs) }.getOrDefault(emptyList())
         if (ykMatches.isNotEmpty()) {
             return ykMatches
         }
 
-        // 2. Secondary fallback: race XMLTV mirrors
-        val (dayStartMs, dayEndMs) = computeLocalDayBounds(nowMs)
-        val xmltvMatches = runCatching { raceXmltvMirrors(dayStartMs, dayEndMs, nowMs) }.getOrDefault(emptyList())
+        // 3. Fallback 2: Legacy XMLTV mirrors
+        val fallbackXmltvUrls = fallbackXmltvUrlsOverride ?: FALLBACK_XMLTV_URLS
+        val xmltvMatches = runCatching {
+            raceXmltvUrlList(fallbackXmltvUrls, dayStartMs, dayEndMs, nowMs)
+        }.getOrDefault(emptyList())
         if (xmltvMatches.isNotEmpty()) {
             return xmltvMatches
         }
 
-        // 3. Tertiary fallback: beIN official web schedule
-        val webMatches = runCatching { fetchBeinWebFallbackMatches(nowMs, dayStartMs, dayEndMs) }.getOrDefault(emptyList())
-        return webMatches
+        // 4. Fallback 3: beIN official web schedule
+        return runCatching { fetchBeinWebFallbackMatches(nowMs, dayStartMs, dayEndMs) }.getOrDefault(emptyList())
     }
 
     private fun readDiskScheduleCache(): List<BeinChannelMatchEntry> {
         val prefs = schedulePrefs() ?: return emptyList()
+        val expMs = prefs.getLong(KEY_EXPIRATION_MS, 0L)
+        if (expMs > 0L && System.currentTimeMillis() >= expMs) {
+            prefs.edit().clear().apply()
+            return emptyList()
+        }
         val rawJson = prefs.getString(KEY_MATCHES_JSON, "").orEmpty()
         if (rawJson.isBlank()) return emptyList()
 
@@ -921,7 +1375,7 @@ object BeinArabicEpgRepository {
             }
             val currentDay = localDayKeyFmt.get()?.format(Date(nowMs)).orEmpty()
             val currentHour = localHourKeyFmt.get()?.format(Date(nowMs)).orEmpty()
-            val expMs = nowMs + CACHE_TTL_MS
+            val expMs = computeDayExpirationMs(nowMs)
 
             prefs.edit()
                 .putString(KEY_DAY_KEY, currentDay)
@@ -947,7 +1401,7 @@ object BeinArabicEpgRepository {
     }
 
     // -----------------------------------------------------------------------------------------
-    // HTML / XMLTV Schedule Fetching & Parsing (Preserved for lightweight schedule extraction)
+    // HTML / XMLTV Schedule Fetching & Parsing
     // -----------------------------------------------------------------------------------------
 
     private val YK_TOUR_HEADER_REGEX = Regex(
@@ -1093,9 +1547,8 @@ object BeinArabicEpgRepository {
         if (!normalized.contains("bein") && !normalized.contains("بي ان") && !normalized.contains("بين")) {
             return null
         }
-        if (normalized.contains("xtra") || normalized.contains("extra") || normalized.contains("news") ||
-            normalized.contains("max") || normalized.contains("afc") || normalized.contains("en") ||
-            normalized.contains("fr")
+        if (EXCLUDED_CHANNEL_KEYWORD_REGEX.containsMatchIn(normalized) ||
+            EXCLUDED_LANG_REGEX.containsMatchIn(normalized)
         ) {
             return null
         }
@@ -1126,31 +1579,33 @@ object BeinArabicEpgRepository {
         return cal.timeInMillis
     }
 
-    private suspend fun raceXmltvMirrors(
+    private suspend fun raceXmltvUrlList(
+        urls: List<String>,
         dayStartMs: Long,
         dayEndMs: Long,
         nowMs: Long
     ): List<BeinChannelMatchEntry> = coroutineScope {
+        if (urls.isEmpty()) return@coroutineScope emptyList()
         val winner = CompletableDeferred<List<BeinChannelMatchEntry>>()
-        var lastError: Throwable? = null
-        val jobs = PRIMARY_EPG_URLS.map { url ->
+        val jobs = urls.map { url ->
             async(Dispatchers.IO) {
                 try {
                     val req = Request.Builder()
                         .url(url)
+                        .cacheControl(CacheControl.FORCE_NETWORK)
                         .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
-                        .header("Accept", "application/xml, application/gzip, */*")
+                        .header("Accept", "application/xml, text/xml, application/gzip, */*")
                         .build()
                     val matches = xmltvClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use emptyList()
                         val rawStream = resp.body?.byteStream() ?: return@use emptyList()
-                        parseXmltvGzipStream(rawStream, dayStartMs, dayEndMs, nowMs)
+                        parseXmltvAutoStream(rawStream, dayStartMs, dayEndMs, nowMs)
                     }
                     if (matches.isNotEmpty() && !winner.isCompleted) {
                         winner.complete(matches)
                     }
-                } catch (t: Throwable) {
-                    lastError = t
+                } catch (_: Throwable) {
+                    // Race other mirrors or return empty so fallback sources can handle it
                 }
             }
         }
@@ -1163,21 +1618,27 @@ object BeinArabicEpgRepository {
         val result = winner.await()
         jobs.forEach { it.cancel() }
         watcher.cancel()
-        val err = lastError
-        if (result.isEmpty() && err != null) throw err
         result
     }
 
-    private fun parseXmltvGzipStream(
+    private fun parseXmltvAutoStream(
         rawStream: InputStream,
         dayStartMs: Long,
         dayEndMs: Long,
         nowMs: Long
     ): List<BeinChannelMatchEntry> {
         val buffered = BufferedInputStream(rawStream, 65536)
-        val gzip = GZIPInputStream(buffered, 65536)
-        return gzip.use { gz ->
-            parseXmltvStreamInternal(gz, dayStartMs, dayEndMs, nowMs)
+        buffered.mark(4)
+        val b0 = buffered.read()
+        val b1 = buffered.read()
+        buffered.reset()
+        val stream: InputStream = if (b0 == 0x1f && b1 == 0x8b) {
+            GZIPInputStream(buffered, 65536)
+        } else {
+            buffered
+        }
+        return stream.use { s ->
+            parseXmltvStreamInternal(s, dayStartMs, dayEndMs, nowMs)
         }
     }
 
@@ -1257,12 +1718,14 @@ object BeinArabicEpgRepository {
                         "programme" -> {
                             val resolved = channelMap[progChannelId]
                             if (resolved != null) {
-                                val (startMs, stopMs) = parseProgrammeTimes(progStartStr, progStopStr)
+                                val (startMs, rawStopMs) = parseProgrammeTimes(progStartStr, progStopStr)
+                                val stopMs = if (rawStopMs > 0L) rawStopMs else if (startMs > 0L) startMs + 115L * 60_000L else 0L
                                 if (isProgrammeInDayWindow(startMs, stopMs, dayStartMs, dayEndMs) &&
                                     !isReplayOrNonLiveProgramme(progTitle, progSubTitle, progDesc)
                                 ) {
                                     val (home, away) = extractTeams(progTitle, progSubTitle, progDesc) ?: (null to null)
                                     if (home != null && away != null) {
+                                        val league = extractLeagueSuffix(progTitle)
                                         val dedupeKey = "${resolved.first}:$startMs:$home:$away"
                                         if (seen.add(dedupeKey)) {
                                             matches.add(
@@ -1272,7 +1735,8 @@ object BeinArabicEpgRepository {
                                                     channelNumber = resolved.first,
                                                     startEpochMs = startMs,
                                                     stopEpochMs = stopMs,
-                                                    rawTitle = progTitle
+                                                    rawTitle = progTitle,
+                                                    leagueName = league
                                                 )
                                             )
                                         }
@@ -1290,17 +1754,25 @@ object BeinArabicEpgRepository {
 
     private fun isReplayOrNonLiveProgramme(title: String, subTitle: String, desc: String): Boolean {
         val combined = "$title $subTitle $desc".lowercase(Locale.US)
-        val replayKeywords = listOf(
-            "إعادة", "تسجيل", "مسجل", "ملخص", "replay", "rerun", "highlights", "magazine"
+        val nonMatchKeywords = listOf(
+            "إعادة", "تسجيل", "مسجل", "ملخص", "replay", "rerun", "highlight", "mini match",
+            "magazine", "review", "stories", "netbusters", "behind the scene", "farewell",
+            "all goals", "best of", "in the footsteps",
+            // Non-football events broadcast on beIN SPORTS 1-8
+            "nba", "nfl", "national football league", "formula 1", "grand prix",
+            "roland garros", "australian open", "wimbledon", "us open",
+            "singles final", "double final", "padel", "fip ", "handball", "starligue",
+            "volleyball", "volstar", "triathlon", "utmb", "athletics",
+            "practice 1", "practice 2", "practice 3", "qualifying"
         )
-        return replayKeywords.any { combined.contains(it) }
+        return nonMatchKeywords.any { combined.contains(it) }
     }
 
-    private val EXCLUDED_LANG_MARKERS = listOf(
-        "_en", ".en", "english", "_fr", ".fr", "french", "_tr", ".tr", "turk",
-        "_es", "spain", "espanol", "aus", "usa", "hk", "my", "sg", "th", "id", "ph", "nz"
-    )
-
+    /**
+     * Resolves channels 1..9 from either MENA XMLTV (`beINSports1.qa@MENA` .. `beINSports9.qa@MENA`)
+     * or Arabic beIN feeds while strictly excluding `AFC`, `beIN Xtra`, `Max`, `News`, `NBA`,
+     * open non-numbered `beINSports.qa@MENA`, and foreign language feeds (`EN`, `FR`, `TR`, `ES`).
+     */
     internal fun resolveArabicBeinChannel1To9(
         channelId: String,
         displayNames: List<String>
@@ -1309,23 +1781,34 @@ object BeinArabicEpgRepository {
         val joinedDisplay = displayNames.joinToString(" ").trim()
         val combinedLower = "$idLower ${joinedDisplay.lowercase(Locale.US)}"
 
-        if (!combinedLower.contains("bein")) return null
-        if (combinedLower.contains("xtra") || combinedLower.contains("extra") ||
-            combinedLower.contains("news") || combinedLower.contains("afc") || combinedLower.contains("nba")
+        if (!combinedLower.contains("bein") && !combinedLower.contains("بي ان") && !combinedLower.contains("بين")) {
+            return null
+        }
+        if (EXCLUDED_CHANNEL_KEYWORD_REGEX.containsMatchIn(idLower) ||
+            EXCLUDED_CHANNEL_KEYWORD_REGEX.containsMatchIn(joinedDisplay.lowercase(Locale.US))
         ) {
             return null
         }
-        for (marker in EXCLUDED_LANG_MARKERS) {
-            if (idLower.contains(marker) || combinedLower.contains(marker)) return null
+        if (EXCLUDED_LANG_REGEX.containsMatchIn(idLower) ||
+            EXCLUDED_LANG_REGEX.containsMatchIn(joinedDisplay.lowercase(Locale.US))
+        ) {
+            return null
         }
-        val hasArabicIndicator = idLower.contains("_ar") || idLower.contains(".ar") ||
-            joinedDisplay.any { it in '\u0600'..'\u06FF' } || combinedLower.contains("arabic") || combinedLower.contains("العربية")
-        if (!hasArabicIndicator) return null
 
         val chNum = extractChannelNumber1To9(normalizeArabicDigits(channelId))
             ?: extractChannelNumber1To9(normalizeArabicDigits(joinedDisplay))
             ?: return null
 
+        val hasArabicOrMenaIndicator = idLower.contains("_ar") ||
+            idLower.contains(".ar") ||
+            idLower.contains("@mena") ||
+            joinedDisplay.any { it in '\u0600'..'\u06FF' } ||
+            combinedLower.contains("arabic") ||
+            combinedLower.contains("العربية") ||
+            combinedLower.contains("mena") ||
+            combinedLower.contains("bein sports $chNum")
+
+        if (!hasArabicOrMenaIndicator) return null
         return chNum to "beIN SPORTS $chNum"
     }
 
@@ -1339,30 +1822,64 @@ object BeinArabicEpgRepository {
         return if (allDigits.size == 1 && allDigits[0] in 1..9) allDigits[0] else null
     }
 
-    private val TEAM_SPLIT_PATTERNS = listOf(
+    private val PRIMARY_TEAM_SPLIT_PATTERNS = listOf(
         Regex("""\s+(?:ضد|أمام|امام|في مواجهة|x|vs\.?|v\.?)\s+""", RegexOption.IGNORE_CASE),
-        Regex("""\s*[×]\s*"""),
-        Regex("""\s+[-–—]\s+""")
+        Regex("""\s*[×]\s*""")
     )
+
+    private val FALLBACK_DASH_SPLIT_PATTERN = Regex("""\s+[-–—]\s+""")
+
+    private fun trimTrailingCompetition(teamChunk: String): String {
+        var clean = teamChunk.substringBefore("|")
+        val split = TRAILING_COMPETITION_SPLIT_REGEX.split(clean, limit = 2)
+        if (split.isNotEmpty()) {
+            clean = split[0]
+        }
+        return clean.replace(WHITESPACE_REGEX, " ").trim()
+    }
+
+    private fun extractLeagueSuffix(title: String): String {
+        val afterVs = PRIMARY_TEAM_SPLIT_PATTERNS
+            .asSequence()
+            .mapNotNull { pat ->
+                val parts = pat.split(title, limit = 2)
+                if (parts.size == 2) parts[1] else null
+            }
+            .firstOrNull() ?: return ""
+        val parts = TRAILING_COMPETITION_SPLIT_REGEX.split(afterVs, limit = 2)
+        return parts.getOrNull(1)?.trim().orEmpty()
+    }
 
     internal fun extractTeams(title: String, subTitle: String, desc: String): Pair<String, String>? {
         val candidates = listOf(title, subTitle, desc).filter { it.isNotBlank() }
         for (raw in candidates) {
             var cleaned = TEAM_LIVE_PREFIX_REGEX.replace(raw.trim(), "")
             val prefixed = TEAM_COLON_PREFIX_REGEX.find(cleaned)
-            if (prefixed != null && TEAM_SPLIT_PATTERNS.any { it.containsMatchIn(prefixed.groupValues[1]) }) {
+            val allSplitters = PRIMARY_TEAM_SPLIT_PATTERNS + FALLBACK_DASH_SPLIT_PATTERN
+            if (prefixed != null && allSplitters.any { it.containsMatchIn(prefixed.groupValues[1]) }) {
                 cleaned = prefixed.groupValues[1].trim()
             }
-            cleaned = PAREN_CONTENT_REGEX.replace(cleaned, " ").trim()
+            cleaned = PAREN_CONTENT_REGEX.replace(cleaned, " ").replace(WHITESPACE_REGEX, " ").trim()
 
-            for (regex in TEAM_SPLIT_PATTERNS) {
+            // Pass 1: explicit vs / ضد / × separators (safe against trailing `- League Name`)
+            for (regex in PRIMARY_TEAM_SPLIT_PATTERNS) {
                 val parts = cleaned.split(regex, limit = 2)
                 if (parts.size == 2) {
-                    val left = parts[0].substringBefore("|").substringBefore("(").trim()
-                    val right = parts[1].substringBefore("|").substringBefore("(").trim()
+                    val left = trimTrailingCompetition(parts[0])
+                    val right = trimTrailingCompetition(parts[1])
                     if (left.length >= 2 && right.length >= 2) {
                         return left to right
                     }
+                }
+            }
+
+            // Pass 2: bare ` - ` separator (legacy titles without `vs`)
+            val dashParts = cleaned.split(FALLBACK_DASH_SPLIT_PATTERN, limit = 3)
+            if (dashParts.size == 2) {
+                val left = dashParts[0].substringBefore("|").trim()
+                val right = dashParts[1].substringBefore("|").trim()
+                if (left.length >= 2 && right.length >= 2) {
+                    return left to right
                 }
             }
         }
@@ -1390,8 +1907,8 @@ object BeinArabicEpgRepository {
 
     private fun isProgrammeInDayWindow(startMs: Long, stopMs: Long, dayStartMs: Long, dayEndMs: Long): Boolean {
         if (startMs <= 0L && stopMs <= 0L) return false
-        val paddedStart = dayStartMs - 3L * 60L * 60_000L
-        val paddedEnd = dayEndMs + 3L * 60L * 60_000L
+        val paddedStart = dayStartMs - 4L * 60L * 60_000L
+        val paddedEnd = dayEndMs + 6L * 60L * 60_000L
         return stopMs > dayStartMs && startMs < paddedEnd && stopMs > paddedStart
     }
 
@@ -1573,13 +2090,13 @@ object BeinArabicEpgRepository {
             val o = arr.optJSONObject(i) ?: continue
             out.add(
                 BeinChannelMatchEntry(
-                    homeName = o.optString("homeName"),
-                    awayName = o.optString("awayName"),
-                    channelNumber = o.optInt("channelNumber"),
-                    startEpochMs = o.optLong("startEpochMs"),
-                    stopEpochMs = o.optLong("stopEpochMs"),
-                    rawTitle = o.optString("rawTitle"),
-                    leagueName = o.optString("leagueName")
+                    homeName = o.optString("h", o.optString("homeName")),
+                    awayName = o.optString("a", o.optString("awayName")),
+                    channelNumber = o.optInt("ch", o.optInt("channelNumber")),
+                    startEpochMs = o.optLong("start", o.optLong("startEpochMs")),
+                    stopEpochMs = o.optLong("stop", o.optLong("stopEpochMs")),
+                    rawTitle = o.optString("title", o.optString("rawTitle")),
+                    leagueName = o.optString("lg", o.optString("leagueName"))
                 )
             )
         }

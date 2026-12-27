@@ -851,12 +851,19 @@ class MainActivity : FragmentActivity() {
                 } else null
                 val res = withTimeoutOrNull(5_000L) { MatchRepository.fetchTodayMatches() }
                 if (res != null && res.isSuccess) {
-                    var list = res.getOrDefault(emptyList())
-                    if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
+                    val rawList = res.getOrDefault(emptyList())
+                    val list = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
                         beinJob?.await()
-                        list = BeinArabicEpgRepository.filterMatchesForBeinMode(defaultMatches = list)
+                        BeinArabicEpgRepository.filterMatchesForBeinMode(
+                            defaultMatches = rawList,
+                            hideUnmatched = settingsManager.isHideUnmatchedBeinMatchesEnabled()
+                        )
+                    } else {
+                        rawList
                     }
-                    if (list.isNotEmpty() && !isFinishing && !isDestroyed) {
+                    if ((list.isNotEmpty() || (mode == MatchSourceMode.BEIN_SPORTS_AR && rawList.isNotEmpty())) &&
+                        !isFinishing && !isDestroyed
+                    ) {
                         withContext(Dispatchers.Main) {
                             if (!isFinishing && !isDestroyed) {
                                 matchesVersion++
@@ -866,23 +873,25 @@ class MainActivity : FragmentActivity() {
                                 if (currentTab == TAB_MATCHES) {
                                     setSkeletonVisible(TAB_MATCHES, false)
                                     applyMatchesFilter(focusGrid = !MobileScreenHelper.isTelevisionDevice(this@MainActivity))
-                                } else if (matchesAdapter.itemCount == 0) {
+                                } else if (list.isNotEmpty() && matchesAdapter.itemCount == 0) {
                                     layoutMatchesEmpty.visibility = View.GONE
                                     rvMatches.visibility = View.VISIBLE
                                     matchesAdapter.submitList(unfilteredMatches)
                                 }
                             }
                         }
-                        val logoUrls = ArrayList<String?>(list.size * 2)
-                        for (m in list) {
-                            logoUrls.add(m.homeLogo)
-                            logoUrls.add(m.awayLogo)
+                        if (list.isNotEmpty()) {
+                            val logoUrls = ArrayList<String?>(list.size * 2)
+                            for (m in list) {
+                                logoUrls.add(m.homeLogo)
+                                logoUrls.add(m.awayLogo)
+                            }
+                            TvImageLoader.get(this@MainActivity).preloadAllMatchTeamLogos(
+                                context = this@MainActivity,
+                                urls = logoUrls,
+                                perLogoTimeoutMs = 3_000L
+                            )
                         }
-                        TvImageLoader.get(this@MainActivity).preloadAllMatchTeamLogos(
-                            context = this@MainActivity,
-                            urls = logoUrls,
-                            perLogoTimeoutMs = 3_000L
-                        )
                     }
                 }
             }
@@ -958,7 +967,22 @@ class MainActivity : FragmentActivity() {
             cancelActiveGridAnimationsForReturn()
             restoreLastPlayedFocus(isPlayerReturn = true)
         }
-        if (currentTab == TAB_MATCHES && (matchesTickerJob == null || matchesTickerJob?.isActive == false)) {
+        if (settingsManager.getMatchSourceMode() == MatchSourceMode.BEIN_SPORTS_AR) {
+            val expired = BeinArabicEpgRepository.purgeExpiredCacheIfAny()
+            if (expired || BeinArabicEpgRepository.isHourlyUpdateDue()) {
+                unfilteredMatches = emptyList()
+                matchesVersion++
+                lastMatchesFetchElapsedMs = 0L
+                lastRenderedMatchesKey = null
+                if (currentTab == TAB_MATCHES) {
+                    loadTodayMatches(focusGrid = false)
+                } else {
+                    BeinArabicEpgRepository.checkAndTriggerHourlyUpdate()
+                }
+            } else if (currentTab == TAB_MATCHES && (matchesTickerJob == null || matchesTickerJob?.isActive == false)) {
+                startMatchesAutoUpdateTicker()
+            }
+        } else if (currentTab == TAB_MATCHES && (matchesTickerJob == null || matchesTickerJob?.isActive == false)) {
             startMatchesAutoUpdateTicker()
         }
     }
@@ -3665,6 +3689,15 @@ class MainActivity : FragmentActivity() {
             },
             onStarterTabClick = { showStarterTabPickerDialog() },
             onMatchSourceClick = { showMatchesSourcePickerDialog() },
+            onHideUnmatchedBeinToggle = { enabled ->
+                settingsManager.setHideUnmatchedBeinMatchesEnabled(enabled)
+                unfilteredMatches = emptyList()
+                matchesVersion++
+                lastMatchesFetchElapsedMs = 0L
+                lastRenderedMatchesKey = null
+                matchesAdapter.submitMatches(emptyList())
+                lastRenderedSettingsKey = buildCurrentSettingsKey()
+            },
             onFullHlsModeToggle = { enabled ->
                 settingsManager.setFullHlsModeEnabled(enabled)
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
@@ -5146,7 +5179,9 @@ class MainActivity : FragmentActivity() {
             }
             TAB_FAVORITES -> loadFavorites(focusGrid = focusContent)
             TAB_MATCHES -> {
-                val matchesFresh = unfilteredMatches.isNotEmpty() &&
+                val beinStale = settingsManager.getMatchSourceMode() == MatchSourceMode.BEIN_SPORTS_AR &&
+                    BeinArabicEpgRepository.isHourlyUpdateDue()
+                val matchesFresh = !beinStale && unfilteredMatches.isNotEmpty() &&
                     (SystemClock.elapsedRealtime() - lastMatchesFetchElapsedMs) <= 60_000L
                 if (matchesFresh) {
                     setSkeletonVisible(TAB_MATCHES, false)
@@ -7939,7 +7974,10 @@ class MainActivity : FragmentActivity() {
                     if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
                         beinScheduleDeferred?.await()
                         if (currentTab != TAB_MATCHES || isFinishing || isDestroyed || epoch != matchesLoadEpoch) return@launch
-                        list = BeinArabicEpgRepository.filterMatchesForBeinMode(defaultMatches = list)
+                        list = BeinArabicEpgRepository.filterMatchesForBeinMode(
+                            defaultMatches = list,
+                            hideUnmatched = settingsManager.isHideUnmatchedBeinMatchesEnabled()
+                        )
                     }
                     runAfterCurrentMatchesSpinCycle(epoch) {
                         val wasEmpty = matchesAdapter.itemCount == 0
@@ -7998,7 +8036,10 @@ class MainActivity : FragmentActivity() {
                     if (isActive && currentTab == TAB_MATCHES) {
                         result.onSuccess { rawList ->
                             val filteredList = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
-                                BeinArabicEpgRepository.filterMatchesForBeinMode(defaultMatches = rawList)
+                                BeinArabicEpgRepository.filterMatchesForBeinMode(
+                                    defaultMatches = rawList,
+                                    hideUnmatched = settingsManager.isHideUnmatchedBeinMatchesEnabled()
+                                )
                             } else {
                                 rawList
                             }
@@ -8028,9 +8069,10 @@ class MainActivity : FragmentActivity() {
         if (currentTab != TAB_MATCHES) return
         setSkeletonVisible(TAB_MATCHES, false)
         val mode = settingsManager.getMatchSourceMode()
+        val hideUnmatched = settingsManager.isHideUnmatchedBeinMatchesEnabled()
         val query = currentSearchQuery.trim()
         val minuteBucket = System.currentTimeMillis() / 60_000L
-        val matchesKey = "$matchesVersion|${mode.name}|$query|$minuteBucket"
+        val matchesKey = "$matchesVersion|${mode.name}|$hideUnmatched|$query|$minuteBucket"
         val alreadyRendered = lastRenderedMatchesKey == matchesKey &&
             (rvMatches.visibility == View.VISIBLE || layoutMatchesEmpty.visibility == View.VISIBLE)
         if (alreadyRendered && restorePosition == RecyclerView.NO_POSITION) {
@@ -8395,12 +8437,13 @@ class MainActivity : FragmentActivity() {
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
+        val hideUnmatchedBein = settingsManager.isHideUnmatchedBeinMatchesEnabled()
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
         val tokenlessEnabled = settingsManager.isTokenlessPlaybackEnabled()
         val isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false
         val query = currentSearchQuery.trim()
-        return "$currentPref|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$fullHlsEnabled|$stalkerhekEnabled|$tokenlessEnabled|$isLogging|$query|${players.size}"
+        return "$currentPref|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$hideUnmatchedBein|$fullHlsEnabled|$stalkerhekEnabled|$tokenlessEnabled|$isLogging|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -8441,6 +8484,7 @@ class MainActivity : FragmentActivity() {
         val starterTab = settingsManager.getStarterTab()
         val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
+        val hideUnmatchedBein = settingsManager.isHideUnmatchedBeinMatchesEnabled()
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
         val tokenlessEnabled = settingsManager.isTokenlessPlaybackEnabled()
@@ -8454,6 +8498,7 @@ class MainActivity : FragmentActivity() {
                 starterTab = starterTab,
                 matchSourceMode = matchSourceMode,
                 beinCategoryName = beinCatName,
+                hideUnmatchedBeinEnabled = hideUnmatchedBein,
                 fullHlsModeEnabled = fullHlsEnabled,
                 stalkerhekEnabled = stalkerhekEnabled,
                 tokenlessPlaybackEnabled = tokenlessEnabled,
