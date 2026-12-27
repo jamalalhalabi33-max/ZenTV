@@ -21,6 +21,11 @@ class CenteredCategoryBarLayout @JvmOverloads constructor(
     private val gapTitleEndPx = (10f * resources.displayMetrics.density).toInt()
     private val gapStarBadgePx = (8f * resources.displayMetrics.density).toInt()
 
+    init {
+        clipChildren = true
+        clipToPadding = true
+    }
+
     override fun generateDefaultLayoutParams(): LayoutParams =
         MarginLayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
 
@@ -86,8 +91,8 @@ class CenteredCategoryBarLayout @JvmOverloads constructor(
         )
         val desiredH = maxOf(suggestedMinimumHeight, paddingTop + paddingBottom + contentH)
 
-        val measuredW = if (layoutParams?.width == LayoutParams.MATCH_PARENT &&
-            widthMode != MeasureSpec.UNSPECIFIED
+        val measuredW = if (widthMode == MeasureSpec.EXACTLY ||
+            (layoutParams?.width == LayoutParams.MATCH_PARENT && widthMode != MeasureSpec.UNSPECIFIED)
         ) {
             widthSize
         } else {
@@ -186,7 +191,7 @@ class CenteredCategoryBarLayout @JvmOverloads constructor(
             val idealLeft = (w - titleW) / 2
             val maxLeft = (slotRight - titleW).coerceAtLeast(slotLeft)
             val titleLeft = idealLeft.coerceIn(slotLeft, maxLeft)
-            val titleRight = (titleLeft + titleW).coerceAtMost(maxOf(slotRight, titleLeft + titleW))
+            val titleRight = (titleLeft + titleW).coerceAtMost(slotRight)
             val top = centerY(tvTitle.measuredHeight)
             tvTitle.layout(titleLeft, top, titleRight, top + tvTitle.measuredHeight)
         }

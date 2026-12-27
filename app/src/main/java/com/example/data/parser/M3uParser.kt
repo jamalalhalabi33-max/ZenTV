@@ -83,9 +83,16 @@ object M3uParser {
         var totalCount = 0
 
         reader.use { br ->
+            var isFirstLine = true
             while (true) {
                 val rawLine = br.readLine() ?: break
-                val line = trimFast(rawLine)
+                val normalized = if (isFirstLine && rawLine.isNotEmpty() && rawLine[0] == '\uFEFF') {
+                    rawLine.substring(1)
+                } else {
+                    rawLine
+                }
+                isFirstLine = false
+                val line = trimFast(normalized)
                 if (line.isEmpty()) continue
 
                 if (line[0] == '#') {

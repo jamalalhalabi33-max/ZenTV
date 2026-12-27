@@ -2,17 +2,19 @@
 <com.example.ui.util.CenteredCategoryBarLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:minHeight="68dp"
+    android:minHeight="76dp"
     android:layout_margin="5dp"
     android:background="@drawable/bg_card_channel_fav"
     android:clickable="true"
+    android:clipChildren="true"
+    android:clipToPadding="true"
     android:focusable="true"
     android:focusableInTouchMode="false"
     android:longClickable="true"
     android:paddingStart="18dp"
-    android:paddingTop="14dp"
+    android:paddingTop="10dp"
     android:paddingEnd="18dp"
-    android:paddingBottom="14dp">
+    android:paddingBottom="10dp">
 
     <TextView
         android:id="@+id/tv_category_name"

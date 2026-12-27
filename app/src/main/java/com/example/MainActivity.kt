@@ -444,13 +444,26 @@ class MainActivity : FragmentActivity() {
             intent?.action == Intent.ACTION_MAIN &&
             (intent?.hasCategory(Intent.CATEGORY_LAUNCHER) == true ||
                 intent?.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER) == true)
+        val incomingExternalIntent = if (savedInstanceState == null &&
+            com.example.player.ExternalMediaIntentHelper.isExternalViewIntent(intent)
+        ) {
+            Intent(intent).also {
+                intent?.action = null
+                intent?.data = null
+                intent?.setType(null)
+                intent?.removeExtra(com.example.player.ExternalMediaIntentHelper.EXTRA_FORCE_IMPORT_PLAYLIST)
+                setIntent(intent)
+            }
+        } else {
+            null
+        }
         val rawAwaitingPlayer = navPrefs.getBoolean(KEY_AWAITING_PLAYER_RETURN, false)
         val awaitingTs = navPrefs.getLong(KEY_AWAITING_PLAYER_RETURN_TS, 0L)
         val awaitingFresh = rawAwaitingPlayer &&
             (awaitingTs == 0L || (System.currentTimeMillis() - awaitingTs) in 0L..AWAITING_PLAYER_MAX_AGE_MS)
-        val shouldRestoreFromPlayer = awaitingFresh && !isLauncherColdStart
-        val shouldRestore = savedInstanceState != null || shouldRestoreFromPlayer
-        val showSplash = !shouldRestore && !ZenTvApplication.hasShownSplashScreen
+        val shouldRestoreFromPlayer = awaitingFresh && !isLauncherColdStart && incomingExternalIntent == null
+        val shouldRestore = (savedInstanceState != null || shouldRestoreFromPlayer) && incomingExternalIntent == null
+        val showSplash = !shouldRestore && !ZenTvApplication.hasShownSplashScreen && incomingExternalIntent == null
         if (showSplash) {
             ZenTvApplication.hasShownSplashScreen = true
             showColdStartSplashOverlay()
@@ -458,7 +471,13 @@ class MainActivity : FragmentActivity() {
             MobileScreenHelper.applyImmersiveFullscreen(window, this)
         }
 
-        if (shouldRestore) {
+        if (incomingExternalIntent != null) {
+            clearPersistedNavigationState()
+            sessionScope = scopeForTab(TAB_HOME)
+            startupFocusGuardPending = false
+            selectTab(TAB_HOME, focusTarget = true, animateTabSlide = false)
+            handleIncomingExternalIntent(incomingExternalIntent)
+        } else if (shouldRestore) {
             restoreNavigationState(savedInstanceState)
         } else {
             clearPersistedNavigationState()
@@ -505,6 +524,22 @@ class MainActivity : FragmentActivity() {
                 navPrefs.edit().putBoolean(KEY_STORAGE_PROMPTED, true).apply()
                 checkAndRequestStoragePermission()
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (com.example.player.ExternalMediaIntentHelper.isExternalViewIntent(intent)) {
+            val copy = Intent(intent)
+            intent.action = null
+            intent.data = null
+            intent.setType(null)
+            intent.removeExtra(com.example.player.ExternalMediaIntentHelper.EXTRA_FORCE_IMPORT_PLAYLIST)
+            setIntent(intent)
+            cleanupSplashOverlayImmediately()
+            MobileScreenHelper.applyImmersiveFullscreen(window, this)
+            handleIncomingExternalIntent(copy)
         }
     }
 
@@ -2922,6 +2957,8 @@ class MainActivity : FragmentActivity() {
         (rvFavorites.layoutManager as? GridLayoutManager)?.let { lm ->
             if (lm.spanCount != favSpan) {
                 lm.spanCount = favSpan
+                lm.spanSizeLookup?.invalidateSpanIndexCache()
+                lm.spanSizeLookup?.invalidateSpanGroupIndexCache()
                 lm.requestLayout()
             }
         }
@@ -3305,6 +3342,10 @@ class MainActivity : FragmentActivity() {
                     animateTabSlide = false,
                     skipDispatchLoad = true
                 )
+                (rvFavorites.layoutManager as? GridLayoutManager)?.spanSizeLookup?.let {
+                    it.invalidateSpanIndexCache()
+                    it.invalidateSpanGroupIndexCache()
+                }
                 loadFavorites(
                     focusGrid = true,
                     restorePosition = lastSelectedFavPos,
@@ -5722,6 +5763,10 @@ class MainActivity : FragmentActivity() {
             activeCategory = null
             val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
             selectTab(TAB_FAVORITES, focusTarget = false, animateTabSlide = false, skipDispatchLoad = true)
+            (rvFavorites.layoutManager as? GridLayoutManager)?.spanSizeLookup?.let {
+                it.invalidateSpanIndexCache()
+                it.invalidateSpanGroupIndexCache()
+            }
             loadFavorites(
                 focusGrid = true,
                 restorePosition = lastSelectedFavPos,
@@ -6389,6 +6434,154 @@ class MainActivity : FragmentActivity() {
             } catch (e: Exception) {
                 Log.w("ZenTV", "File playlist import failed: ${e.message}")
                 progressLoading.visibility = View.GONE
+            }
+        }
+    }
+
+    private sealed class ExternalImportResult {
+        data class Imported(val playlist: Playlist) : ExternalImportResult()
+        data class ForwardToPlayer(val displayName: String?) : ExternalImportResult()
+        data object Empty : ExternalImportResult()
+        data object ReadFailed : ExternalImportResult()
+    }
+
+    private fun handleIncomingExternalIntent(incomingIntent: Intent) {
+        val uri = incomingIntent.data ?: incomingIntent.dataString?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?: return
+        val forceImport = incomingIntent.getBooleanExtra(
+            com.example.player.ExternalMediaIntentHelper.EXTRA_FORCE_IMPORT_PLAYLIST,
+            false
+        )
+        val rawMime = incomingIntent.type?.takeIf { it.isNotBlank() }
+            ?: runCatching { contentResolver.getType(uri) }.getOrNull()
+        val scheme = uri.scheme?.lowercase(java.util.Locale.US).orEmpty()
+
+        if (scheme == "http" || scheme == "https") {
+            val ext = com.example.player.ExternalMediaIntentHelper.extractExtension(uri.toString())
+            if (forceImport || ext == "m3u") {
+                val name = com.example.player.ExternalMediaIntentHelper.stripPlaylistExtension(uri.lastPathSegment)
+                importPlaylistFromUrl(name, uri.toString())
+            } else {
+                val playIntent = Intent(this, PlayerActivity::class.java).apply {
+                    action = Intent.ACTION_VIEW
+                    setDataAndType(uri, rawMime)
+                    putExtra(com.example.player.ExternalMediaIntentHelper.EXTRA_FROM_EXTERNAL_INTENT, true)
+                    if (!rawMime.isNullOrBlank()) {
+                        putExtra(com.example.player.ExternalMediaIntentHelper.EXTRA_EXTERNAL_MIME_TYPE, rawMime)
+                    }
+                }
+                runCatching { startActivity(playIntent) }
+            }
+            return
+        }
+
+        progressLoading.visibility = View.VISIBLE
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                val displayName = com.example.player.ExternalMediaIntentHelper.resolveDisplayName(this@MainActivity, uri)
+                val playlistName = com.example.player.ExternalMediaIntentHelper.stripPlaylistExtension(displayName)
+                val tempFile = File(cacheDir, "external_import_${System.nanoTime()}.m3u")
+                try {
+                    val input = com.example.player.ExternalMediaIntentHelper.openUriInputStream(this@MainActivity, uri)
+                        ?: return@withContext ExternalImportResult.ReadFailed
+                    input.use { src ->
+                        java.io.FileOutputStream(tempFile).use { dst ->
+                            val buf = ByteArray(16 * 1024)
+                            while (true) {
+                                val read = src.read(buf)
+                                if (read <= 0) break
+                                dst.write(buf, 0, read)
+                            }
+                            dst.flush()
+                        }
+                    }
+
+                    if (!tempFile.exists() || tempFile.length() == 0L) {
+                        return@withContext ExternalImportResult.Empty
+                    }
+
+                    val headBytes = ByteArray(minOf(tempFile.length(), 32L * 1024L).toInt())
+                    var headRead = 0
+                    FileInputStream(tempFile).use { fis ->
+                        while (headRead < headBytes.size) {
+                            val r = fis.read(headBytes, headRead, headBytes.size - headRead)
+                            if (r <= 0) break
+                            headRead += r
+                        }
+                    }
+                    val headText = String(headBytes, 0, headRead, Charsets.UTF_8).removePrefix("\uFEFF")
+                    if (!forceImport && com.example.player.ExternalMediaIntentHelper.shouldPlayAsHlsManifest(headText)) {
+                        return@withContext ExternalImportResult.ForwardToPlayer(displayName)
+                    }
+
+                    val newId = UUID.randomUUID().toString()
+                    val playlist = FileInputStream(tempFile).use { stream ->
+                        db.insertPlaylistStreaming(
+                            playlistId = newId,
+                            name = playlistName,
+                            sourceType = "FILE",
+                            sourcePath = displayName ?: tempFile.name,
+                            inputStream = stream
+                        )
+                    }
+                    if (playlist.channelCount <= 0) {
+                        db.deletePlaylist(playlist.id)
+                        return@withContext ExternalImportResult.Empty
+                    }
+                    ExternalImportResult.Imported(playlist)
+                } catch (e: Exception) {
+                    Log.w("ZenTV", "External M3U import failed: ${e.message}")
+                    ExternalImportResult.ReadFailed
+                } finally {
+                    runCatching { if (tempFile.exists()) tempFile.delete() }
+                }
+            }
+
+            if (isFinishing || isDestroyed) return@launch
+            progressLoading.visibility = View.GONE
+            when (result) {
+                is ExternalImportResult.ForwardToPlayer -> {
+                    val playIntent = Intent(this@MainActivity, PlayerActivity::class.java).apply {
+                        action = Intent.ACTION_VIEW
+                        setDataAndType(uri, rawMime ?: "application/vnd.apple.mpegurl")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        putExtra(com.example.player.ExternalMediaIntentHelper.EXTRA_FROM_EXTERNAL_INTENT, true)
+                        putExtra(
+                            com.example.player.ExternalMediaIntentHelper.EXTRA_EXTERNAL_MIME_TYPE,
+                            androidx.media3.common.MimeTypes.APPLICATION_M3U8
+                        )
+                        result.displayName?.let { putExtra(PlayerActivity.EXTRA_TITLE, it) }
+                    }
+                    runCatching { startActivity(playIntent) }
+                }
+                is ExternalImportResult.Imported -> {
+                    val playlist = result.playlist
+                    cachedPlaylists = null
+                    cachedCategoriesByPlaylist.remove(playlist.id)
+                    if (currentTab != TAB_HOME) {
+                        selectTab(TAB_HOME, focusTarget = true, animateTabSlide = false)
+                    }
+                    openPlaylist(playlist)
+                    com.example.ui.util.ZenToast.show(
+                        this@MainActivity,
+                        getString(R.string.playlist_imported_toast, playlist.name, playlist.channelCount),
+                        com.example.ui.util.ZenToast.LENGTH_LONG
+                    )
+                }
+                ExternalImportResult.Empty -> {
+                    com.example.ui.util.ZenToast.show(
+                        this@MainActivity,
+                        getString(R.string.playlist_import_empty_toast),
+                        com.example.ui.util.ZenToast.LENGTH_LONG
+                    )
+                }
+                ExternalImportResult.ReadFailed -> {
+                    com.example.ui.util.ZenToast.show(
+                        this@MainActivity,
+                        getString(R.string.playlist_import_failed_toast),
+                        com.example.ui.util.ZenToast.LENGTH_LONG
+                    )
+                }
             }
         }
     }

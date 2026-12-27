@@ -117,6 +117,7 @@ class VodExoPlayerEngine(
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             .setSeekBackIncrementMs(SEEK_INCREMENT_MS)
             .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
             .build()
@@ -131,10 +132,15 @@ class VodExoPlayerEngine(
         return exo
     }
 
-    fun buildMediaItem(uri: Uri, externalSubtitleUrl: String? = null): MediaItem {
+    fun buildMediaItem(
+        uri: Uri,
+        externalSubtitleUrl: String? = null,
+        mimeTypeHint: String? = null
+    ): MediaItem {
         val builder = MediaItem.Builder().setUri(uri)
         val uriStr = uri.toString().lowercase(Locale.US)
         when {
+            !mimeTypeHint.isNullOrBlank() -> builder.setMimeType(mimeTypeHint)
             uriStr.endsWith(".m3u8") ||
                 uriStr.contains(".m3u8?") ||
                 uriStr.contains("/hls/") ||
@@ -146,7 +152,7 @@ class VodExoPlayerEngine(
                 uriStr.contains("/dash/") ||
                 uriStr.contains("extension=mpd") ||
                 uriStr.contains("output=mpd") -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
-            uriStr.startsWith("rtsp://") -> builder.setMimeType(MimeTypes.APPLICATION_RTSP)
+            uriStr.startsWith("rtsp://") || uriStr.startsWith("rtsps://") -> builder.setMimeType(MimeTypes.APPLICATION_RTSP)
         }
 
         if (!externalSubtitleUrl.isNullOrBlank()) {

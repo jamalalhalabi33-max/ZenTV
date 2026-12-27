@@ -225,13 +225,7 @@ class MatchExoPlayerEngine(
             .setAudioAttributes(audioAttributes, false)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setUsePlatformDiagnostics(false)
-            .setVideoChangeFrameRateStrategy(
-                if (isTvDevice) {
-                    C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
-                } else {
-                    C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
-                }
-            )
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             .setLivePlaybackSpeedControl(
                 DefaultLivePlaybackSpeedControl.Builder()
                     .setFallbackMinPlaybackSpeed(1.0f)

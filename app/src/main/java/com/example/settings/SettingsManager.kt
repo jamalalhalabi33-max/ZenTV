@@ -46,7 +46,7 @@ class SettingsManager(context: Context) {
     fun getSettings(): PlayerSettings {
         return PlayerSettings(
             amlogicFix = prefs.getBoolean(KEY_AMLOGIC_FIX, true),
-            autoFrameRate = prefs.getBoolean(KEY_AUTO_FRAME_RATE, true),
+            autoFrameRate = false,
             useSurfaceView = prefs.getBoolean(KEY_USE_SURFACE_VIEW, true),
             hardwareVideoDecoding = prefs.getBoolean(KEY_HW_VIDEO, true),
             hardwareAudioDecoding = prefs.getBoolean(KEY_HW_AUDIO, true),
@@ -61,7 +61,7 @@ class SettingsManager(context: Context) {
     }
 
     fun setAutoFrameRate(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_AUTO_FRAME_RATE, enabled).apply()
+        prefs.edit().putBoolean(KEY_AUTO_FRAME_RATE, false).apply()
     }
 
     fun setUseSurfaceView(enabled: Boolean) {

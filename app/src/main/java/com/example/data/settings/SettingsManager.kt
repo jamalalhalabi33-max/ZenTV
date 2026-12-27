@@ -264,7 +264,7 @@ class SettingsManager(private val context: Context) {
 
         // 4. Check known TV players explicitly
         for (pkg in KNOWN_TV_PLAYERS) {
-            if (!playersMap.containsKey(pkg)) {
+            if (pkg != context.packageName && !playersMap.containsKey(pkg)) {
                 try {
                     val appInfo = pm.getApplicationInfo(pkg, 0)
                     val label = pm.getApplicationLabel(appInfo).toString()
@@ -432,7 +432,7 @@ class SettingsManager(private val context: Context) {
             }
         }
 
-        if (!prefPkg.isNullOrEmpty()) {
+        if (!prefPkg.isNullOrEmpty() && prefPkg != context.packageName) {
             val targetedIntent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "video/*")
                 setPackage(prefPkg)
@@ -456,8 +456,22 @@ class SettingsManager(private val context: Context) {
             }
             applyExternalHeaders(this)
         }
-        return if (genericIntent.resolveActivity(pm) != null) {
+        val hasOtherExternalPlayer = pm.queryIntentActivities(
+            genericIntent,
+            PackageManager.MATCH_DEFAULT_ONLY
+        ).any { info ->
+            val pkg = info.activityInfo?.packageName
+            !pkg.isNullOrEmpty() && pkg != context.packageName
+        }
+        return if (hasOtherExternalPlayer) {
             Intent.createChooser(genericIntent, "Play channel with").apply {
+                putExtra(
+                    Intent.EXTRA_EXCLUDE_COMPONENTS,
+                    arrayOf(
+                        android.content.ComponentName(context, com.example.player.PlayerActivity::class.java),
+                        android.content.ComponentName(context, com.example.MainActivity::class.java)
+                    )
+                )
                 if (forceNewTask && context !is android.app.Activity) {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }

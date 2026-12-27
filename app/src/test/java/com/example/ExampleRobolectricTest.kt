@@ -9249,15 +9249,15 @@ class ExampleRobolectricTest {
                 rvFav.paddingLeft >= minEdgePadPx && rvFav.paddingRight >= minEdgePadPx
             )
 
-            // Focus category card -> smoothly scales to 1.03x after 150ms + gains Z-elevation, text scales to 1.1x
+            // Focus category card -> subtly scales to 1.015x after 150ms + gains Z-elevation, text stays at 1.0x (never overflows)
             assertTrue(catCard.requestFocus())
             org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(200))
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            assertEquals(1.03f, catCard.scaleX, 0.02f)
-            assertEquals(1.03f, catCard.scaleY, 0.02f)
+            assertEquals(1.015f, catCard.scaleX, 0.01f)
+            assertEquals(1.015f, catCard.scaleY, 0.01f)
             val catTitle = catCard.findViewById<TextView>(R.id.tv_category_name)
-            assertEquals(1.1f, catTitle.scaleX, 0.02f)
-            assertEquals(1.1f, catTitle.scaleY, 0.02f)
+            assertEquals(1.0f, catTitle.scaleX, 0.001f)
+            assertEquals(1.0f, catTitle.scaleY, 0.001f)
             assertTrue("Focused TV favorite category must elevate above neighbors", catCard.translationZ > 0f)
 
             // Move focus to channel card -> category returns to 1.0x and channel enlarges to 1.03x cleanly (no bigger text)

@@ -258,11 +258,9 @@ class FavoritesAdapter(
             val isTv = MobileScreenHelper.isTelevisionDevice(itemView.context)
             FocusUtils.applyFocusHighlight(
                 itemView,
-                scale = if (isTv) 1.03f else 1.0f,
+                scale = if (isTv) 1.015f else 1.0f,
                 elevationDp = if (isTv) 10f else 0f,
-                duration = 150L,
-                childView = if (isTv) tvName else null,
-                childScale = if (isTv) 1.1f else 1.0f
+                duration = 150L
             )
             FocusUtils.applyPressFeedback(itemView)
             itemView.isLongClickable = true
@@ -288,7 +286,7 @@ class FavoritesAdapter(
                 FocusUtils.handleDpadPress(
                     v, keyCode, event,
                     pressFactor = 0.96f,
-                    restingScale = if (isTv) 1.03f else 1.0f
+                    restingScale = if (isTv) 1.015f else 1.0f
                 )
                 if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
                     if (event.action == KeyEvent.ACTION_DOWN) {
@@ -325,11 +323,18 @@ class FavoritesAdapter(
             tvName.setTextColor(if (preset.isDefault) defaultTitleColor else preset.titleTextColor)
         }
 
+        private fun ensureFullBarWidth() {
+            val lp = itemView.layoutParams
+            if (lp != null && lp.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                itemView.layoutParams = lp
+            }
+        }
+
         private fun syncScaleToFocus() {
             val isTv = MobileScreenHelper.isTelevisionDevice(itemView.context)
             val focused = itemView.hasFocus()
-            val targetCard = if (isTv && focused) 1.03f else 1.0f
-            val targetText = if (isTv && focused) 1.1f else 1.0f
+            val targetCard = if (isTv && focused) 1.015f else 1.0f
             if (!focused) {
                 ZenMotion.cancelViewZeroScale(itemView)
                 itemView.animate().cancel()
@@ -339,19 +344,24 @@ class FavoritesAdapter(
                 itemView.scaleX = targetCard
                 itemView.scaleY = targetCard
             }
-            if (!focused && (tvName.scaleX != targetText || tvName.scaleY != targetText)) {
-                tvName.scaleX = targetText
-                tvName.scaleY = targetText
+            if (tvName.scaleX != 1.0f || tvName.scaleY != 1.0f) {
+                tvName.scaleX = 1.0f
+                tvName.scaleY = 1.0f
             }
         }
 
         fun resetScaleImmediate() {
+            ZenMotion.cancelViewZeroScale(itemView)
+            itemView.animate().cancel()
+            itemView.scaleX = 1.0f
+            itemView.scaleY = 1.0f
             tvName.animate().cancel()
             tvName.scaleX = 1.0f
             tvName.scaleY = 1.0f
         }
 
         fun bind(item: FavoriteListItem.CategoryItem) {
+            ensureFullBarWidth()
             boundStalkerFav = null
             val cat = item.category
             boundCategory = cat
@@ -364,6 +374,7 @@ class FavoritesAdapter(
         }
 
         fun bindStalker(fav: StalkerFavorite) {
+            ensureFullBarWidth()
             boundCategory = null
             boundStalkerFav = fav
             if (lastBoundName != fav.name) {

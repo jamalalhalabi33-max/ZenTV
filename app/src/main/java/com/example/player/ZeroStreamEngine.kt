@@ -580,13 +580,7 @@ class ZeroStreamEngine(
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setPauseAtEndOfMediaItems(false)
             .setUsePlatformDiagnostics(false)
-            .setVideoChangeFrameRateStrategy(
-                if (settings.autoFrameRate && !preferUniversal8Bit && !isTvDevice && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
-                } else {
-                    C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
-                }
-            )
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
             .setSeekBackIncrementMs(10_000L)
             .setSeekForwardIncrementMs(10_000L)
 
@@ -754,7 +748,7 @@ class ZeroStreamEngine(
         }
     }
 
-    fun buildMediaItem(uri: Uri): MediaItem {
+    fun buildMediaItem(uri: Uri, mimeTypeHint: String? = null): MediaItem {
         currentStreamUri = uri
         latestResolvedHost = uri.host
         uri.host?.let { host ->
@@ -781,6 +775,10 @@ class ZeroStreamEngine(
 
         var resolvedMimeType: String? = null
         when {
+            !mimeTypeHint.isNullOrBlank() -> {
+                resolvedMimeType = mimeTypeHint
+                builder.setMimeType(resolvedMimeType)
+            }
             uriStr.endsWith(".m3u8") ||
                 uriStr.contains(".m3u8?") ||
                 uriStr.contains("/hls/") ||
@@ -798,7 +796,7 @@ class ZeroStreamEngine(
                 resolvedMimeType = MimeTypes.APPLICATION_MPD
                 builder.setMimeType(resolvedMimeType)
             }
-            uriStr.startsWith("rtsp://") -> {
+            uriStr.startsWith("rtsp://") || uriStr.startsWith("rtsps://") -> {
                 resolvedMimeType = MimeTypes.APPLICATION_RTSP
                 builder.setMimeType(resolvedMimeType)
             }

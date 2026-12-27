@@ -67,7 +67,6 @@ class PlayerActivity : AppCompatActivity() {
     private var streamEngine: ZeroStreamEngine? = null
     private var vodEngine: VodExoPlayerEngine? = null
     private var matchEngine: MatchExoPlayerEngine? = null
-    private var afrHelper: AutoFrameRateHelper? = null
     private var vodUiController: VodPlayerUiController? = null
     private var matchUiController: MatchPlayerUiController? = null
     private var webEmbedManager: MatchWebEmbedViewManager? = null
@@ -118,6 +117,8 @@ class PlayerActivity : AppCompatActivity() {
     private var activeHeaders: Map<String, String> = emptyMap()
     private var activeTitle: String = ""
     private var activeExternalSubUrl: String? = null
+    private var activeMimeTypeHint: String? = null
+    private var externalInspectJob: Job? = null
     private var activeMatchWatchUrl: String = ""
     private var activeMatchExternalId: String = ""
     private var activeMatchCardId: String = ""
@@ -215,10 +216,21 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun startPlaybackFromIntent(targetIntent: Intent?) {
         mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
+        externalInspectJob?.cancel()
+        externalInspectJob = null
         matchResolveJob?.cancel()
         matchResolveJob = null
         matchHdExpandJob?.cancel()
         matchHdExpandJob = null
+
+        val hasExplicitMatch = targetIntent?.hasExtra(EXTRA_IS_MATCH) == true
+        val hasExplicitVod = targetIntent?.hasExtra(EXTRA_IS_VOD) == true
+        val isExternalView = ExternalMediaIntentHelper.isExternalViewIntent(targetIntent) &&
+            !hasExplicitMatch && !hasExplicitVod
+        val cameFromInternalHandoff = targetIntent?.getBooleanExtra(
+            ExternalMediaIntentHelper.EXTRA_FROM_EXTERNAL_INTENT,
+            false
+        ) == true
 
         isMatchPlayback = targetIntent?.getBooleanExtra(EXTRA_IS_MATCH, false) ?: false
         isVodPlayback = !isMatchPlayback && (targetIntent?.getBooleanExtra(EXTRA_IS_VOD, false) ?: false)
@@ -242,6 +254,8 @@ class PlayerActivity : AppCompatActivity() {
         }
         activeTitle = targetIntent?.getStringExtra(EXTRA_TITLE)?.trim().orEmpty()
         activeExternalSubUrl = targetIntent?.getStringExtra(EXTRA_SUBTITLE_URL)?.trim()
+        activeMimeTypeHint = targetIntent?.getStringExtra(ExternalMediaIntentHelper.EXTRA_EXTERNAL_MIME_TYPE)
+            ?.trim()?.takeIf { it.isNotEmpty() }
         activeStalkerContext = StalkerPlaybackContext.fromJsonString(
             targetIntent?.getStringExtra(EXTRA_STALKER_CONTEXT)
         )
@@ -282,21 +296,83 @@ class PlayerActivity : AppCompatActivity() {
 
         if (streamUri == null) {
             Log.e(tag, "No playable stream URI found in intent: $targetIntent")
+            if (isExternalView) {
+                com.example.ui.util.ZenToast.show(
+                    this,
+                    getString(R.string.external_video_invalid_toast),
+                    com.example.ui.util.ZenToast.LENGTH_SHORT
+                )
+            }
             finish()
             return
         }
 
+        if (isExternalView || cameFromInternalHandoff) {
+            val displayName = ExternalMediaIntentHelper.resolveDisplayName(this, streamUri)
+            val resolvedMime = activeMimeTypeHint
+                ?: targetIntent?.type?.takeIf { it.isNotBlank() }
+                ?: runCatching { contentResolver.getType(streamUri) }.getOrNull()
+            if (activeTitle.isBlank()) {
+                activeTitle = ExternalMediaIntentHelper.stripVideoTitle(displayName)
+            }
+
+            if (isExternalView && !cameFromInternalHandoff &&
+                ExternalMediaIntentHelper.isLocalUri(streamUri) &&
+                ExternalMediaIntentHelper.isLikelyPlaylistCandidate(streamUri, resolvedMime, displayName)
+            ) {
+                externalInspectJob = lifecycleScope.launch {
+                    val head = withContext(Dispatchers.IO) {
+                        ExternalMediaIntentHelper.peekHeadText(applicationContext, streamUri)
+                    }
+                    if (isFinishing || isDestroyed) return@launch
+                    val shouldImport = head != null &&
+                        !ExternalMediaIntentHelper.shouldPlayAsHlsManifest(head) &&
+                        ExternalMediaIntentHelper.hasPlayablePlaylistEntries(head)
+                    if (shouldImport) {
+                        val importIntent = Intent(this@PlayerActivity, com.example.MainActivity::class.java).apply {
+                            action = Intent.ACTION_VIEW
+                            setDataAndType(streamUri, resolvedMime ?: "audio/x-mpegurl")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            putExtra(ExternalMediaIntentHelper.EXTRA_FORCE_IMPORT_PLAYLIST, true)
+                        }
+                        runCatching { startActivity(importIntent) }
+                        finish()
+                        return@launch
+                    }
+                    isVodPlayback = ExternalMediaIntentHelper.shouldOpenAsVod(streamUri, resolvedMime, displayName)
+                    activeMimeTypeHint = ExternalMediaIntentHelper.resolveMimeTypeHint(streamUri, resolvedMime, displayName)
+                    launchResolvedStream(streamUri, headers)
+                }
+                return
+            }
+
+            if (!hasExplicitVod) {
+                isVodPlayback = ExternalMediaIntentHelper.shouldOpenAsVod(streamUri, resolvedMime, displayName)
+            }
+            if (activeMimeTypeHint.isNullOrBlank()) {
+                activeMimeTypeHint = ExternalMediaIntentHelper.resolveMimeTypeHint(streamUri, resolvedMime, displayName)
+            }
+        }
+
+        launchResolvedStream(streamUri, headers)
+    }
+
+    private fun launchResolvedStream(streamUri: Uri, headers: Map<String, String>) {
         activeStreamUri = streamUri
         activeHeaders = headers
         sharedLiveCueBuffer.clear()
 
         if (isVodPlayback) {
+            channelOpenDeadlineElapsedMs = 0L
             com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(
                 com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_VOD
             )
             activeRecoveryTier = 0
             startVodPlayback(streamUri, headers)
         } else {
+            if (channelOpenDeadlineElapsedMs <= 0L) {
+                channelOpenDeadlineElapsedMs = android.os.SystemClock.elapsedRealtime() + CHANNEL_OPEN_TIMEOUT_MS
+            }
             com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(
                 com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_LIVE
             )
@@ -712,7 +788,7 @@ class PlayerActivity : AppCompatActivity() {
             controller.updatePlayerView(pv)
             controller.attachEngine(engine)
 
-            val mediaItem = engine.buildMediaItem(effectiveVodUri, activeExternalSubUrl)
+            val mediaItem = engine.buildMediaItem(effectiveVodUri, activeExternalSubUrl, activeMimeTypeHint)
             engine.playStream(mediaItem, startPositionMs)
         } catch (_: Throwable) {
             // Silently ignored — no error popups or crashes
@@ -854,14 +930,6 @@ class PlayerActivity : AppCompatActivity() {
         val container = rootContainer ?: return
         try {
             releaseActiveEngines(container)
-
-            if (settings.autoFrameRate && afrHelper == null) {
-                try {
-                    afrHelper = AutoFrameRateHelper(this)
-                } catch (e: Exception) {
-                    Log.w(tag, "Failed to initialize AFR: ${e.message}")
-                }
-            }
 
             val stalkerCtx = activeStalkerContext
             val portalHost = stalkerCtx?.let { ctx ->
@@ -1108,16 +1176,6 @@ class PlayerActivity : AppCompatActivity() {
                     hasRenderedAnyLiveFrame = true
                     markLiveChannelOpened()
                     clearFreezeFrameOverlay()
-                    if (currentVideoWidth > 0 && settings.autoFrameRate) {
-                        val rawFps = exoPlayer.videoFormat?.frameRate ?: 0f
-                        if (rawFps > 0f && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                            rawSurfaceView?.post {
-                                if (!isFinishing && !isDestroyed) {
-                                    afrHelper?.applyFrameRate(rawFps, rawSurfaceView?.holder?.surface)
-                                }
-                            }
-                        }
-                    }
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1130,16 +1188,12 @@ class PlayerActivity : AppCompatActivity() {
                             videoSize.height,
                             videoSize.pixelWidthHeightRatio
                         )
-                        val rawFps = exoPlayer.videoFormat?.frameRate ?: 0f
-                        if (settings.autoFrameRate && rawFps > 0f) {
-                            afrHelper?.applyFrameRate(rawFps, rawSurfaceView?.holder?.surface)
-                        }
                     }
                 }
             })
 
             scheduleLiveChannelOpenTimeout()
-            val mediaItem = engine.buildMediaItem(effectiveLiveUri)
+            val mediaItem = engine.buildMediaItem(effectiveLiveUri, activeMimeTypeHint)
             engine.playStream(mediaItem)
         } catch (_: Throwable) {
             // Silently ignored — no error popups or crashes
@@ -1657,7 +1711,6 @@ class PlayerActivity : AppCompatActivity() {
         matchHdExpandJob?.cancel()
         matchHdExpandJob = null
         activeStalkerContext = null
-        runCatching { afrHelper?.restore() }
         runCatching { fallbackErrorDialog?.dismiss() }
         fallbackErrorDialog = null
         webEmbedManager?.release()
@@ -1690,6 +1743,8 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
+        externalInspectJob?.cancel()
+        externalInspectJob = null
         releaseAllPlayers()
         com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(null)
         previousUncaughtHandler?.let { Thread.setDefaultUncaughtExceptionHandler(it) }
