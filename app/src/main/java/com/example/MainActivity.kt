@@ -381,6 +381,7 @@ class MainActivity : FragmentActivity() {
     private var lastRenderedSettingsKey: String? = null
     private var activeSettingsDialog: Dialog? = null
     private var isOpeningMatchesSourceDialog = false
+    private var cachedAvailableUpdate: com.example.data.update.AppUpdateInfo? = null
     private var splashOverlayView: FrameLayout? = null
     private var splashLogoView: ImageView? = null
     private var splashDismissRunnable: Runnable? = null
@@ -693,6 +694,9 @@ class MainActivity : FragmentActivity() {
             com.example.ui.dialog.ZenDialogSpec.of(this)
         }
 
+        // Kick off ultra-lightweight GitHub release check once per entrance without blocking splash
+        startAppUpdateCheckDuringWarmup()
+
         // 2. Parallel fast LOCAL-ONLY SQLite reads (no network calls or large channel dumps blocking splash!)
         val starterTabAtLaunch = currentTab
         val playersDeferred = lifecycleScope.async(Dispatchers.IO) {
@@ -914,6 +918,31 @@ class MainActivity : FragmentActivity() {
                         stalkerFavorites = stalkerFavorites,
                         perRequestTimeoutMs = 4_000L
                     )
+                }
+            }
+        }
+    }
+
+    private fun startAppUpdateCheckDuringWarmup() {
+        val existing = com.example.data.update.GitHubReleaseUpdater.getCachedUpdate()
+        if (existing != null) {
+            cachedAvailableUpdate = existing
+        }
+        val appCtx = applicationContext
+        lifecycleScope.launch(Dispatchers.IO) {
+            runCatching {
+                com.example.player.FastDns.prewarm("api.github.com")
+                val found = com.example.data.update.GitHubReleaseUpdater.checkForUpdateOnce(appCtx)
+                if (!isFinishing && !isDestroyed) {
+                    withContext(Dispatchers.Main) {
+                        if (!isFinishing && !isDestroyed && cachedAvailableUpdate != found) {
+                            cachedAvailableUpdate = found
+                            if (::playerAdapter.isInitialized) {
+                                playerAdapter.updateAvailableUpdate(found)
+                                lastRenderedSettingsKey = buildCurrentSettingsKey()
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -3736,7 +3765,8 @@ class MainActivity : FragmentActivity() {
                 settingsManager.setStalkerhekEnabled(enabled)
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
-            onLoggingClick = { toggleDiagnosticLogging() }
+            onLoggingClick = { toggleDiagnosticLogging() },
+            onUpdateClick = { info -> showAppUpdateDialog(info) }
         )
         rvPlayers.adapter = playerAdapter
     }
@@ -8417,8 +8447,9 @@ class MainActivity : FragmentActivity() {
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
         val isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false
+        val updateTag = (cachedAvailableUpdate ?: com.example.data.update.GitHubReleaseUpdater.getCachedUpdate())?.tagName.orEmpty()
         val query = currentSearchQuery.trim()
-        return "$currentPref|${starterTab.name}|$beinCatIds|$beinCatName|$fullHlsEnabled|$stalkerhekEnabled|$isLogging|$query|${players.size}"
+        return "$currentPref|${starterTab.name}|$beinCatIds|$beinCatName|$fullHlsEnabled|$stalkerhekEnabled|$isLogging|$updateTag|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -8461,6 +8492,7 @@ class MainActivity : FragmentActivity() {
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
         val query = currentSearchQuery.trim()
+        val availableUpdate = cachedAvailableUpdate ?: com.example.data.update.GitHubReleaseUpdater.getCachedUpdate()
         val settingsKey = buildCurrentSettingsKey(players)
         if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
             lastRenderedSettingsKey = settingsKey
@@ -8473,6 +8505,7 @@ class MainActivity : FragmentActivity() {
                 fullHlsModeEnabled = fullHlsEnabled,
                 stalkerhekEnabled = stalkerhekEnabled,
                 isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false,
+                availableUpdate = availableUpdate,
                 query = query
             )
         }
@@ -8660,6 +8693,26 @@ class MainActivity : FragmentActivity() {
             onCancelled = {
                 activeSettingsDialog = null
                 restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_STARTER_TAB)
+            }
+        )
+        activeSettingsDialog = sheet.getDialogForTest()
+        sheet.show()
+    }
+
+    private fun showAppUpdateDialog(updateInfo: com.example.data.update.AppUpdateInfo) {
+        if (isFinishing || isDestroyed) return
+        if (isOpeningMatchesSourceDialog || activeSettingsDialog?.isShowing == true) return
+        val restoreTag = (rvPlayers.focusedChild?.tag as? String) ?: PlayerAdapter.TAG_APP_UPDATE
+        pendingSettingsFocusRowTag = restoreTag
+        val sheet = com.example.ui.dialog.AppUpdateDialog(
+            context = this,
+            updateInfo = updateInfo,
+            onDownloadLaunched = {
+                activeSettingsDialog = null
+            },
+            onDismissed = {
+                activeSettingsDialog = null
+                restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_APP_UPDATE)
             }
         )
         activeSettingsDialog = sheet.getDialogForTest()

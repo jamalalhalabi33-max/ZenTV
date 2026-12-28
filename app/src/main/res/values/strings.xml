@@ -159,4 +159,8 @@
     <string name="playlist_import_empty_toast">No channels found in this playlist file</string>
     <string name="playlist_import_failed_toast">Couldn\'t read this playlist file</string>
     <string name="external_video_invalid_toast">Couldn\'t open this video</string>
+    <string name="setting_download_new_version">Download new version</string>
+    <string name="update_dialog_title">New version</string>
+    <string name="update_dialog_action_download">Download</string>
+    <string name="update_dialog_no_browser_toast">No browser available to open update link</string>
 </resources>

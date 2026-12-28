@@ -22,6 +22,7 @@ import com.example.data.model.VideoPlayerApp
 import com.example.data.search.SearchMatcher
 import com.example.data.settings.MatchSourceMode
 import com.example.data.settings.StarterTab
+import com.example.data.update.AppUpdateInfo
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
 import com.example.ui.view.ZenRiveSwitchView
@@ -67,6 +68,11 @@ sealed class PlayerListRow {
         val isLogging: Boolean,
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.BOTTOM
     ) : PlayerListRow()
+
+    data class UpdateAvailableSetting(
+        val update: AppUpdateInfo,
+        val groupPos: SettingsGroupPosition = SettingsGroupPosition.SINGLE
+    ) : PlayerListRow()
 }
 
 class PlayerAdapter(
@@ -76,6 +82,7 @@ class PlayerAdapter(
     private val onFullHlsModeToggle: (Boolean) -> Unit = {},
     private val onStalkerhekToggle: (Boolean) -> Unit = {},
     private val onLoggingClick: () -> Unit = {},
+    private val onUpdateClick: (AppUpdateInfo) -> Unit = {},
     private val showLoggingRow: Boolean = BuildConfig.LOG_EDITION
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
@@ -88,6 +95,7 @@ class PlayerAdapter(
     private var fullHlsModeEnabled: Boolean = false
     private var stalkerhekEnabled: Boolean = true
     private var isLoggingActive: Boolean = false
+    private var availableUpdate: AppUpdateInfo? = null
     private var searchQuery: String = ""
     private var boundContext: Context? = null
     private var lastRowClickAtMs: Long = Long.MIN_VALUE
@@ -105,6 +113,7 @@ class PlayerAdapter(
         internal const val VIEW_TYPE_SETTING_FULL_HLS = 8
         internal const val VIEW_TYPE_SETTING_STALKERHEK = 9
         internal const val VIEW_TYPE_SETTING_LOGGING = 10
+        internal const val VIEW_TYPE_SETTING_UPDATE = 11
         private const val ROW_CLICK_DEBOUNCE_MS = 220L
         private const val PAYLOAD_TOGGLE_STATE = "toggle_state"
 
@@ -115,6 +124,7 @@ class PlayerAdapter(
         const val TAG_FULL_HLS_MODE = "setting_full_hls_mode"
         const val TAG_STALKERHEK = "setting_stalkerhek"
         const val TAG_LOGGING = "setting_logging"
+        const val TAG_APP_UPDATE = "setting_app_update"
 
         private fun stableIdForRow(row: PlayerListRow): Long = when (row) {
             is PlayerListRow.SectionHeader -> (1L shl 32) or (row.titleRes.toLong() and 0xFFFFFFFFL)
@@ -132,6 +142,7 @@ class PlayerAdapter(
             is PlayerListRow.FullHlsModeSetting -> 9L shl 32
             is PlayerListRow.StalkerhekSetting -> 10L shl 32
             is PlayerListRow.LoggingSetting -> 11L shl 32
+            is PlayerListRow.UpdateAvailableSetting -> 12L shl 32
         }
     }
 
@@ -164,6 +175,7 @@ class PlayerAdapter(
             is PlayerListRow.FullHlsModeSetting -> TAG_FULL_HLS_MODE
             is PlayerListRow.StalkerhekSetting -> TAG_STALKERHEK
             is PlayerListRow.LoggingSetting -> TAG_LOGGING
+            is PlayerListRow.UpdateAvailableSetting -> TAG_APP_UPDATE
             is PlayerListRow.SectionHeader, is PlayerListRow.SectionFooter -> null
         }
     }
@@ -189,6 +201,7 @@ class PlayerAdapter(
         fullHlsModeEnabled: Boolean = false,
         stalkerhekEnabled: Boolean = true,
         isLogging: Boolean = isLoggingActive,
+        availableUpdate: AppUpdateInfo? = this.availableUpdate,
         query: String = searchQuery
     ) {
         this.rawPlayers = newList
@@ -199,6 +212,7 @@ class PlayerAdapter(
         this.fullHlsModeEnabled = fullHlsModeEnabled
         this.stalkerhekEnabled = stalkerhekEnabled
         this.isLoggingActive = isLogging
+        this.availableUpdate = availableUpdate
         this.searchQuery = query.trim()
         dispatchDiffRebuild(boundContext)
     }
@@ -252,6 +266,17 @@ class PlayerAdapter(
     private fun buildVisibleItems(context: Context?): List<PlayerListRow> {
         val out = ArrayList<PlayerListRow>(16)
         val prepared = if (context != null) SearchMatcher.prepare(searchQuery) else null
+
+        val update = availableUpdate
+        if (update != null) {
+            val showUpdate = prepared == null || context == null ||
+                prepared.matches(
+                    "${context.getString(R.string.setting_download_new_version)} update ${update.versionName} ${update.tagName}"
+                )
+            if (showUpdate) {
+                out.add(PlayerListRow.UpdateAvailableSetting(update = update))
+            }
+        }
 
         val matchingPlayers = if (prepared == null) {
             rawPlayers
@@ -415,6 +440,12 @@ class PlayerAdapter(
         }
     }
 
+    fun updateAvailableUpdate(update: AppUpdateInfo?) {
+        if (this.availableUpdate == update) return
+        this.availableUpdate = update
+        dispatchDiffRebuild(boundContext)
+    }
+
     override fun getItemViewType(position: Int): Int {
         return when (items[position]) {
             is PlayerListRow.SectionHeader -> VIEW_TYPE_HEADER
@@ -425,6 +456,7 @@ class PlayerAdapter(
             is PlayerListRow.FullHlsModeSetting -> VIEW_TYPE_SETTING_FULL_HLS
             is PlayerListRow.StalkerhekSetting -> VIEW_TYPE_SETTING_STALKERHEK
             is PlayerListRow.LoggingSetting -> VIEW_TYPE_SETTING_LOGGING
+            is PlayerListRow.UpdateAvailableSetting -> VIEW_TYPE_SETTING_UPDATE
         }
     }
 
@@ -453,6 +485,9 @@ class PlayerAdapter(
             VIEW_TYPE_SETTING_LOGGING -> LoggingViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
             )
+            VIEW_TYPE_SETTING_UPDATE -> UpdateViewHolder(
+                inflater.inflate(R.layout.item_player_row, parent, false)
+            )
             else -> PlayerViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
             )
@@ -469,6 +504,7 @@ class PlayerAdapter(
             is PlayerListRow.FullHlsModeSetting -> (holder as FullHlsModeViewHolder).bind(row)
             is PlayerListRow.StalkerhekSetting -> (holder as StalkerhekViewHolder).bind(row)
             is PlayerListRow.LoggingSetting -> (holder as LoggingViewHolder).bind(row)
+            is PlayerListRow.UpdateAvailableSetting -> (holder as UpdateViewHolder).bind(row)
         }
     }
 
@@ -970,6 +1006,42 @@ class PlayerAdapter(
                 tvValue.visibility = View.GONE
                 tvValue.text = ""
             }
+        }
+    }
+
+    inner class UpdateViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val ivIcon: ImageView = itemView.findViewById(R.id.iv_player_icon)
+        private val tvName: TextView = itemView.findViewById(R.id.tv_player_name)
+        private val tvValue: TextView = itemView.findViewById(R.id.tv_player_selected)
+        private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
+        private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
+        private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
+        private val goldColor = ContextCompat.getColor(itemView.context, R.color.zen_gold)
+
+        private var boundUpdate: AppUpdateInfo? = null
+        private var lastGroupPos: SettingsGroupPosition? = null
+
+        init {
+            installRowFeedback(itemView)
+            ivIcon.setImageResource(R.drawable.ic_download_rounded_filled)
+            ivIcon.setColorFilter(goldColor)
+            tvName.setText(R.string.setting_download_new_version)
+            applyTitleValueRowLayout(tvName, tvValue)
+            itemView.tag = TAG_APP_UPDATE
+            ivCheck.visibility = View.GONE
+            ivChevron.visibility = View.VISIBLE
+            tvValue.visibility = View.GONE
+            tvValue.text = ""
+            itemView.setOnClickListener {
+                val info = boundUpdate ?: return@setOnClickListener
+                if (!consumeRowClick()) return@setOnClickListener
+                onUpdateClick(info)
+            }
+        }
+
+        fun bind(row: PlayerListRow.UpdateAvailableSetting) {
+            boundUpdate = row.update
+            lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
         }
     }
 }
