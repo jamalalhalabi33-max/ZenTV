@@ -486,4 +486,73 @@ class GitHubReleaseUpdaterTest {
             providers.contains("${context.packageName}.fileprovider")
         )
     }
+
+    @Test
+    fun parseAtomReleaseTags_separatesStandardFromLogAndSkipsPr() {
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.41"/>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/log-v1.42"/>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.43-pr"/>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.40"/>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        val standardTags = GitHubReleaseUpdater.parseAtomReleaseTags(atomXml, isLogEdition = false)
+        assertEquals(listOf("v1.41", "v1.40"), standardTags)
+
+        val logTags = GitHubReleaseUpdater.parseAtomReleaseTags(atomXml, isLogEdition = true)
+        assertEquals(listOf("log-v1.42"), logTags)
+    }
+
+    @Test
+    fun parseExpandedAssetsApk_extractsMatchingEditionAssetAndSize() {
+        val html = """
+            <ul>
+              <li>
+                <a href="/jamalalhalabi33-max/zentv-final/releases/download/v1.41/ZenTV-v1.41.apk">ZenTV-v1.41.apk</a>
+                <span class="color-fg-muted">24.5 MB</span>
+              </li>
+              <li>
+                <a href="/jamalalhalabi33-max/zentv-final/releases/download/log-v1.41/ZenTV-LOG-v1.41.apk">ZenTV-LOG-v1.41.apk</a>
+                <span class="color-fg-muted">25.0 MB</span>
+              </li>
+            </ul>
+        """.trimIndent()
+
+        val stdAsset = GitHubReleaseUpdater.parseExpandedAssetsApk(html, isLogEdition = false)
+        assertNotNull(stdAsset)
+        assertEquals("ZenTV-v1.41.apk", stdAsset!!.assetName)
+        assertEquals(
+            "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v1.41/ZenTV-v1.41.apk",
+            stdAsset.downloadUrl
+        )
+        assertTrue(stdAsset.sizeBytes > 24_000_000L)
+
+        val logAsset = GitHubReleaseUpdater.parseExpandedAssetsApk(html, isLogEdition = true)
+        assertNotNull(logAsset)
+        assertEquals("ZenTV-LOG-v1.41.apk", logAsset!!.assetName)
+        assertEquals(
+            "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/log-v1.41/ZenTV-LOG-v1.41.apk",
+            logAsset.downloadUrl
+        )
+    }
+
+    @Test
+    fun updaterState_startsUncheckedAndResetsCleanly() {
+        assertFalse(GitHubReleaseUpdater.hasCheckedSuccessfully())
+        assertNull(GitHubReleaseUpdater.getCachedUpdate())
+        GitHubReleaseUpdater.resetForTest()
+        assertFalse(GitHubReleaseUpdater.hasCheckedSuccessfully())
+    }
 }
+

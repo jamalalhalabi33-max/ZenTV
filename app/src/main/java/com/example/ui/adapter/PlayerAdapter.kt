@@ -575,12 +575,18 @@ class PlayerAdapter(
 
     private fun installSwitchTouchDelegate(switchView: View) {
         val parent = switchView.parent as? View ?: return
+        val hit = android.graphics.Rect()
+        val prevHit = android.graphics.Rect()
+        var hasDelegate = false
         parent.addOnLayoutChangeListener { container, _, _, _, _, _, _, _, _ ->
             if (switchView.visibility != View.VISIBLE || !switchView.isClickable) {
-                container.touchDelegate = null
+                if (hasDelegate) {
+                    container.touchDelegate = null
+                    hasDelegate = false
+                    prevHit.setEmpty()
+                }
                 return@addOnLayoutChangeListener
             }
-            val hit = android.graphics.Rect()
             switchView.getHitRect(hit)
             if (hit.isEmpty) return@addOnLayoutChangeListener
             val density = container.resources.displayMetrics.density
@@ -591,7 +597,11 @@ class PlayerAdapter(
             hit.bottom = (hit.bottom + extraY).coerceAtMost(container.height)
             hit.left = (hit.left - extraX).coerceAtLeast(0)
             hit.right = (hit.right + extraX).coerceAtMost(container.width)
-            container.touchDelegate = android.view.TouchDelegate(hit, switchView)
+            if (!hasDelegate || hit != prevHit) {
+                prevHit.set(hit)
+                hasDelegate = true
+                container.touchDelegate = android.view.TouchDelegate(android.graphics.Rect(hit), switchView)
+            }
         }
     }
 

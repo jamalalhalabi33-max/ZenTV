@@ -1240,19 +1240,19 @@ object ZenMotion {
                 lastScrollEventNs = nowNs
                 lastScrollDir = dir
 
-                val canUp = recyclerView.canScrollVertically(-1)
-                val canDown = recyclerView.canScrollVertically(1)
-
                 if (scrollState == RecyclerView.SCROLL_STATE_SETTLING && isFlingSettling && !momentumBouncePlayedForFling) {
+                    val canUp = recyclerView.canScrollVertically(-1)
+                    val canDown = recyclerView.canScrollVertically(1)
                     val crossedTop = dir < 0 && !canUp && (wasAbleToScrollUp || flingListener.lastFlingVelocityY < 0f)
                     val crossedBottom = dir > 0 && !canDown && (wasAbleToScrollDown || flingListener.lastFlingVelocityY > 0f)
                     if (crossedTop || crossedBottom) {
                         maybeTriggerBoundaryBounce(recyclerView, dir)
                     }
+                    wasAbleToScrollUp = canUp
+                    wasAbleToScrollDown = canDown
+                } else {
+                    if (dir > 0) wasAbleToScrollUp = true else wasAbleToScrollDown = true
                 }
-
-                wasAbleToScrollUp = canUp
-                wasAbleToScrollDown = canDown
             }
         })
 

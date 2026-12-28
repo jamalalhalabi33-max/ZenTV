@@ -246,19 +246,32 @@ class SettingsManager(private val context: Context) {
         }
     }
 
-    fun getInstalledVideoPlayers(): List<VideoPlayerApp> {
-        val pm = context.packageManager
-        val playersMap = mutableMapOf<String, VideoPlayerApp>()
+    private val playersCacheLock = Any()
 
-        // 1. App's Built-in ZeroStream Player option first
-        val builtInPlayer = VideoPlayerApp(
-            packageName = PACKAGE_BUILT_IN,
-            activityName = com.example.player.PlayerActivity::class.java.name,
-            label = context.getString(R.string.player_built_in),
-            icon = null,
-            isSystemDefault = false,
-            isBuiltIn = true
-        )
+    @Volatile
+    private var cachedInstalledPlayers: List<VideoPlayerApp>? = null
+
+    @JvmOverloads
+    fun getInstalledVideoPlayers(forceRefresh: Boolean = false): List<VideoPlayerApp> {
+        if (!forceRefresh) {
+            cachedInstalledPlayers?.let { return it }
+        }
+        synchronized(playersCacheLock) {
+            if (!forceRefresh) {
+                cachedInstalledPlayers?.let { return it }
+            }
+            val pm = context.packageManager
+            val playersMap = mutableMapOf<String, VideoPlayerApp>()
+
+            // 1. App's Built-in ZeroStream Player option first
+            val builtInPlayer = VideoPlayerApp(
+                packageName = PACKAGE_BUILT_IN,
+                activityName = com.example.player.PlayerActivity::class.java.name,
+                label = context.getString(R.string.player_built_in),
+                icon = null,
+                isSystemDefault = false,
+                isBuiltIn = true
+            )
 
         // 2. System Default entry
         val defaultApp = VideoPlayerApp(
@@ -326,11 +339,14 @@ class SettingsManager(private val context: Context) {
             }
         }
 
-        val result = mutableListOf<VideoPlayerApp>()
-        result.add(builtInPlayer)
-        result.add(defaultApp)
-        result.addAll(playersMap.values.sortedBy { it.label.lowercase() })
-        return result
+            val result = mutableListOf<VideoPlayerApp>()
+            result.add(builtInPlayer)
+            result.add(defaultApp)
+            result.addAll(playersMap.values.sortedBy { it.label.lowercase() })
+            val immutableResult = result.toList()
+            cachedInstalledPlayers = immutableResult
+            return immutableResult
+        }
     }
 
     private fun normalizePlayerIcon(icon: Drawable?, maxPx: Int): Drawable? {

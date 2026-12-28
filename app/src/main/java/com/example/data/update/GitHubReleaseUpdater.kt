@@ -3,10 +3,13 @@ package com.example.data.update
 import android.content.Context
 import com.example.BuildConfig
 import com.example.data.network.NetworkClients
+import okhttp3.CacheControl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
     val versionName: String,
@@ -19,17 +22,24 @@ data class AppUpdateInfo(
 )
 
 /**
- * Lightweight, single-shot GitHub Releases update checker for ZenTV.
+ * Lightweight, reliable GitHub Releases update checker for ZenTV.
  *
- * Performs a single bounded JSON GET against the repository's Releases API
- * during splash warmup (no WebView or background browser process), cleanly
- * separates Standard (`v*` / `ZenTV-v*.apk`) from LOG (`log-v*` / `ZenTV-LOG-v*.apk`)
- * releases, and compares numeric version segments rather than raw strings.
+ * Performs a bounded JSON GET against the repository's Releases API during splash warmup
+ * (no WebView or background browser process), falls back seamlessly to rate-limit-free
+ * GitHub `releases.atom` / `expanded_assets` / `releases/latest` endpoints if `api.github.com`
+ * returns 403/429 or fails, separates Standard (`v*` / `ZenTV-v*.apk`) from LOG
+ * (`log-v*` / `ZenTV-LOG-v*.apk`) releases, and never caches failed checks as complete.
  */
 object GitHubReleaseUpdater {
 
+    const val REPO_OWNER = "jamalalhalabi33-max"
+    const val REPO_NAME = "zentv-final"
     const val RELEASES_API_URL =
-        "https://api.github.com/repos/jamalalhalabi33-max/zentv-final/releases?per_page=20"
+        "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=30"
+    const val RELEASES_ATOM_URL =
+        "https://github.com/$REPO_OWNER/$REPO_NAME/releases.atom"
+    const val RELEASES_LATEST_WEB_URL =
+        "https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest"
 
     @Volatile
     private var hasCheckedThisLaunch: Boolean = false
@@ -39,11 +49,24 @@ object GitHubReleaseUpdater {
 
     private val checkLock = Any()
 
+    private val updateClient: OkHttpClient by lazy {
+        NetworkClients.epgClient.newBuilder()
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
     fun getCachedUpdate(): AppUpdateInfo? = cachedUpdate
 
+    fun hasCheckedSuccessfully(): Boolean = hasCheckedThisLaunch
+
     /**
-     * Checks GitHub Releases at most once per app process launch unless [forceRefresh] is true.
-     * Always safe to call from `Dispatchers.IO`; swallows transient network/JSON failures.
+     * Checks GitHub Releases once per successful check in this process launch unless [forceRefresh] is true.
+     * Transient network/API failures do NOT permanently mark the launch as checked so later opens/resumes
+     * automatically retry.
      */
     fun checkForUpdateOnce(
         context: Context,
@@ -58,30 +81,285 @@ object GitHubReleaseUpdater {
             if (!forceRefresh && hasCheckedThisLaunch) {
                 return cachedUpdate
             }
-            val result = runCatching {
+
+            var checkSucceeded = false
+            var resolved: AppUpdateInfo? = null
+
+            // 1. Primary: GitHub Releases REST API
+            runCatching {
                 val request = Request.Builder()
                     .url(RELEASES_API_URL)
+                    .cacheControl(CacheControl.FORCE_NETWORK)
                     .header("Accept", "application/vnd.github+json")
                     .header("X-GitHub-Api-Version", "2022-11-28")
-                    .header("User-Agent", "ZenTV-Updater/${currentVersionName}")
+                    .header("User-Agent", "ZenTV-Updater/$currentVersionName")
                     .get()
                     .build()
 
-                NetworkClients.epgClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
-                    val body = response.body?.string().orEmpty()
-                    if (body.isBlank()) return@use null
-                    parseLatestCompatibleRelease(
-                        releasesJson = body,
-                        currentVersionName = currentVersionName,
-                        isLogEdition = isLogEdition
-                    )
+                updateClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use
+                    val body = response.body?.string().orEmpty().trim()
+                    if (body.startsWith("[") || body.startsWith("{")) {
+                        checkSucceeded = true
+                        resolved = parseLatestCompatibleRelease(
+                            releasesJson = body,
+                            currentVersionName = currentVersionName,
+                            isLogEdition = isLogEdition
+                        )
+                    }
+                }
+            }
+
+            // 2. Fallback: Rate-limit-free GitHub Releases Atom feed + expanded_assets / canonical APK probe
+            if (!checkSucceeded) {
+                val webResult = checkViaWebFeedFallback(
+                    currentVersionName = currentVersionName,
+                    isLogEdition = isLogEdition
+                )
+                if (webResult.succeeded) {
+                    checkSucceeded = true
+                    resolved = webResult.update
+                }
+            }
+
+            if (checkSucceeded) {
+                cachedUpdate = resolved
+                hasCheckedThisLaunch = true
+                return resolved
+            }
+            return cachedUpdate
+        }
+    }
+
+    private data class FallbackCheckOutcome(
+        val succeeded: Boolean,
+        val update: AppUpdateInfo?
+    )
+
+    private fun checkViaWebFeedFallback(
+        currentVersionName: String,
+        isLogEdition: Boolean
+    ): FallbackCheckOutcome {
+        val atomBody = runCatching {
+            val req = Request.Builder()
+                .url(RELEASES_ATOM_URL)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("Accept", "application/atom+xml,application/xml,text/xml")
+                .header("User-Agent", "ZenTV-Updater/$currentVersionName")
+                .get()
+                .build()
+            updateClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        }.getOrNull()
+
+        if (!atomBody.isNullOrBlank()) {
+            val tags = parseAtomReleaseTags(atomBody, isLogEdition = isLogEdition)
+            var bestTag: String? = null
+            var bestVersion: String? = null
+            for (tag in tags) {
+                val normalized = normalizeVersionString(tag)
+                if (parseNumericSegments(normalized) == null) continue
+                if (compareVersions(normalized, currentVersionName) <= 0) continue
+                if (bestVersion == null || compareVersions(normalized, bestVersion) > 0) {
+                    bestVersion = normalized
+                    bestTag = tag
+                }
+            }
+            if (bestTag == null || bestVersion == null) {
+                // Atom feed fetched cleanly and confirmed we are already on the latest release.
+                return FallbackCheckOutcome(succeeded = true, update = null)
+            }
+            val resolvedFromTag = resolveApkAssetForTag(
+                tagName = bestTag,
+                normalizedVersion = bestVersion,
+                isLogEdition = isLogEdition,
+                userAgentVersion = currentVersionName
+            )
+            if (resolvedFromTag != null) {
+                return FallbackCheckOutcome(succeeded = true, update = resolvedFromTag)
+            }
+        }
+
+        // Last-resort Standard fallback: /releases/latest redirect (never picks LOG prerelease/non-latest)
+        if (!isLogEdition) {
+            val latestRedirectTag = runCatching {
+                val req = Request.Builder()
+                    .url(RELEASES_LATEST_WEB_URL)
+                    .cacheControl(CacheControl.FORCE_NETWORK)
+                    .header("User-Agent", "ZenTV-Updater/$currentVersionName")
+                    .get()
+                    .build()
+                updateClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val finalPath = resp.request.url.encodedPath
+                    val marker = "/releases/tag/"
+                    val idx = finalPath.indexOf(marker)
+                    if (idx >= 0) {
+                        finalPath.substring(idx + marker.length).substringBefore('/').substringBefore('?').trim()
+                    } else {
+                        null
+                    }
                 }
             }.getOrNull()
 
-            cachedUpdate = result
-            hasCheckedThisLaunch = true
-            return result
+            if (!latestRedirectTag.isNullOrBlank()) {
+                val lowerTag = latestRedirectTag.lowercase(Locale.US)
+                val isLogTag = lowerTag.startsWith("log-v") || lowerTag.startsWith("log_")
+                if (!isLogTag && !lowerTag.endsWith("-pr")) {
+                    val ver = normalizeVersionString(latestRedirectTag)
+                    if (parseNumericSegments(ver) != null) {
+                        if (compareVersions(ver, currentVersionName) <= 0) {
+                            return FallbackCheckOutcome(succeeded = true, update = null)
+                        }
+                        val resolved = resolveApkAssetForTag(
+                            tagName = latestRedirectTag,
+                            normalizedVersion = ver,
+                            isLogEdition = false,
+                            userAgentVersion = currentVersionName
+                        )
+                        if (resolved != null) {
+                            return FallbackCheckOutcome(succeeded = true, update = resolved)
+                        }
+                    }
+                }
+            }
+        }
+
+        return FallbackCheckOutcome(succeeded = false, update = null)
+    }
+
+    private fun resolveApkAssetForTag(
+        tagName: String,
+        normalizedVersion: String,
+        isLogEdition: Boolean,
+        userAgentVersion: String
+    ): AppUpdateInfo? {
+        val expandedUrl = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/expanded_assets/$tagName"
+        val htmlUrl = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/tag/$tagName"
+
+        val expandedHtml = runCatching {
+            val req = Request.Builder()
+                .url(expandedUrl)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("User-Agent", "ZenTV-Updater/$userAgentVersion")
+                .get()
+                .build()
+            updateClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            }
+        }.getOrNull()
+
+        if (!expandedHtml.isNullOrBlank()) {
+            val parsedAsset = parseExpandedAssetsApk(expandedHtml, isLogEdition = isLogEdition)
+            if (parsedAsset != null) {
+                return AppUpdateInfo(
+                    versionName = normalizedVersion,
+                    tagName = tagName,
+                    assetName = parsedAsset.assetName,
+                    assetDownloadUrl = parsedAsset.downloadUrl,
+                    releaseHtmlUrl = htmlUrl,
+                    assetSizeBytes = parsedAsset.sizeBytes,
+                    isLogEdition = isLogEdition
+                )
+            }
+        }
+
+        // Canonical CI filename fallback verified via HEAD request
+        val canonicalName = AppUpdateStorage.buildApkFileName(normalizedVersion, isLogEdition)
+        val canonicalUrl = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/$tagName/$canonicalName"
+        val verifiedSize = runCatching {
+            val headReq = Request.Builder()
+                .url(canonicalUrl)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("User-Agent", "ZenTV-Updater/$userAgentVersion")
+                .head()
+                .build()
+            updateClient.newCall(headReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    resp.header("Content-Length")?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                } else {
+                    -1L
+                }
+            }
+        }.getOrDefault(-1L)
+
+        if (verifiedSize >= 0L) {
+            return AppUpdateInfo(
+                versionName = normalizedVersion,
+                tagName = tagName,
+                assetName = canonicalName,
+                assetDownloadUrl = canonicalUrl,
+                releaseHtmlUrl = htmlUrl,
+                assetSizeBytes = verifiedSize,
+                isLogEdition = isLogEdition
+            )
+        }
+        return null
+    }
+
+    internal data class ParsedExpandedAsset(
+        val assetName: String,
+        val downloadUrl: String,
+        val sizeBytes: Long
+    )
+
+    internal fun parseAtomReleaseTags(atomXml: String, isLogEdition: Boolean): List<String> {
+        val tagRegex = Regex("""/releases/tag/([^"<\s?]+)""")
+        val out = LinkedHashSet<String>()
+        for (match in tagRegex.findAll(atomXml)) {
+            val rawTag = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (rawTag.isEmpty()) continue
+            val lower = rawTag.lowercase(Locale.US)
+            if (lower.endsWith("-pr")) continue
+            val isLogTag = lower.startsWith("log-v") || lower.startsWith("log_")
+            if (isLogTag != isLogEdition) continue
+            out.add(rawTag)
+        }
+        return out.toList()
+    }
+
+    internal fun parseExpandedAssetsApk(expandedHtml: String, isLogEdition: Boolean): ParsedExpandedAsset? {
+        val hrefRegex = Regex("""href="([^"]*?/releases/download/[^"]+?\.apk)"""", RegexOption.IGNORE_CASE)
+        for (match in hrefRegex.findAll(expandedHtml)) {
+            val rawHref = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            if (rawHref.isEmpty()) continue
+            val fullUrl = if (rawHref.startsWith("http", ignoreCase = true)) {
+                rawHref
+            } else {
+                "https://github.com$rawHref"
+            }
+            val assetName = fullUrl.substringAfterLast('/').substringBefore('?').trim()
+            if (assetName.isEmpty()) continue
+            val lowerName = assetName.lowercase(Locale.US)
+            val isLogAsset = lowerName.contains("zentv-log") || lowerName.contains("-log-")
+            if (isLogEdition && !isLogAsset) continue
+            if (!isLogEdition && isLogAsset) continue
+
+            // Best-effort size extraction near the asset link (e.g. "25.4 MB")
+            val tailWindow = expandedHtml.substring(
+                match.range.last,
+                minOf(expandedHtml.length, match.range.last + 500)
+            )
+            val sizeBytes = parseHumanSizeToBytes(tailWindow)
+            return ParsedExpandedAsset(
+                assetName = assetName,
+                downloadUrl = fullUrl,
+                sizeBytes = sizeBytes
+            )
+        }
+        return null
+    }
+
+    private fun parseHumanSizeToBytes(snippet: String): Long {
+        val sizeMatch = Regex("""(\d+(?:\.\d+)?)\s*(MB|KB|Bytes)""", RegexOption.IGNORE_CASE).find(snippet)
+            ?: return 0L
+        val num = sizeMatch.groupValues[1].toDoubleOrNull() ?: return 0L
+        val unit = sizeMatch.groupValues[2].uppercase(Locale.US)
+        return when (unit) {
+            "MB" -> (num * 1024.0 * 1024.0).toLong().coerceAtLeast(0L)
+            "KB" -> (num * 1024.0).toLong().coerceAtLeast(0L)
+            else -> num.toLong().coerceAtLeast(0L)
         }
     }
 
