@@ -480,4 +480,33 @@ class MultiServerBeinAndCategoryPinTest {
         )
         d2.dismiss()
     }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w960dp-h540dp-land-television-xhdpi")
+    fun `CategoryPinDialog uses wide two-pane layout and sleek 48dp Back button on Android TV`() {
+        val pinDlg = CategoryPinDialog(
+            context = context,
+            mode = CategoryPinDialog.Mode.VERIFY_OPEN,
+            categoryTitle = "Sports VIP",
+            verifyPin = { true }
+        )
+        assertTrue("Android TV must use two-pane layout", pinDlg.isSideBySideForTest())
+        pinDlg.show()
+        val d = pinDlg.getDialogForTest()
+        val dm = context.resources.displayMetrics
+        val decor = d.window!!.decorView
+        decor.measure(
+            View.MeasureSpec.makeMeasureSpec(d.window!!.attributes.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(dm.heightPixels, View.MeasureSpec.AT_MOST)
+        )
+        decor.layout(0, 0, decor.measuredWidth, decor.measuredHeight)
+        assertTrue(
+            "TV PIN dialog height (${decor.measuredHeight}) must fit comfortably within TV height (${dm.heightPixels})",
+            decor.measuredHeight <= dm.heightPixels
+        )
+        val backBtn = pinDlg.getBackButtonForTest()
+        assertTrue("Back button must maintain >=48dp touch height", backBtn.minimumHeight >= (48f * dm.density).toInt() - 1)
+        assertTrue("Back button must maintain >=48dp touch width", backBtn.minimumWidth >= (48f * dm.density).toInt() - 1)
+        d.dismiss()
+    }
 }

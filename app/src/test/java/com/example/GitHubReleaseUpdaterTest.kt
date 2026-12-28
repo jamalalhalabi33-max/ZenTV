@@ -1,21 +1,26 @@
 package com.example
 
 import android.app.Activity
-import android.content.Intent
+import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Looper
 import android.view.ContextThemeWrapper
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ProgressBar
 import android.widget.TextView
-import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.VideoPlayerApp
 import com.example.data.update.AppUpdateInfo
+import com.example.data.update.AppUpdateStorage
+import com.example.data.update.ChunkedApkDownloader
 import com.example.data.update.GitHubReleaseUpdater
 import com.example.ui.adapter.PlayerAdapter
 import com.example.ui.dialog.AppUpdateDialog
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -28,6 +33,14 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.ServerSocket
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -207,51 +220,224 @@ class GitHubReleaseUpdaterTest {
     }
 
     @Test
+    fun appUpdateStorage_verifiesVersionBeforeCleaningOldAndSameVersionApks() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val tempDir = Files.createTempDirectory("zentv_update_cleanup").toFile()
+        try {
+            val olderApk = File(tempDir, "ZenTV-v1.2.apk").apply { writeText("old") }
+            val sameApk = File(tempDir, "ZenTV-v1.5.apk").apply { writeText("same") }
+            val samePart = File(tempDir, "ZenTV-v1.5.apk.part").apply { writeText("part") }
+            val sameMeta = File(tempDir, "ZenTV-v1.5.apk.meta.json").apply { writeText("{}") }
+            val newerApk = File(tempDir, "ZenTV-v1.8.apk").apply { writeText("newer") }
+            val otherEditionApk = File(tempDir, "ZenTV-LOG-v1.1.apk").apply { writeText("log") }
+
+            val summary = AppUpdateStorage.cleanupOutdatedUpdateApks(
+                context = ctx,
+                currentVersionName = "1.5",
+                isLogEdition = false,
+                directoriesOverride = listOf(tempDir)
+            )
+
+            assertFalse("Older APK must be deleted", olderApk.exists())
+            assertFalse("Same-version APK must be deleted", sameApk.exists())
+            assertFalse("Same-version .part must be deleted", samePart.exists())
+            assertFalse("Same-version .meta.json must be deleted", sameMeta.exists())
+            assertTrue("Newer APK must be kept", newerApk.exists())
+            assertTrue("Other edition APK must not be touched", otherEditionApk.exists())
+            assertEquals(4, summary.deletedFiles)
+            assertEquals(1, summary.keptNewerFiles)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun chunkedApkDownloader_splitsInto8To16RangeChunksAndResumesWithoutRestarting() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        // 768 KB synthetic APK starting with ZIP/APK magic bytes PK\x03\x04
+        val totalBytes = 768 * 1024
+        val payload = ByteArray(totalBytes) { idx -> ((idx * 31 + 7) % 251).toByte() }
+        payload[0] = 0x50
+        payload[1] = 0x4B
+        payload[2] = 0x03
+        payload[3] = 0x04
+
+        assertEquals(8, ChunkedApkDownloader.computeChunkCount(totalBytes.toLong(), ChunkedApkDownloader.NetworkTier.METERED_OR_CELLULAR))
+        assertEquals(12, ChunkedApkDownloader.computeChunkCount(8L * 1024 * 1024, ChunkedApkDownloader.NetworkTier.STANDARD_WIFI))
+        assertEquals(16, ChunkedApkDownloader.computeChunkCount(24L * 1024 * 1024, ChunkedApkDownloader.NetworkTier.HIGH_SPEED_UNMETERED))
+
+        val rangeRequestsSeen = AtomicInteger(0)
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val running = AtomicBoolean(true)
+        val failAfterFirstChunks = AtomicBoolean(true)
+
+        val serverThread = Thread {
+            while (running.get()) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                Thread {
+                    runCatching {
+                        sock.use { s ->
+                            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                            reader.readLine() ?: return@use
+                            val headers = mutableMapOf<String, String>()
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                                val idx = line.indexOf(':')
+                                if (idx > 0) {
+                                    headers[line.substring(0, idx).trim().lowercase()] =
+                                        line.substring(idx + 1).trim()
+                                }
+                            }
+                            val rangeHeader = headers["range"]
+                            val out = s.getOutputStream()
+                            if (rangeHeader != null && rangeHeader.startsWith("bytes=")) {
+                                rangeRequestsSeen.incrementAndGet()
+                                val spec = rangeHeader.removePrefix("bytes=").split('-')
+                                val start = spec[0].toInt()
+                                val end = spec.getOrNull(1)?.toIntOrNull()?.coerceAtMost(totalBytes - 1) ?: (totalBytes - 1)
+                                if (failAfterFirstChunks.get() && start > totalBytes / 2) {
+                                    out.write("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                                    out.flush()
+                                    return@use
+                                }
+                                val sliceLen = (end - start + 1).coerceAtLeast(0)
+                                out.write(
+                                    ("HTTP/1.1 206 Partial Content\r\n" +
+                                        "Accept-Ranges: bytes\r\n" +
+                                        "ETag: \"v1.9-test\"\r\n" +
+                                        "Content-Range: bytes $start-$end/$totalBytes\r\n" +
+                                        "Content-Length: $sliceLen\r\n" +
+                                        "Connection: close\r\n\r\n").toByteArray()
+                                )
+                                out.write(payload, start, sliceLen)
+                                out.flush()
+                            } else {
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Length: $totalBytes\r\nConnection: close\r\n\r\n").toByteArray()
+                                )
+                                out.write(payload)
+                                out.flush()
+                            }
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val tempDir = Files.createTempDirectory("zentv_dl_test").toFile()
+        try {
+            val targetApk = File(tempDir, "ZenTV-v1.9.apk")
+            val client = OkHttpClient.Builder()
+                .connectTimeout(5, TimeUnit.SECONDS)
+                .readTimeout(5, TimeUnit.SECONDS)
+                .build()
+            val downloader = ChunkedApkDownloader(ctx, client)
+            val url = "http://127.0.0.1:$port/ZenTV-v1.9.apk"
+
+            // Phase 1: Interrupt midway via simulated 503 on upper chunks -> saves .part & .meta.json
+            val firstAttempt = downloader.download(url, targetApk, totalBytes.toLong()) {}
+            assertEquals(ChunkedApkDownloader.Status.FAILED, firstAttempt.status)
+            assertTrue("Partial progress > 0 must be preserved for resume", firstAttempt.downloadedBytes > 0L)
+            assertTrue(downloader.hasPartialDownload(targetApk))
+            val savedResume = downloader.readResumableProgress(targetApk)
+            assertNotNull(savedResume)
+            assertTrue(savedResume!!.downloadedBytes > 0L)
+
+            // Phase 2: Recover & resume remaining chunks without restarting
+            failAfterFirstChunks.set(false)
+            val secondAttempt = downloader.download(url, targetApk, totalBytes.toLong()) {}
+            assertEquals(ChunkedApkDownloader.Status.COMPLETED, secondAttempt.status)
+            assertTrue(targetApk.exists())
+            assertFalse(AppUpdateStorage.getPartFile(targetApk).exists())
+            assertFalse(AppUpdateStorage.getMetaFile(targetApk).exists())
+            assertTrue(rangeRequestsSeen.get() >= ChunkedApkDownloader.MIN_CHUNKS)
+            assertArrayEquals(payload, targetApk.readBytes())
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            serverThread.interrupt()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun adaptiveConnectionController_scalesDownOnErrorsAndUpOnThroughput() {
+        val controller = ChunkedApkDownloader.AdaptiveConnectionController(
+            initialTier = ChunkedApkDownloader.NetworkTier.HIGH_SPEED_UNMETERED,
+            totalChunks = 16
+        )
+        assertEquals(16, controller.targetConcurrency())
+        controller.recordTransientFailure()
+        assertEquals(8, controller.targetConcurrency())
+        controller.recordTransientFailure()
+        assertEquals(4, controller.targetConcurrency())
+
+        controller.recordSample(4_000_000L)
+        controller.recordSample(4_000_000L)
+        assertEquals(6, controller.targetConcurrency())
+        controller.recordChunkSuccess()
+        controller.recordChunkSuccess()
+        assertEquals(7, controller.targetConcurrency())
+    }
+
+    @Test
     @Config(qualifiers = "w411dp-h891dp-port")
-    fun appUpdateDialog_portrait_usesBottomSheetGeometryAndLaunchesActionView() {
+    fun appUpdateDialog_portrait_showsInstallDirectlyWhenVerifiedApkAlreadyDownloaded() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         activity.setTheme(R.style.Theme_ZenTV)
         val update = AppUpdateInfo(
-            versionName = "1.5",
-            tagName = "v1.5",
-            assetName = "ZenTV-v1.5.apk",
-            assetDownloadUrl = "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v1.5/ZenTV-v1.5.apk",
-            releaseHtmlUrl = "https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.5",
-            assetSizeBytes = 26_214_400L,
+            versionName = "99.5",
+            tagName = "v99.5",
+            assetName = "ZenTV-v99.5.apk",
+            assetDownloadUrl = "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v99.5/ZenTV-v99.5.apk",
+            releaseHtmlUrl = "https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v99.5",
+            assetSizeBytes = 1024L,
             isLogEdition = false
         )
+        val readyFile = AppUpdateStorage.resolveTargetApkFile(activity, update).apply {
+            parentFile?.mkdirs()
+            val bytes = ByteArray(1024)
+            bytes[0] = 0x50; bytes[1] = 0x4B; bytes[2] = 0x03; bytes[3] = 0x04
+            writeBytes(bytes)
+        }
+        AppUpdateStorage.getPartFile(readyFile).delete()
+
+        var installedFile: File? = null
         val sheet = AppUpdateDialog(
             context = activity,
             updateInfo = update,
-            currentVersionName = "1.0"
+            currentVersionName = "1.0",
+            installerLauncher = { _, f ->
+                installedFile = f
+                ChunkedApkDownloader.InstallLaunchResult.LAUNCHED
+            }
         )
-        sheet.show()
-        val dialog = sheet.getDialogForTest()
-        assertTrue(dialog.isShowing)
+        try {
+            sheet.show()
+            shadowOf(Looper.getMainLooper()).idle()
+            val dialog = sheet.getDialogForTest()
+            assertTrue(dialog.isShowing)
+            val window = dialog.window!!
+            assertEquals(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, window.attributes.gravity)
 
-        val window = dialog.window!!
-        assertEquals(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL, window.attributes.gravity)
+            val title = dialog.findViewById<TextView>(R.id.tv_update_dialog_title)
+            val btnPrimary = dialog.findViewById<Button>(R.id.btn_update_download)
+            val pb = dialog.findViewById<ProgressBar>(R.id.pb_update_progress)
 
-        val title = dialog.findViewById<TextView>(R.id.tv_update_dialog_title)
-        val versions = dialog.findViewById<TextView>(R.id.tv_update_versions)
-        val size = dialog.findViewById<TextView>(R.id.tv_update_size)
-        val btnCancel = dialog.findViewById<Button>(R.id.btn_update_cancel)
-        val btnDownload = dialog.findViewById<Button>(R.id.btn_update_download)
+            assertEquals(activity.getString(R.string.update_dialog_title_ready), title.text.toString())
+            assertEquals(activity.getString(R.string.update_dialog_action_install), btnPrimary.text.toString())
+            assertEquals(View.VISIBLE, pb.visibility)
+            assertEquals(100, pb.progress)
 
-        assertEquals(activity.getString(R.string.update_dialog_title), title.text.toString())
-        assertTrue(versions.text.toString().contains("v1.0"))
-        assertTrue(versions.text.toString().contains("v1.5"))
-        assertEquals(View.VISIBLE, size.visibility)
-        assertTrue(btnCancel.layoutParams.height >= 48)
-        assertTrue(btnDownload.layoutParams.height >= 48)
-
-        btnDownload.performClick()
-        assertFalse(dialog.isShowing)
-
-        val launched = shadowOf(activity).nextStartedActivity
-        assertNotNull(launched)
-        assertEquals(Intent.ACTION_VIEW, launched.action)
-        assertEquals(update.assetDownloadUrl, launched.dataString)
+            btnPrimary.performClick()
+            assertEquals(readyFile.absolutePath, installedFile?.absolutePath)
+            assertFalse(dialog.isShowing)
+            assertNull("No browser ACTION_VIEW should ever be launched", shadowOf(activity).nextStartedActivity)
+        } finally {
+            readyFile.delete()
+        }
     }
 
     @Test
@@ -283,16 +469,21 @@ class GitHubReleaseUpdaterTest {
     }
 
     @Test
-    fun manifest_doesNotDeclareProhibitedRequestInstallPackagesPermission() {
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    fun manifest_declaresRequestInstallPackagesAndFileProviderForBuiltInInstaller() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
         val pkgInfo = context.packageManager.getPackageInfo(
             context.packageName,
-            PackageManager.GET_PERMISSIONS
+            PackageManager.GET_PERMISSIONS or PackageManager.GET_PROVIDERS
         )
         val permissions = pkgInfo.requestedPermissions?.toList().orEmpty()
-        assertFalse(
-            "Creator Program policy prohibits REQUEST_INSTALL_PACKAGES",
+        assertTrue(
+            "Built-in GitHub updater requires REQUEST_INSTALL_PACKAGES",
             permissions.contains("android.permission.REQUEST_INSTALL_PACKAGES")
+        )
+        val providers = pkgInfo.providers?.map { it.authority }.orEmpty()
+        assertTrue(
+            "Built-in installer requires FileProvider authority",
+            providers.contains("${context.packageName}.fileprovider")
         )
     }
 }

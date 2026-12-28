@@ -232,4 +232,124 @@ class VodTokenRefreshAndMultiTapSeekTest {
 
         activity.finish()
     }
+
+    @Test
+    fun `TV remote single tap with key-repeat bounce only shows player UI and never seeks`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val intent = Intent(ctx, PlayerActivity::class.java).apply {
+            putExtra(Intent.EXTRA_STREAM, "https://example.com/movie.mp4")
+            putExtra(PlayerActivity.EXTRA_IS_VOD, true)
+            putExtra(PlayerActivity.EXTRA_TITLE, "Test Movie")
+        }
+        val activity = Robolectric.buildActivity(PlayerActivity::class.java, intent)
+            .create().start().resume().get()
+        val ui = activity.getVodUiController()!!
+        val leftBadge = activity.findViewById<TextView>(R.id.tv_vod_seek_left_indicator)
+        val rightBadge = activity.findViewById<TextView>(R.id.tv_vod_seek_right_indicator)
+
+        ui.hideController()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(ui.isControllerVisible())
+
+        // Simulate slightly firm physical single Right press emitting repeatCount=0 followed by repeatCount=1
+        ui.handleKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 0))
+        ui.handleKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 1))
+        ui.handleKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT, 0))
+
+        assertEquals(null, ui.getPendingSeekTargetMs())
+        assertEquals(View.GONE, rightBadge.visibility)
+        assertEquals(View.GONE, leftBadge.visibility)
+
+        shadowOf(Looper.getMainLooper()).idleFor(VodPlayerUiController.TV_REMOTE_MULTI_TAP_WINDOW_MS + 40L, TimeUnit.MILLISECONDS)
+        assertTrue("Single tap must show player UI cleanly", ui.isControllerVisible())
+        assertEquals("Single tap must never seek", null, ui.getPendingSeekTargetMs())
+
+        activity.finish()
+    }
+
+    @Test
+    fun `touch 2-tap 3-tap and 4-tap right edge seek +10s +20s +30s linearly without showing player UI`() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val intent = Intent(ctx, PlayerActivity::class.java).apply {
+            putExtra(Intent.EXTRA_STREAM, "https://example.com/movie.mp4")
+            putExtra(PlayerActivity.EXTRA_IS_VOD, true)
+            putExtra(PlayerActivity.EXTRA_TITLE, "Test Movie")
+        }
+        val activity = Robolectric.buildActivity(PlayerActivity::class.java, intent)
+            .create().start().resume().get()
+        val ui = activity.getVodUiController()!!
+        val playerView = activity.findViewById<View>(R.id.vod_player_view)
+        val rightBadge = activity.findViewById<TextView>(R.id.tv_vod_seek_right_indicator)
+
+        playerView.measure(
+            View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(500, View.MeasureSpec.EXACTLY)
+        )
+        playerView.layout(0, 0, 1000, 500)
+
+        ui.hideController()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(ui.isControllerVisible())
+
+        fun sendTap(x: Float, tMs: Long) {
+            val down = android.view.MotionEvent.obtain(tMs, tMs, android.view.MotionEvent.ACTION_DOWN, x, 250f, 0)
+            val up = android.view.MotionEvent.obtain(tMs, tMs + 20L, android.view.MotionEvent.ACTION_UP, x, 250f, 0)
+            ui.handleSurfaceTouchEvent(playerView, down)
+            ui.handleSurfaceTouchEvent(playerView, up)
+            down.recycle()
+            up.recycle()
+        }
+
+        // Tap 1 on right side -> no seek yet
+        sendTap(850f, 100L)
+        assertFalse(ui.isControllerVisible())
+        assertEquals(View.GONE, rightBadge.visibility)
+
+        // Tap 2 -> +10s immediately on touch-down, no HUD
+        sendTap(850f, 180L)
+        assertEquals("+10s", rightBadge.text.toString())
+        assertEquals(View.VISIBLE, rightBadge.visibility)
+        assertFalse(ui.isControllerVisible())
+
+        // Tap 3 -> +20s immediately (previously broken by GestureDetector resetting!)
+        sendTap(850f, 260L)
+        assertEquals("+20s", rightBadge.text.toString())
+        assertFalse(ui.isControllerVisible())
+
+        // Tap 4 -> +30s immediately (previously only reached +20s!)
+        sendTap(850f, 340L)
+        assertEquals("+30s", rightBadge.text.toString())
+        assertFalse(ui.isControllerVisible())
+
+        // Idle past badge & tap windows -> player UI MUST stay hidden after multi-tap burst
+        shadowOf(Looper.getMainLooper()).idleFor(900, TimeUnit.MILLISECONDS)
+        assertEquals(View.GONE, rightBadge.visibility)
+        assertFalse("Player UI must never pop up after touch multi-tap seeking", ui.isControllerVisible())
+
+        activity.finish()
+    }
+
+    @Test
+    fun `dead token HTML error page triggers immediate attempt-0 refresh even when CDN URI was cached`() {
+        val initialUri = Uri.parse("http://127.0.0.1:9999/play/movie.php?stream=1.mp4&play_token=TOK1")
+        val cachedCdn = Uri.parse("http://127.0.0.1:9999/cdn/1.mp4?expires=10")
+        val state = TokenRefreshingHttpDataSource.TokenState(
+            initialUri = initialUri,
+            initialHeaders = emptyMap(),
+            smartTokenRefresher = { _, _, _ -> initialUri to emptyMap() }
+        )
+        state.recordResolvedCdnUri(forTokenGen = 0L, resolvedUri = cachedCdn)
+        assertTrue(
+            "Non-media dead-token HTML IOException must classify as immediate token expiry",
+            TokenRefreshingHttpDataSource.isTokenExpiryStatus(
+                java.io.IOException("Dead token returned non-media Content-Type: text/html")
+            )
+        )
+        assertTrue(
+            "Empty-body dead-token IOException must classify as immediate token expiry",
+            TokenRefreshingHttpDataSource.isTokenExpiryStatus(
+                java.io.IOException("Dead token returned empty body at offset 123")
+            )
+        )
+    }
 }

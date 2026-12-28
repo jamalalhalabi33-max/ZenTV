@@ -89,6 +89,7 @@ class TokenRefreshingHttpDataSource(
                 val reportedLength = inner.open(openSpec)
                 validateMediaResponse(inner, reportedLength)
                 activeSource = inner
+                state.markTokenAlive()
                 val resolvedUri = inner.uri
                 if (resolvedUri != null && resolvedUri != targetUri && isHttpUri(resolvedUri)) {
                     state.recordResolvedCdnUri(forTokenGen = targetGen, resolvedUri = resolvedUri)
@@ -230,6 +231,7 @@ class TokenRefreshingHttpDataSource(
                 val reported = nextInner.open(nextSpec)
                 validateMediaResponse(nextInner, reported)
                 activeSource = nextInner
+                state.markTokenAlive()
                 val resolvedUri = nextInner.uri
                 if (resolvedUri != null && resolvedUri != nextUri && isHttpUri(resolvedUri)) {
                     state.recordResolvedCdnUri(forTokenGen = nextGen, resolvedUri = resolvedUri)
@@ -379,6 +381,12 @@ class TokenRefreshingHttpDataSource(
         var refreshCount: Int = 0
             private set
 
+        @Volatile
+        var lastTokenAliveElapsedMs: Long = android.os.SystemClock.elapsedRealtime()
+            private set
+
+        private val preReviveRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
         private val knownTokenUris = HashSet<String>().apply { add(initialUri.toString()) }
 
         fun isManagedUri(uri: Uri): Boolean {
@@ -421,6 +429,24 @@ class TokenRefreshingHttpDataSource(
             }
         }
 
+        fun markTokenAlive() {
+            lastTokenAliveElapsedMs = android.os.SystemClock.elapsedRealtime()
+        }
+
+        fun preReviveIfStaleAsync(maxAgeMs: Long = 8_000L) {
+            val ageMs = android.os.SystemClock.elapsedRealtime() - lastTokenAliveElapsedMs
+            if (ageMs < maxAgeMs) return
+            if (!preReviveRunning.compareAndSet(false, true)) return
+            val targetGen = tokenGeneration
+            preReviveExecutor.execute {
+                try {
+                    refreshToken(failedGen = targetGen, forceSessionRefresh = false)
+                } finally {
+                    preReviveRunning.set(false)
+                }
+            }
+        }
+
         fun updateFromExternalRefresh(freshUri: Uri, freshHeaders: Map<String, String>) {
             val freshStr = freshUri.toString()
             if (freshStr.isBlank() || !isHttpUri(freshUri)) return
@@ -434,6 +460,7 @@ class TokenRefreshingHttpDataSource(
                 knownTokenUris.add(freshStr)
                 tokenGeneration++
                 refreshCount++
+                lastTokenAliveElapsedMs = android.os.SystemClock.elapsedRealtime()
             }
         }
 
@@ -465,6 +492,7 @@ class TokenRefreshingHttpDataSource(
                 knownTokenUris.add(freshStr)
                 tokenGeneration++
                 refreshCount++
+                lastTokenAliveElapsedMs = android.os.SystemClock.elapsedRealtime()
                 Log.i(
                     TAG,
                     "Silently refreshed VOD token (#$refreshCount, gen=$tokenGeneration, forced=$forceSessionRefresh) -> host=${freshUri.host}"
@@ -496,12 +524,29 @@ class TokenRefreshingHttpDataSource(
         const val DEFAULT_READ_TIMEOUT_MS = 10_000
         const val DEFAULT_MAX_REFRESH_ATTEMPTS = 6
 
+        private val preReviveExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
+            Thread(r, "vod-token-previve").apply { isDaemon = true }
+        }
+
         internal val TOKEN_EXPIRY_HTTP_CODES = setOf(401, 403, 404, 410, 416, 456, 458, 461, 462)
         private val RECOVERABLE_HTTP_CODES = TOKEN_EXPIRY_HTTP_CODES + setOf(408, 429, 500, 502, 503, 504)
 
         internal fun isTokenExpiryStatus(error: Throwable): Boolean {
-            val code = extractHttpCode(error) ?: return false
-            return code in TOKEN_EXPIRY_HTTP_CODES
+            val code = extractHttpCode(error)
+            if (code != null) {
+                return code in TOKEN_EXPIRY_HTTP_CODES
+            }
+            var cur: Throwable? = error
+            var depth = 0
+            while (cur != null && depth < 6) {
+                val msg = cur.message
+                if (msg != null && msg.startsWith("Dead token returned ")) {
+                    return true
+                }
+                cur = cur.cause
+                depth++
+            }
+            return false
         }
 
         internal fun isRecoverableError(error: Throwable): Boolean {

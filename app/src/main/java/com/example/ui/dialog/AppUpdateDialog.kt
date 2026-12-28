@@ -1,28 +1,32 @@
 package com.example.ui.dialog
 
 import android.app.Dialog
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ProgressBar
 import android.widget.TextView
+import androidx.core.content.ContextCompat
 import com.example.BuildConfig
 import com.example.R
 import com.example.data.update.AppUpdateInfo
+import com.example.data.update.AppUpdateStorage
+import com.example.data.update.ChunkedApkDownloader
 import com.example.data.update.GitHubReleaseUpdater
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
-import com.example.ui.util.ZenToast
+import java.io.File
+import java.util.concurrent.Executors
 
 /**
- * Minimal bottom-sheet popup for announcing an available GitHub Release and opening its
- * download link in the user's browser/system handler via [Intent.ACTION_VIEW].
+ * Minimal bottom-sheet popup for downloading and installing GitHub Releases in-app
+ * (no WebView or external browser) using [ChunkedApkDownloader] and [AppUpdateStorage].
  *
  * Uses exact [StarterTabPickerDialog] positioning, sizing, and GPU-composited slide animations
  * (`Theme_ZenTV_SheetDialog`) across TV, mobile portrait, and mobile landscape.
@@ -31,10 +35,16 @@ class AppUpdateDialog(
     private val context: Context,
     private val updateInfo: AppUpdateInfo,
     private val currentVersionName: String = BuildConfig.VERSION_NAME,
+    private val downloaderFactory: (Context) -> ChunkedApkDownloader = { ChunkedApkDownloader(it) },
+    private val installerLauncher: (Context, File) -> ChunkedApkDownloader.InstallLaunchResult =
+        { ctx, file -> ChunkedApkDownloader.launchApkInstaller(ctx, file) },
     private val onDownloadLaunched: (AppUpdateInfo) -> Unit = {},
     private val onDismissed: () -> Unit = {}
 ) {
     private val dialog: Dialog = Dialog(context, R.style.Theme_ZenTV_SheetDialog)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val downloader: ChunkedApkDownloader = downloaderFactory(context)
 
     private val rootView: View
     private val tvTitle: TextView
@@ -42,9 +52,19 @@ class AppUpdateDialog(
     private val iconBox: View
     private val tvVersions: TextView
     private val tvSize: TextView
+    private val progressBar: ProgressBar
     private val footerRow: View
     private val btnCancel: Button
-    private val btnDownload: Button
+    private val btnPrimary: Button
+
+    private val targetApkFile: File = AppUpdateStorage.resolveTargetApkFile(context, updateInfo)
+    private var readyApkFile: File? = AppUpdateStorage.findVerifiedReadyApk(context, updateInfo)
+    private var currentState: ChunkedApkDownloader.ProgressState = initialState()
+    private var isDismissed = false
+
+    private val primaryColor = ContextCompat.getColor(context, R.color.zen_text_primary)
+    private val secondaryColor = ContextCompat.getColor(context, R.color.zen_text_secondary)
+    private val dangerColor = ContextCompat.getColor(context, R.color.zen_danger)
 
     init {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_app_update, null)
@@ -56,68 +76,217 @@ class AppUpdateDialog(
         iconBox = view.findViewById(R.id.fl_update_icon_box)
         tvVersions = view.findViewById(R.id.tv_update_versions)
         tvSize = view.findViewById(R.id.tv_update_size)
+        progressBar = view.findViewById(R.id.pb_update_progress)
         footerRow = view.findViewById(R.id.ll_update_footer)
         btnCancel = view.findViewById(R.id.btn_update_cancel)
-        btnDownload = view.findViewById(R.id.btn_update_download)
+        btnPrimary = view.findViewById(R.id.btn_update_download)
 
         val localLabel = "v${GitHubReleaseUpdater.normalizeVersionString(currentVersionName)}"
         val remoteLabel = "v${updateInfo.versionName}"
         tvVersions.text = "$localLabel  \u2192  $remoteLabel"
 
-        val formattedSize = GitHubReleaseUpdater.formatByteSize(updateInfo.assetSizeBytes)
-        if (formattedSize.isNotEmpty()) {
-            tvSize.text = formattedSize
-            tvSize.visibility = View.VISIBLE
-        } else {
-            tvSize.visibility = View.GONE
-        }
-
         FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnCancel, pressScale = 0.96f)
         FocusUtils.applyDpadPressFeedback(btnCancel, pressFactor = 0.96f)
 
-        FocusUtils.applyFocusHighlight(btnDownload, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(btnDownload, pressScale = 0.96f)
-        FocusUtils.applyDpadPressFeedback(btnDownload, pressFactor = 0.96f)
+        FocusUtils.applyFocusHighlight(btnPrimary, scale = 1.0f, elevationDp = 0f)
+        FocusUtils.applyPressFeedback(btnPrimary, pressScale = 0.96f)
+        FocusUtils.applyDpadPressFeedback(btnPrimary, pressFactor = 0.96f)
 
-        var acted = false
         btnCancel.setOnClickListener {
-            if (acted) return@setOnClickListener
-            acted = true
+            if (currentState.status == ChunkedApkDownloader.Status.DOWNLOADING ||
+                currentState.status == ChunkedApkDownloader.Status.PREPARING
+            ) {
+                downloader.pauseOrCancel()
+            }
             dialog.dismiss()
         }
 
-        btnDownload.setOnClickListener {
-            if (acted) return@setOnClickListener
-            acted = true
-            dialog.dismiss()
-            launchExternalDownload()
-            onDownloadLaunched(updateInfo)
+        btnPrimary.setOnClickListener {
+            when (currentState.status) {
+                ChunkedApkDownloader.Status.IDLE,
+                ChunkedApkDownloader.Status.PAUSED,
+                ChunkedApkDownloader.Status.FAILED -> startOrResumeDownload()
+                ChunkedApkDownloader.Status.PREPARING,
+                ChunkedApkDownloader.Status.DOWNLOADING -> pauseDownload()
+                ChunkedApkDownloader.Status.COMPLETED -> installDownloadedApk()
+            }
         }
 
         applySpec()
         wireButtonFocus()
+        renderState(currentState)
 
         dialog.setOnDismissListener {
+            isDismissed = true
+            if (currentState.status == ChunkedApkDownloader.Status.DOWNLOADING ||
+                currentState.status == ChunkedApkDownloader.Status.PREPARING
+            ) {
+                downloader.pauseOrCancel()
+            }
+            ioExecutor.shutdownNow()
+            mainHandler.removeCallbacksAndMessages(null)
             onDismissed()
         }
     }
 
-    private fun launchExternalDownload() {
-        val targetUrl = updateInfo.assetDownloadUrl.ifBlank { updateInfo.releaseHtmlUrl }
-        if (targetUrl.isBlank()) return
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            context.startActivity(intent)
-        } catch (_: ActivityNotFoundException) {
-            ZenToast.show(
-                context,
-                R.string.update_dialog_no_browser_toast,
-                ZenToast.LENGTH_SHORT
+    private fun initialState(): ChunkedApkDownloader.ProgressState {
+        val ready = readyApkFile
+        if (ready != null) {
+            val size = ready.length()
+            return ChunkedApkDownloader.ProgressState(
+                status = ChunkedApkDownloader.Status.COMPLETED,
+                downloadedBytes = size,
+                totalBytes = size,
+                targetFile = ready
             )
+        }
+        val resumable = downloader.readResumableProgress(targetApkFile)
+        if (resumable != null) {
+            return resumable
+        }
+        return ChunkedApkDownloader.ProgressState(
+            status = ChunkedApkDownloader.Status.IDLE,
+            downloadedBytes = 0L,
+            totalBytes = updateInfo.assetSizeBytes,
+            targetFile = targetApkFile
+        )
+    }
+
+    private fun startOrResumeDownload() {
+        val url = updateInfo.assetDownloadUrl.trim()
+        if (url.isEmpty()) return
+        renderState(
+            currentState.copy(
+                status = ChunkedApkDownloader.Status.PREPARING,
+                errorMessage = null
+            )
+        )
+        ioExecutor.execute {
+            val finalState = downloader.download(
+                downloadUrl = url,
+                targetApkFile = targetApkFile,
+                expectedSizeBytes = updateInfo.assetSizeBytes
+            ) { progress ->
+                if (!isDismissed) {
+                    mainHandler.post {
+                        if (!isDismissed) renderState(progress)
+                    }
+                }
+            }
+            if (!isDismissed) {
+                mainHandler.post {
+                    if (!isDismissed) {
+                        if (finalState.status == ChunkedApkDownloader.Status.COMPLETED) {
+                            readyApkFile = finalState.targetFile ?: targetApkFile
+                        }
+                        renderState(finalState)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun pauseDownload() {
+        downloader.pauseOrCancel()
+    }
+
+    private fun installDownloadedApk() {
+        val file = readyApkFile ?: currentState.targetFile ?: targetApkFile
+        val res = installerLauncher(context, file)
+        if (res == ChunkedApkDownloader.InstallLaunchResult.LAUNCHED) {
+            dialog.dismiss()
+            onDownloadLaunched(updateInfo)
+        }
+    }
+
+    private fun renderState(state: ChunkedApkDownloader.ProgressState) {
+        currentState = state
+        when (state.status) {
+            ChunkedApkDownloader.Status.IDLE -> {
+                tvTitle.text = context.getString(R.string.update_dialog_title)
+                progressBar.visibility = View.GONE
+                val formattedSize = GitHubReleaseUpdater.formatByteSize(updateInfo.assetSizeBytes)
+                if (formattedSize.isNotEmpty()) {
+                    tvSize.text = formattedSize
+                    tvSize.setTextColor(secondaryColor)
+                    tvSize.visibility = View.VISIBLE
+                } else {
+                    tvSize.visibility = View.GONE
+                }
+                btnPrimary.text = context.getString(R.string.update_dialog_action_download)
+            }
+            ChunkedApkDownloader.Status.PREPARING -> {
+                tvTitle.text = context.getString(R.string.update_dialog_title)
+                progressBar.visibility = View.VISIBLE
+                if (state.totalBytes > 0L && state.downloadedBytes > 0L) {
+                    progressBar.isIndeterminate = false
+                    progressBar.progress = state.percent
+                    tvSize.text = "${state.percent}%"
+                    tvSize.visibility = View.VISIBLE
+                } else {
+                    progressBar.isIndeterminate = true
+                    tvSize.visibility = View.GONE
+                }
+                tvSize.setTextColor(secondaryColor)
+                btnPrimary.text = context.getString(R.string.update_dialog_action_pause)
+            }
+            ChunkedApkDownloader.Status.DOWNLOADING -> {
+                tvTitle.text = context.getString(R.string.update_dialog_title)
+                progressBar.visibility = View.VISIBLE
+                if (state.totalBytes > 0L) {
+                    progressBar.isIndeterminate = false
+                    progressBar.progress = state.percent
+                    tvSize.text = "${state.percent}%"
+                } else {
+                    progressBar.isIndeterminate = true
+                    tvSize.text = GitHubReleaseUpdater.formatByteSize(state.downloadedBytes)
+                }
+                tvSize.setTextColor(primaryColor)
+                tvSize.visibility = if (tvSize.text.isNotEmpty()) View.VISIBLE else View.GONE
+                btnPrimary.text = context.getString(R.string.update_dialog_action_pause)
+            }
+            ChunkedApkDownloader.Status.PAUSED -> {
+                tvTitle.text = context.getString(R.string.update_dialog_title)
+                progressBar.visibility = View.VISIBLE
+                progressBar.isIndeterminate = false
+                progressBar.progress = state.percent
+                if (state.totalBytes > 0L && state.downloadedBytes > 0L) {
+                    tvSize.text = "${state.percent}%"
+                    tvSize.setTextColor(secondaryColor)
+                    tvSize.visibility = View.VISIBLE
+                } else {
+                    tvSize.visibility = View.GONE
+                }
+                btnPrimary.text = context.getString(R.string.update_dialog_action_resume)
+            }
+            ChunkedApkDownloader.Status.COMPLETED -> {
+                tvTitle.text = context.getString(R.string.update_dialog_title_ready)
+                progressBar.visibility = View.VISIBLE
+                progressBar.isIndeterminate = false
+                progressBar.progress = 100
+                val sizeStr = GitHubReleaseUpdater.formatByteSize(
+                    state.totalBytes.takeIf { it > 0L } ?: updateInfo.assetSizeBytes
+                )
+                if (sizeStr.isNotEmpty()) {
+                    tvSize.text = sizeStr
+                    tvSize.setTextColor(secondaryColor)
+                    tvSize.visibility = View.VISIBLE
+                } else {
+                    tvSize.visibility = View.GONE
+                }
+                btnPrimary.text = context.getString(R.string.update_dialog_action_install)
+            }
+            ChunkedApkDownloader.Status.FAILED -> {
+                tvTitle.text = context.getString(R.string.update_dialog_title)
+                progressBar.visibility = if (state.downloadedBytes > 0L) View.VISIBLE else View.GONE
+                progressBar.isIndeterminate = false
+                progressBar.progress = state.percent
+                tvSize.text = context.getString(R.string.update_dialog_failed)
+                tvSize.setTextColor(dangerColor)
+                tvSize.visibility = View.VISIBLE
+                btnPrimary.text = context.getString(R.string.update_dialog_action_resume)
+            }
         }
     }
 
@@ -153,7 +322,7 @@ class AppUpdateDialog(
             textSize = spec.buttonTextSizeSp
             (layoutParams as? ViewGroup.MarginLayoutParams)?.height = ctrlH
         }
-        btnDownload.apply {
+        btnPrimary.apply {
             minWidth = btnMinW
             minimumWidth = btnMinW
             textSize = spec.buttonTextSizeSp
@@ -166,8 +335,8 @@ class AppUpdateDialog(
 
     private fun wireButtonFocus() {
         val isRtl = rootView.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
-        val leftBtn = if (isRtl) btnDownload else btnCancel
-        val rightBtn = if (isRtl) btnCancel else btnDownload
+        val leftBtn = if (isRtl) btnPrimary else btnCancel
+        val rightBtn = if (isRtl) btnCancel else btnPrimary
 
         leftBtn.nextFocusLeftId = leftBtn.id
         leftBtn.nextFocusRightId = rightBtn.id
@@ -195,7 +364,7 @@ class AppUpdateDialog(
             }
         }
         btnCancel.setOnKeyListener(keyGuard)
-        btnDownload.setOnKeyListener(keyGuard)
+        btnPrimary.setOnKeyListener(keyGuard)
     }
 
     private fun prepareWindowBeforeShow() {
@@ -234,11 +403,13 @@ class AppUpdateDialog(
 
     fun getDialogForTest(): Dialog = dialog
 
+    fun getCurrentStatusForTest(): ChunkedApkDownloader.Status = currentState.status
+
     fun show() {
         dialog.create()
         prepareWindowBeforeShow()
         dialog.show()
         dialog.window?.let { MobileScreenHelper.applyImmersiveFullscreen(it, context) }
-        btnDownload.post { btnDownload.requestFocus() }
+        btnPrimary.post { btnPrimary.requestFocus() }
     }
 }

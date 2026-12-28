@@ -98,6 +98,20 @@ class StalkerPortalClient(
         private val hostMinRequestIntervalMs = ConcurrentHashMap<String, Long>()
         private val hostNextRequestAtMs = ConcurrentHashMap<String, AtomicLong>()
         private val hostRequestPaceLocks = ConcurrentHashMap<String, Any>()
+
+        private data class FastVodRecipe(
+            val apiType: String,
+            val cmd: String,
+            val seriesNumber: Int,
+            val fallbackStreamId: String,
+            val fallbackExtension: String
+        )
+
+        // Remembers the exact working create_link (apiType, cmd, series) per VOD/episode so token revival takes 1 call (~100ms).
+        private val fastVodRecipeCache = ConcurrentHashMap<String, FastVodRecipe>()
+
+        private fun buildVodRecipeKey(portalId: String, item: StalkerMediaItem): String =
+            "$portalId|${item.mediaType.name}|${item.id}|${item.movieId}|${item.seasonId}|${item.seriesNumber}|${item.cmd}"
         // Regexes for StbEmu-style JS portal loader discovery (xpcom.common.js / global.js / portal.js)
         private val JS_BLOCK_COMMENT_REGEX = Regex("""/\*[\s\S]*?\*/""")
         private val JS_LINE_COMMENT_REGEX = Regex("""(^|[^:])//.*$""", RegexOption.MULTILINE)
@@ -3642,6 +3656,34 @@ class StalkerPortalClient(
         val forcedStorage = "undefined"
         var forcedHandshakeForStaleUrl = forceSessionRefresh
 
+        val vodRecipeKey = buildVodRecipeKey(current.id, item)
+        if (!forceSessionRefresh && !isCurrentCallCancelled()) {
+            val cached = fastVodRecipeCache[vodRecipeKey]
+            if (cached != null) {
+                val (fastPortal, fastResolved) = tryCreateLink(
+                    portal = current,
+                    origin = origin,
+                    apiType = cached.apiType,
+                    cmd = cached.cmd,
+                    seriesNumber = cached.seriesNumber,
+                    forcedStorage = forcedStorage,
+                    allowSessionRefresh = true,
+                    mediaType = item.mediaType,
+                    fallbackStreamId = cached.fallbackStreamId,
+                    fallbackExtension = cached.fallbackExtension,
+                    preferLiveM3u8 = false,
+                    onSessionUpdated = onSessionUpdated
+                )
+                current = fastPortal
+                if (fastResolved != null &&
+                    (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(fastResolved, avoidStaleUrl))
+                ) {
+                    return current to fastResolved
+                }
+                fastVodRecipeCache.remove(vodRecipeKey, cached)
+            }
+        }
+
         fun resolveAvoidingStaleVodUrl(
             cand: String,
             apiType: String,
@@ -3718,9 +3760,12 @@ class StalkerPortalClient(
                     resolvedInput = rawResolved
                 )
                 if (resolved != null) {
+                    val recipe = FastVodRecipe(typeTry, cand, item.seriesNumber, resolvedStreamId, resolvedExt)
                     if (!needsPlayToken(resolved) && (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl))) {
+                        fastVodRecipeCache[vodRecipeKey] = recipe
                         return current to resolved
                     } else if (fallbackCandidateUrl == null) {
+                        fastVodRecipeCache.putIfAbsent(vodRecipeKey, recipe)
                         fallbackCandidateUrl = resolved
                     }
                 }
@@ -3789,9 +3834,12 @@ class StalkerPortalClient(
                         resolvedInput = rawResolved
                     )
                     if (resolved != null) {
+                        val recipe = FastVodRecipe(typeTry, cand, item.seriesNumber, chosenStreamId, chosenExt)
                         if (!needsPlayToken(resolved) && (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl))) {
+                            fastVodRecipeCache[vodRecipeKey] = recipe
                             return current to resolved
                         } else if (fallbackCandidateUrl == null) {
+                            fastVodRecipeCache.putIfAbsent(vodRecipeKey, recipe)
                             fallbackCandidateUrl = resolved
                         }
                     }
@@ -3873,9 +3921,12 @@ class StalkerPortalClient(
                     resolvedInput = rawResolved
                 )
                 if (resolved != null) {
+                    val recipe = FastVodRecipe(typeTry, cand, item.seriesNumber, resolvedStreamId, resolvedExt)
                     if (!needsPlayToken(resolved) && (avoidStaleUrl.isNullOrBlank() || !isSamePlayUrlIgnoringExtension(resolved, avoidStaleUrl))) {
+                        fastVodRecipeCache[vodRecipeKey] = recipe
                         return current to resolved
                     } else if (fallbackCandidateUrl == null) {
+                        fastVodRecipeCache.putIfAbsent(vodRecipeKey, recipe)
                         fallbackCandidateUrl = resolved
                     }
                 }
@@ -3912,6 +3963,7 @@ class StalkerPortalClient(
      */
     fun refreshPlayUrlDirectly(
         rawPlayUrl: String,
+        forceSessionRefresh: Boolean = false,
         portalLookup: ((origin: String, mac: String) -> StalkerPortal?)? = null,
         onSessionUpdated: ((HandshakeResult) -> Unit)? = null
     ): Pair<StalkerPortal, String?>? {
@@ -3965,8 +4017,8 @@ class StalkerPortalClient(
         return resolvePlaybackUrl(
             portal = matchedPortal,
             item = synItem,
-            forceSessionRefresh = true,
-            avoidStaleUrl = rawPlayUrl,
+            forceSessionRefresh = forceSessionRefresh || matchedPortal.lastToken.isNullOrBlank(),
+            avoidStaleUrl = if (forceSessionRefresh) rawPlayUrl else null,
             preferLiveM3u8 = false,
             onSessionUpdated = onSessionUpdated
         )

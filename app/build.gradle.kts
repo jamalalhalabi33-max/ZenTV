@@ -108,7 +108,6 @@ dependencies {
   implementation(libs.jellyfin.media3.ffmpeg)
   // implementation(platform(libs.firebase.bom))
   // implementation(libs.firebase.ai)
-  // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)

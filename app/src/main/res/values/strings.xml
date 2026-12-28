@@ -161,6 +161,12 @@
     <string name="external_video_invalid_toast">Couldn\'t open this video</string>
     <string name="setting_download_new_version">Download new version</string>
     <string name="update_dialog_title">New version</string>
+    <string name="update_dialog_title_ready">Ready to install</string>
     <string name="update_dialog_action_download">Download</string>
-    <string name="update_dialog_no_browser_toast">No browser available to open update link</string>
+    <string name="update_dialog_action_pause">Pause</string>
+    <string name="update_dialog_action_resume">Resume</string>
+    <string name="update_dialog_action_install">Install</string>
+    <string name="update_dialog_failed">Download failed</string>
+    <string name="update_dialog_allow_install_toast">Allow ZenTV to install updates</string>
+    <string name="update_dialog_no_browser_toast">Couldn\'t start update installer</string>
 </resources>

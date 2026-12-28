@@ -26,56 +26,75 @@
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
         android:background="@drawable/bg_settings_group_single"
-        android:gravity="center_vertical"
-        android:minHeight="52dp"
-        android:orientation="horizontal"
+        android:orientation="vertical"
         android:paddingStart="12dp"
         android:paddingTop="10dp"
         android:paddingEnd="12dp"
         android:paddingBottom="10dp">
 
-        <FrameLayout
-            android:id="@+id/fl_update_icon_box"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
-            android:background="@drawable/bg_settings_icon_box"
-            android:padding="6dp">
-
-            <ImageView
-                android:id="@+id/iv_update_icon"
-                android:layout_width="match_parent"
-                android:layout_height="match_parent"
-                android:contentDescription="@null"
-                android:scaleType="fitCenter"
-                android:src="@drawable/ic_download_rounded_filled"
-                android:tint="@color/zen_gold"
-                tools:ignore="UseAppTint" />
-        </FrameLayout>
-
-        <TextView
-            android:id="@+id/tv_update_versions"
-            android:layout_width="0dp"
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:fontFamily="@font/space_grotesk"
-            android:maxLines="1"
-            android:textColor="@color/zen_text_primary"
-            android:textSize="14.5sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:minHeight="36dp"
+            android:orientation="horizontal">
 
-        <TextView
-            android:id="@+id/tv_update_size"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:ellipsize="end"
-            android:fontFamily="@font/space_grotesk"
-            android:maxLines="1"
-            android:textColor="@color/zen_text_secondary"
-            android:textSize="12.5sp"
-            android:textStyle="bold"
+            <FrameLayout
+                android:id="@+id/fl_update_icon_box"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:background="@drawable/bg_settings_icon_box"
+                android:padding="6dp">
+
+                <ImageView
+                    android:id="@+id/iv_update_icon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:scaleType="fitCenter"
+                    android:src="@drawable/ic_download_rounded_filled"
+                    android:tint="@color/zen_gold"
+                    tools:ignore="UseAppTint" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/tv_update_versions"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="@font/space_grotesk"
+                android:maxLines="1"
+                android:textColor="@color/zen_text_primary"
+                android:textSize="14.5sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_update_size"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:ellipsize="end"
+                android:fontFamily="@font/space_grotesk"
+                android:fontFeatureSettings="tnum"
+                android:maxLines="1"
+                android:textColor="@color/zen_text_secondary"
+                android:textSize="12.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
+
+        <ProgressBar
+            android:id="@+id/pb_update_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="4dp"
+            android:layout_marginTop="10dp"
+            android:indeterminate="false"
+            android:max="100"
+            android:progress="0"
+            android:progressDrawable="@drawable/bg_update_progress"
             android:visibility="gone" />
     </LinearLayout>
 

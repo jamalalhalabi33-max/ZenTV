@@ -1017,6 +1017,7 @@ class PlayerActivity : AppCompatActivity() {
             if (StalkerPortalClient.isPlayPhpEndpoint(staleUrl)) {
                 val refreshPair = stalkerPortalClient.refreshPlayUrlDirectly(
                     rawPlayUrl = staleUrl,
+                    forceSessionRefresh = forceSessionRefresh,
                     portalLookup = { origin, mac ->
                         val normTargetOrigin = StalkerPortalClient.extractPortalOrigin(origin).lowercase()
                         db.getStalkerPortals().firstOrNull { p ->
@@ -1921,10 +1922,10 @@ class PlayerActivity : AppCompatActivity() {
 
     companion object {
         const val CHANNEL_OPEN_TIMEOUT_MS = 15_000L
-        private const val VOD_STALL_SOFT_REFRESH_MS = 3_500L
-        private const val VOD_STALL_HARD_RECOVERY_MS = 8_500L
+        private const val VOD_STALL_SOFT_REFRESH_MS = 1_200L
+        private const val VOD_STALL_HARD_RECOVERY_MS = 3_500L
         private const val MAX_VOD_RECOVERY_ATTEMPTS = 5
-        private val VOD_RECOVERY_BACKOFF_MS = longArrayOf(0L, 300L, 700L, 1_500L, 2_500L)
+        private val VOD_RECOVERY_BACKOFF_MS = longArrayOf(0L, 200L, 500L, 1_200L, 2_000L)
         const val EXTRA_CHANNEL_OPEN_DEADLINE_ELAPSED_MS = "extra_channel_open_deadline_elapsed_ms"
         const val EXTRA_IS_VOD = "extra_is_vod"
         const val EXTRA_TITLE = "extra_title"

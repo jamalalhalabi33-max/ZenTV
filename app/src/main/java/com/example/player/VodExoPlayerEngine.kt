@@ -215,7 +215,8 @@ class VodExoPlayerEngine(
     }
 
     fun onSeekInitiated() {
-        // Pure Media3 player handles seeks directly; TokenRefreshingHttpDataSource handles token expiry silently.
+        // Silently pre-revive stale play_tokens in parallel with Media3's seek flush so unbuffered seeks don't wait 2-3s.
+        tokenState?.preReviveIfStaleAsync(maxAgeMs = 8_000L)
     }
 
     fun canSafelySeek(): Boolean {

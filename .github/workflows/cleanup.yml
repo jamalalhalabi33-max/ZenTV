@@ -1,0 +1,44 @@
+name: Cleanup Runs
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/cleanup.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: cleanup-runs-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+
+jobs:
+  delete-runs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete previous workflow runs and artifacts
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          CURRENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Delete all earlier finished runs (with their logs and artifacts),
+          # preserving this cleanup run, any runs from this commit, and any active runs.
+          RUN_IDS=$(gh api --paginate "repos/${{ github.repository }}/actions/runs?per_page=100" \
+            --jq '.workflow_runs[] | select((.id | tostring) != env.CURRENT_RUN_ID and .head_sha != env.CURRENT_SHA and .status != "in_progress" and .status != "queued" and .status != "waiting" and .status != "pending" and .status != "requested") | .id')
+
+          for RUN_ID in $RUN_IDS; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/runs/${RUN_ID}" >/dev/null 2>&1 || true
+          done
+
+          # Sweep any leftover artifacts that do not belong to the current commit or run.
+          ARTIFACT_IDS=$(gh api --paginate "repos/${{ github.repository }}/actions/artifacts?per_page=100" \
+            --jq '.artifacts[] | select(((.workflow_run.id // 0) | tostring) != env.CURRENT_RUN_ID and (.workflow_run.head_sha // "") != env.CURRENT_SHA) | .id')
+
+          for ARTIFACT_ID in $ARTIFACT_IDS; do
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/${ARTIFACT_ID}" >/dev/null 2>&1 || true
+          done

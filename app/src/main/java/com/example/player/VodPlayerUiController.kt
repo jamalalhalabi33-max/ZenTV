@@ -9,7 +9,6 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -118,22 +117,42 @@ class VodPlayerUiController(
     private var remoteTapLastAtMs = 0L
     private var remoteTapBurstActive = false
 
+    private var touchTapDirection = 0
+    private var touchTapCount = 0
+    private var touchTapLastAtMs = 0L
+    private var touchTapBurstActive = false
+    private var touchDownX = 0f
+    private var touchDownY = 0f
+    private var touchMovedBeyondSlop = false
+    private var lastTouchDownTime = -1L
+    private var lastTouchUpTime = -1L
+
+    private val touchSingleTapToggleHudRunnable = Runnable {
+        val shouldToggle = !touchTapBurstActive && touchTapCount == 1
+        resetTouchTapState()
+        if (shouldToggle) {
+            if (isHudVisible) hideController() else showController(focusPlayPause = false)
+        }
+    }
+
     private val remoteSingleTapShowHudRunnable = Runnable {
         val shouldShow = !remoteTapBurstActive && remoteTapCount == 1 && !isControllerVisible()
         resetRemoteTapState()
         if (shouldShow) {
-            showController(focusPlayPause = false)
+            showController(focusPlayPause = true)
         }
     }
 
     private val hideLeftSeekIndicatorRunnable = Runnable {
         accumulatedLeftSeekSec = 0
         if (remoteTapDirection < 0) resetRemoteTapState()
+        if (touchTapDirection < 0) resetTouchTapState()
         fadeOutSeekBadge(tvSeekLeftIndicator)
     }
     private val hideRightSeekIndicatorRunnable = Runnable {
         accumulatedRightSeekSec = 0
         if (remoteTapDirection > 0) resetRemoteTapState()
+        if (touchTapDirection > 0) resetTouchTapState()
         fadeOutSeekBadge(tvSeekRightIndicator)
     }
 
@@ -293,46 +312,111 @@ class VodPlayerUiController(
         updatePlayPauseIcon()
     }
 
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     private fun attachSurfaceGestures(target: View) {
-        val gestureDetector = GestureDetector(
-            activity,
-            object : GestureDetector.SimpleOnGestureListener() {
-                override fun onDown(e: MotionEvent): Boolean = true
-
-                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                    if (isHudVisible) hideController() else showController(focusPlayPause = false)
-                    return true
-                }
-
-                override fun onDoubleTap(e: MotionEvent): Boolean {
-                    val width = target.width.coerceAtLeast(1)
-                    val ratio = e.x / width.toFloat()
-                    when {
-                        ratio < 0.40f -> {
-                            silentSeekUntilMs = SystemClock.elapsedRealtime() + SILENT_SEEK_SUPPRESS_HUD_MS
-                            performRelativeSeek(-10_000L)
-                            showDoubleTapSeekFeedback(isForward = false)
-                        }
-                        ratio > 0.60f -> {
-                            silentSeekUntilMs = SystemClock.elapsedRealtime() + SILENT_SEEK_SUPPRESS_HUD_MS
-                            performRelativeSeek(10_000L)
-                            showDoubleTapSeekFeedback(isForward = true)
-                        }
-                        else -> {
-                            togglePlayPause()
-                            showController(focusPlayPause = false)
-                        }
-                    }
-                    return true
-                }
-            }
-        )
-        target.setOnClickListener {
-            if (isHudVisible) hideController() else showController(focusPlayPause = false)
-        }
-        target.setOnTouchListener { _, event ->
-            gestureDetector.onTouchEvent(event)
+        val touchSlopPx = android.view.ViewConfiguration.get(activity).scaledTouchSlop.toFloat()
+        target.setOnClickListener(null)
+        target.setOnTouchListener { view, event ->
+            handleSurfaceTouchEvent(view, event, touchSlopPx)
             true
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun handleSurfaceTouchEvent(target: View, event: MotionEvent, touchSlopPx: Float = 24f): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                // Deduplicate if both controllerRoot and playerView see the exact same pointer-down timestamp.
+                if (event.downTime == lastTouchDownTime) return true
+                lastTouchDownTime = event.downTime
+
+                touchDownX = event.x
+                touchDownY = event.y
+                touchMovedBeyondSlop = false
+
+                val width = target.width.coerceAtLeast(1)
+                val ratio = event.x / width.toFloat()
+                val dir = when {
+                    ratio < 0.40f -> -1
+                    ratio > 0.60f -> 1
+                    else -> 0
+                }
+                handler.removeCallbacks(touchSingleTapToggleHudRunnable)
+
+                val windowMs = if (touchTapBurstActive) {
+                    SEEK_BURST_CONTINUE_WINDOW_MS
+                } else {
+                    TOUCH_MULTI_TAP_WINDOW_MS
+                }
+                if (dir != 0 && dir == touchTapDirection && (now - touchTapLastAtMs) <= windowMs) {
+                    touchTapCount++
+                    touchTapLastAtMs = now
+                    touchTapBurstActive = true
+                    silentSeekUntilMs = now + SILENT_SEEK_SUPPRESS_HUD_MS
+                    if (isHudVisible) {
+                        hideController()
+                    }
+                    performRelativeSeek(dir * 10_000L)
+                    showDoubleTapSeekFeedback(isForward = dir > 0)
+                    return true
+                }
+
+                if (dir != touchTapDirection && dir != 0) {
+                    clearOppositeSeekIndicator(isForward = dir > 0)
+                }
+                touchTapDirection = dir
+                touchTapCount = 1
+                touchTapLastAtMs = now
+                touchTapBurstActive = false
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = event.x - touchDownX
+                val dy = event.y - touchDownY
+                if (dx * dx + dy * dy > touchSlopPx * touchSlopPx) {
+                    touchMovedBeyondSlop = true
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                if (event.downTime == lastTouchUpTime) return true
+                lastTouchUpTime = event.downTime
+
+                if (!touchMovedBeyondSlop && !touchTapBurstActive && touchTapCount == 1) {
+                    if (touchTapDirection == 0) {
+                        // Center tap has no double-tap seek: toggle HUD immediately with zero delay.
+                        resetTouchTapState()
+                        if (isHudVisible) hideController() else showController(focusPlayPause = false)
+                    } else {
+                        handler.removeCallbacks(touchSingleTapToggleHudRunnable)
+                        handler.postDelayed(touchSingleTapToggleHudRunnable, TOUCH_MULTI_TAP_WINDOW_MS)
+                    }
+                }
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                handler.removeCallbacks(touchSingleTapToggleHudRunnable)
+                if (!touchTapBurstActive) {
+                    resetTouchTapState()
+                }
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun clearOppositeSeekIndicator(isForward: Boolean) {
+        if (isForward) {
+            handler.removeCallbacks(hideLeftSeekIndicatorRunnable)
+            accumulatedLeftSeekSec = 0
+            tvSeekLeftIndicator?.animate()?.cancel()
+            tvSeekLeftIndicator?.visibility = View.GONE
+        } else {
+            handler.removeCallbacks(hideRightSeekIndicatorRunnable)
+            accumulatedRightSeekSec = 0
+            tvSeekRightIndicator?.animate()?.cancel()
+            tvSeekRightIndicator?.visibility = View.GONE
         }
     }
 
@@ -341,20 +425,14 @@ class VodPlayerUiController(
         val hideRunnable: Runnable
         val label: String
         if (isForward) {
-            handler.removeCallbacks(hideLeftSeekIndicatorRunnable)
-            accumulatedLeftSeekSec = 0
-            tvSeekLeftIndicator?.animate()?.cancel()
-            tvSeekLeftIndicator?.visibility = View.GONE
+            clearOppositeSeekIndicator(isForward = true)
             handler.removeCallbacks(hideRightSeekIndicatorRunnable)
             accumulatedRightSeekSec += 10
             badge = tvSeekRightIndicator
             hideRunnable = hideRightSeekIndicatorRunnable
             label = "+${accumulatedRightSeekSec}s"
         } else {
-            handler.removeCallbacks(hideRightSeekIndicatorRunnable)
-            accumulatedRightSeekSec = 0
-            tvSeekRightIndicator?.animate()?.cancel()
-            tvSeekRightIndicator?.visibility = View.GONE
+            clearOppositeSeekIndicator(isForward = false)
             handler.removeCallbacks(hideLeftSeekIndicatorRunnable)
             accumulatedLeftSeekSec += 10
             badge = tvSeekLeftIndicator
@@ -362,20 +440,27 @@ class VodPlayerUiController(
             label = "−${accumulatedLeftSeekSec}s"
         }
         if (badge != null) {
+            val wasAlreadyVisible = badge.visibility == View.VISIBLE
             badge.animate().cancel()
             badge.text = label
-            badge.visibility = View.VISIBLE
             badge.alpha = 1f
-            badge.scaleX = 0.94f
-            badge.scaleY = 0.94f
-            if (ValueAnimator.areAnimatorsEnabled()) {
-                badge.animate()
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(140L)
-                    .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
-                    .start()
+            if (!wasAlreadyVisible) {
+                badge.visibility = View.VISIBLE
+                if (ValueAnimator.areAnimatorsEnabled()) {
+                    badge.scaleX = 0.94f
+                    badge.scaleY = 0.94f
+                    badge.animate()
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .setDuration(120L)
+                        .setInterpolator(ZenMotion.EASE_OUT_INTERPOLATOR)
+                        .start()
+                } else {
+                    badge.scaleX = 1f
+                    badge.scaleY = 1f
+                }
             } else {
+                // Already visible during rapid multi-tap: update text immediately on frame without restarting scale anim.
                 badge.scaleX = 1f
                 badge.scaleY = 1f
             }
@@ -384,6 +469,14 @@ class VodPlayerUiController(
     }
 
     internal fun getPendingSeekTargetMs(): Long? = pendingSeekTargetMs
+
+    private fun resetTouchTapState() {
+        handler.removeCallbacks(touchSingleTapToggleHudRunnable)
+        touchTapDirection = 0
+        touchTapCount = 0
+        touchTapLastAtMs = 0L
+        touchTapBurstActive = false
+    }
 
     private fun resetRemoteTapState() {
         handler.removeCallbacks(remoteSingleTapShowHudRunnable)
@@ -911,7 +1004,11 @@ class VodPlayerUiController(
     @androidx.annotation.VisibleForTesting
     internal fun handleHiddenRemoteDpadTap(isForward: Boolean, event: KeyEvent): Boolean {
         if (event.action != KeyEvent.ACTION_DOWN) return false
-        if (event.repeatCount > 0) {
+        if (event.repeatCount in 1..4) {
+            // Swallow brief physical/Bluetooth remote repeat bounce on a single press so 1 tap never seeks.
+            return true
+        }
+        if (event.repeatCount >= 5) {
             resetRemoteTapState()
             silentSeekUntilMs = SystemClock.elapsedRealtime() + SILENT_SEEK_SUPPRESS_HUD_MS
             return handleProgressiveDpadSeek(isForward = isForward, event = event)
@@ -922,23 +1019,13 @@ class VodPlayerUiController(
         handler.removeCallbacks(remoteSingleTapShowHudRunnable)
 
         val windowMs = if (remoteTapBurstActive) {
-            SEEK_BADGE_TIMEOUT_MS + 100L
+            SEEK_BURST_CONTINUE_WINDOW_MS
         } else {
             TV_REMOTE_MULTI_TAP_WINDOW_MS
         }
         if (dir != remoteTapDirection || now - remoteTapLastAtMs > windowMs) {
             if (dir != remoteTapDirection) {
-                if (isForward) {
-                    handler.removeCallbacks(hideLeftSeekIndicatorRunnable)
-                    accumulatedLeftSeekSec = 0
-                    tvSeekLeftIndicator?.animate()?.cancel()
-                    tvSeekLeftIndicator?.visibility = View.GONE
-                } else {
-                    handler.removeCallbacks(hideRightSeekIndicatorRunnable)
-                    accumulatedRightSeekSec = 0
-                    tvSeekRightIndicator?.animate()?.cancel()
-                    tvSeekRightIndicator?.visibility = View.GONE
-                }
+                clearOppositeSeekIndicator(isForward = isForward)
             }
             remoteTapDirection = dir
             remoteTapCount = 0
@@ -1556,6 +1643,7 @@ class VodPlayerUiController(
 
     fun release() {
         resetRemoteTapState()
+        resetTouchTapState()
         pendingDispatchedSeekMs = null
         translationJob?.cancel()
         liveSyncJob?.cancel()
@@ -1567,10 +1655,12 @@ class VodPlayerUiController(
     companion object {
         private const val HUD_TIMEOUT_MS = 4500L
         private const val TICK_INTERVAL_MS = 100L
-        private const val SEEK_COALESCE_DELAY_MS = 120L
-        private const val SEEK_BADGE_TIMEOUT_MS = 650L
-        private const val SILENT_SEEK_SUPPRESS_HUD_MS = 2_500L
-        const val TV_REMOTE_MULTI_TAP_WINDOW_MS = 450L
+        private const val SEEK_COALESCE_DELAY_MS = 75L
+        private const val SEEK_BADGE_TIMEOUT_MS = 600L
+        private const val SEEK_BURST_CONTINUE_WINDOW_MS = 750L
+        private const val TOUCH_MULTI_TAP_WINDOW_MS = 260L
+        private const val SILENT_SEEK_SUPPRESS_HUD_MS = 4_500L
+        const val TV_REMOTE_MULTI_TAP_WINDOW_MS = 260L
         private const val LOOKAHEAD_WINDOW_US = 25_000_000L
         const val TV_SEEK_BASE_STEP_MS = 30_000L
         const val TV_SEEK_MAX_STEP_MS = 120_000L

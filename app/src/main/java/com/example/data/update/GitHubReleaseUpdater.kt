@@ -178,8 +178,7 @@ object GitHubReleaseUpdater {
             }
         }
 
-        val effectiveUrl = selectedAssetUrl.ifEmpty { releaseHtmlUrl }
-        if (effectiveUrl.isEmpty()) return null
+        if (selectedAssetUrl.isEmpty()) return null
 
         return AppUpdateInfo(
             versionName = normalizedVersion,
