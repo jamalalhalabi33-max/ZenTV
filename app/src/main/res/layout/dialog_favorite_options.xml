@@ -353,9 +353,9 @@
                     android:src="@drawable/ic_chevron_right" />
             </LinearLayout>
 
-            <!-- REMOVE 4K & 8K CHANNELS (Favorite Categories only) -->
+            <!-- LOCK / UNLOCK CATEGORY (Favorite Categories only) -->
             <LinearLayout
-                android:id="@+id/btn_fav_opt_remove_4k_8k"
+                android:id="@+id/btn_fav_opt_lock"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
@@ -379,21 +379,22 @@
                     android:padding="8dp">
 
                     <ImageView
+                        android:id="@+id/iv_fav_opt_lock_icon"
                         android:layout_width="match_parent"
                         android:layout_height="match_parent"
                         android:contentDescription="@null"
-                        android:src="@drawable/ic_delete" />
+                        android:src="@drawable/ic_lock" />
                 </FrameLayout>
 
                 <TextView
-                    android:id="@+id/tv_fav_opt_remove_4k_8k_label"
+                    android:id="@+id/tv_fav_opt_lock_label"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="14dp"
                     android:layout_marginEnd="10dp"
                     android:layout_weight="1"
                     android:fontFamily="@font/space_grotesk"
-                    android:text="@string/fav_opt_remove_4k_8k"
+                    android:text="@string/fav_opt_lock_category"
                     android:textColor="@color/zen_text_primary"
                     android:textSize="14.5sp"
                     android:textStyle="bold" />

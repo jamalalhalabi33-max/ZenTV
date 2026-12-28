@@ -73,7 +73,9 @@ import com.example.data.model.FavoriteCategory
 import com.example.data.model.FavoriteCategorySort
 import com.example.data.model.Playlist
 import com.example.data.search.SearchMatcher
+import com.example.data.settings.CategoryLockManager
 import com.example.data.settings.MatchSourceMode
+import com.example.data.settings.SavedBeinCategory
 import com.example.data.settings.SettingsManager
 import com.example.data.settings.StarterTab
 import com.example.data.stalker.StalkerFavorite
@@ -203,6 +205,7 @@ class MainActivity : FragmentActivity() {
     private lateinit var rvStalker: RecyclerView
     private lateinit var layoutHomeSkeleton: View
     private lateinit var stalkerController: StalkerController
+    private lateinit var categoryLockManager: CategoryLockManager
 
     // Favorites Panel UI
     private lateinit var layoutFavoritesEmpty: View
@@ -421,6 +424,7 @@ class MainActivity : FragmentActivity() {
 
         db = ZenDatabaseHelper.getInstance(this)
         settingsManager = SettingsManager(this)
+        categoryLockManager = CategoryLockManager(this)
         isLowRamDevice = run {
             val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val memInfo = ActivityManager.MemoryInfo()
@@ -457,12 +461,22 @@ class MainActivity : FragmentActivity() {
         } else {
             null
         }
+        val wasActiveSession = ZenTvApplication.hasActiveSession
+        ZenTvApplication.hasActiveSession = true
         val rawAwaitingPlayer = navPrefs.getBoolean(KEY_AWAITING_PLAYER_RETURN, false)
         val awaitingTs = navPrefs.getLong(KEY_AWAITING_PLAYER_RETURN_TS, 0L)
         val awaitingFresh = rawAwaitingPlayer &&
-            (awaitingTs == 0L || (System.currentTimeMillis() - awaitingTs) in 0L..AWAITING_PLAYER_MAX_AGE_MS)
+            awaitingTs > 0L &&
+            (System.currentTimeMillis() - awaitingTs) in 0L..AWAITING_PLAYER_MAX_AGE_MS
+        val isInProcessRecreate = savedInstanceState != null && wasActiveSession
         val shouldRestoreFromPlayer = awaitingFresh && !isLauncherColdStart && incomingExternalIntent == null
-        val shouldRestore = (savedInstanceState != null || shouldRestoreFromPlayer) && incomingExternalIntent == null
+        val shouldRestore = (isInProcessRecreate || shouldRestoreFromPlayer) && incomingExternalIntent == null
+        if (!shouldRestore && rawAwaitingPlayer) {
+            navPrefs.edit()
+                .putBoolean(KEY_AWAITING_PLAYER_RETURN, false)
+                .remove(KEY_AWAITING_PLAYER_RETURN_TS)
+                .apply()
+        }
         val showSplash = !shouldRestore && !ZenTvApplication.hasShownSplashScreen && incomingExternalIntent == null
         if (showSplash) {
             ZenTvApplication.hasShownSplashScreen = true
@@ -584,8 +598,8 @@ class MainActivity : FragmentActivity() {
         splashLogoView = logo
 
         val splashShownAtMs = SystemClock.elapsedRealtime()
-        val minSplashDurationMs = 250L
-        val maxSplashCeilingMs = 1_800L
+        val minSplashDurationMs = 1_000L
+        val maxSplashCeilingMs = 2_000L
 
         val startFadeOut = Runnable {
             if (isFinishing || isDestroyed || splashOverlayView !== overlay) return@Runnable
@@ -751,6 +765,10 @@ class MainActivity : FragmentActivity() {
                 if (items.isNotEmpty()) {
                     layoutFavoritesEmpty.visibility = View.GONE
                     rvFavorites.visibility = View.VISIBLE
+                    (rvFavorites.layoutManager as? GridLayoutManager)?.spanSizeLookup?.let {
+                        it.invalidateSpanIndexCache()
+                        it.invalidateSpanGroupIndexCache()
+                    }
                     favoritesAdapter.submitList(items)
                 }
             }
@@ -842,56 +860,25 @@ class MainActivity : FragmentActivity() {
         // Matches schedule + team logos preload in background
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                val experimentalBein = settingsManager.isExperimentalBeinEpgEnabled()
-                val mode = settingsManager.getMatchSourceMode()
-                val list: List<SportMatch>
-                val rawListNotEmpty: Boolean
-                if (experimentalBein) {
-                    com.example.player.FastDns.prewarm("al7omed.github.io")
-                    com.example.player.FastDns.prewarm("raw.githubusercontent.com")
-                    val directRes = withTimeoutOrNull(8_000L) {
-                        com.example.data.matches.BeinArabicEpgRepository.fetchDirectBeinTodayMatches()
-                    }
-                    list = if (directRes != null && directRes.isSuccess) {
-                        directRes.getOrDefault(emptyList())
-                    } else {
-                        emptyList()
-                    }
-                    rawListNotEmpty = list.isNotEmpty()
-                } else {
-                    val beinJob = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
-                        com.example.player.FastDns.prewarm("www.yallakora.com")
-                        async(Dispatchers.IO) {
-                            withTimeoutOrNull(4_000L) { BeinArabicEpgRepository.ensureSchedule() }
-                        }
-                    } else null
-                    val res = withTimeoutOrNull(5_000L) { MatchRepository.fetchTodayMatches() }
-                    if (res != null && res.isSuccess) {
-                        val rawList = res.getOrDefault(emptyList())
-                        rawListNotEmpty = rawList.isNotEmpty()
-                        list = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
-                            beinJob?.await()
-                            BeinArabicEpgRepository.filterMatchesForBeinMode(
-                                defaultMatches = rawList,
-                                hideUnmatched = settingsManager.isHideUnmatchedBeinMatchesEnabled()
-                            )
-                        } else {
-                            rawList
-                        }
-                    } else {
-                        list = emptyList()
-                        rawListNotEmpty = false
-                    }
+                com.example.player.FastDns.prewarm("www.beinsports.com")
+                com.example.player.FastDns.prewarm("site.api.espn.com")
+                com.example.player.FastDns.prewarm("al7omed.github.io")
+                com.example.player.FastDns.prewarm("raw.githubusercontent.com")
+                val directRes = withTimeoutOrNull(8_000L) {
+                    com.example.data.matches.BeinArabicEpgRepository.fetchDirectBeinTodayMatches()
                 }
-                if ((list.isNotEmpty() || (!experimentalBein && mode == MatchSourceMode.BEIN_SPORTS_AR && rawListNotEmpty)) &&
-                    !isFinishing && !isDestroyed
-                ) {
+                val list = if (directRes != null && directRes.isSuccess) {
+                    directRes.getOrDefault(emptyList())
+                } else {
+                    emptyList()
+                }
+                if (list.isNotEmpty() && !isFinishing && !isDestroyed) {
                         withContext(Dispatchers.Main) {
                             if (!isFinishing && !isDestroyed) {
                                 matchesVersion++
                                 lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
                                 lastRenderedMatchesKey = null
-                                unfilteredMatches = MatchRepository.preserveKnownKickoffTimes(list, unfilteredMatches)
+                                unfilteredMatches = list
                                 if (currentTab == TAB_MATCHES) {
                                     setSkeletonVisible(TAB_MATCHES, false)
                                     applyMatchesFilter(focusGrid = !MobileScreenHelper.isTelevisionDevice(this@MainActivity))
@@ -988,36 +975,17 @@ class MainActivity : FragmentActivity() {
             cancelActiveGridAnimationsForReturn()
             restoreLastPlayedFocus(isPlayerReturn = true)
         }
-        if (settingsManager.isExperimentalBeinEpgEnabled()) {
-            val epgExpired = BeinArabicEpgRepository.purgeExpiredCacheIfAny()
-            val logosExpired = com.example.data.matches.FootballLogosCcRepository.purgeExpiredCacheIfAny()
-            if (epgExpired || logosExpired || BeinArabicEpgRepository.isDirectBeinUpdateDue()) {
-                unfilteredMatches = emptyList()
-                matchesVersion++
-                lastMatchesFetchElapsedMs = 0L
-                lastRenderedMatchesKey = null
-                if (currentTab == TAB_MATCHES) {
-                    loadTodayMatches(focusGrid = false)
-                } else {
-                    BeinArabicEpgRepository.prefetchDirectBeinAsync()
-                }
-            } else if (currentTab == TAB_MATCHES && (matchesTickerJob == null || matchesTickerJob?.isActive == false)) {
-                startMatchesAutoUpdateTicker()
-            }
-        } else if (settingsManager.getMatchSourceMode() == MatchSourceMode.BEIN_SPORTS_AR) {
-            val expired = BeinArabicEpgRepository.purgeExpiredCacheIfAny()
-            if (expired || BeinArabicEpgRepository.isHourlyUpdateDue()) {
-                unfilteredMatches = emptyList()
-                matchesVersion++
-                lastMatchesFetchElapsedMs = 0L
-                lastRenderedMatchesKey = null
-                if (currentTab == TAB_MATCHES) {
-                    loadTodayMatches(focusGrid = false)
-                } else {
-                    BeinArabicEpgRepository.checkAndTriggerHourlyUpdate()
-                }
-            } else if (currentTab == TAB_MATCHES && (matchesTickerJob == null || matchesTickerJob?.isActive == false)) {
-                startMatchesAutoUpdateTicker()
+        val epgExpired = BeinArabicEpgRepository.purgeExpiredCacheIfAny()
+        val logosExpired = com.example.data.matches.FootballLogosCcRepository.purgeExpiredCacheIfAny()
+        if (epgExpired || logosExpired || BeinArabicEpgRepository.isDirectBeinUpdateDue()) {
+            unfilteredMatches = emptyList()
+            matchesVersion++
+            lastMatchesFetchElapsedMs = 0L
+            lastRenderedMatchesKey = null
+            if (currentTab == TAB_MATCHES) {
+                loadTodayMatches(focusGrid = false)
+            } else {
+                BeinArabicEpgRepository.prefetchDirectBeinAsync()
             }
         } else if (currentTab == TAB_MATCHES && (matchesTickerJob == null || matchesTickerJob?.isActive == false)) {
             startMatchesAutoUpdateTicker()
@@ -1066,6 +1034,11 @@ class MainActivity : FragmentActivity() {
         isOpeningMatchesSourceDialog = false
         if (isFinishing) {
             ZenTvApplication.hasShownSplashScreen = false
+            ZenTvApplication.hasActiveSession = false
+            navPrefs.edit()
+                .putBoolean(KEY_AWAITING_PLAYER_RETURN, false)
+                .remove(KEY_AWAITING_PLAYER_RETURN_TS)
+                .apply()
         }
         super.onDestroy()
     }
@@ -3680,12 +3653,26 @@ class MainActivity : FragmentActivity() {
 
         favoritesAdapter = FavoritesAdapter(
             onCategoryClick = { favCat ->
-                val favPos = favoritesAdapter.findPositionByFavoriteCategoryId(favCat.id)
-                if (favPos >= 0) {
-                    lastSelectedFavPos = favPos
+                val openAction = {
+                    val favPos = favoritesAdapter.findPositionByFavoriteCategoryId(favCat.id)
+                    if (favPos >= 0) {
+                        lastSelectedFavPos = favPos
+                    }
+                    lastSelectedFavId = favCat.id
+                    openFavoriteCategory(favCat, fromFavoritesTab = true)
                 }
-                lastSelectedFavId = favCat.id
-                openFavoriteCategory(favCat, fromFavoritesTab = true)
+                val lockKey = CategoryLockManager.m3uKey(favCat.id)
+                if (categoryLockManager.isLocked(lockKey)) {
+                    com.example.ui.dialog.CategoryPinDialog(
+                        context = this@MainActivity,
+                        mode = com.example.ui.dialog.CategoryPinDialog.Mode.VERIFY_OPEN,
+                        categoryTitle = favCat.effectiveName(getString(R.string.category_all)),
+                        verifyPin = { pin -> categoryLockManager.verifyPin(lockKey, pin) },
+                        onSuccess = openAction
+                    ).show()
+                } else {
+                    openAction()
+                }
             },
             onCategoryLongClick = { favCat -> showFavoriteCategoryOptionsMenu(favCat) },
             onChannelClick = { channel, pos ->
@@ -3700,13 +3687,28 @@ class MainActivity : FragmentActivity() {
             },
             onChannelToggleFavorite = { channel, pos -> toggleFavoriteInFavoritesTab(channel, pos) },
             onStalkerFavoriteClick = { fav, pos ->
-                lastPlayedInFavorites = true
-                lastPlayedInStalker = false
-                lastPlayedStalkerPos = pos
-                lastPlayedStalkerId = fav.id
-                lastSelectedFavPos = pos
-                lastSelectedFavId = fav.id
-                stalkerController.openFavorite(fav, pos)
+                val openAction = {
+                    lastPlayedInFavorites = true
+                    lastPlayedInStalker = false
+                    lastPlayedStalkerPos = pos
+                    lastPlayedStalkerId = fav.id
+                    lastSelectedFavPos = pos
+                    lastSelectedFavId = fav.id
+                    stalkerController.openFavorite(fav, pos)
+                }
+                val isCatOrFolder = fav.itemKind == StalkerItemKind.CATEGORY || fav.itemKind == StalkerItemKind.FOLDER
+                val lockKey = CategoryLockManager.stalkerKey(fav.id)
+                if (isCatOrFolder && categoryLockManager.isLocked(lockKey)) {
+                    com.example.ui.dialog.CategoryPinDialog(
+                        context = this@MainActivity,
+                        mode = com.example.ui.dialog.CategoryPinDialog.Mode.VERIFY_OPEN,
+                        categoryTitle = fav.name,
+                        verifyPin = { pin -> categoryLockManager.verifyPin(lockKey, pin) },
+                        onSuccess = openAction
+                    ).show()
+                } else {
+                    openAction()
+                }
             },
             onStalkerFavoriteRemove = { fav, _ -> removeStalkerFavoriteFromTab(fav) },
             onChannelLongClick = { channel, pos -> showFavoriteChannelOptionsMenu(channel, pos) },
@@ -3726,43 +3728,12 @@ class MainActivity : FragmentActivity() {
             },
             onStarterTabClick = { showStarterTabPickerDialog() },
             onMatchSourceClick = { showMatchesSourcePickerDialog() },
-            onHideUnmatchedBeinToggle = { enabled ->
-                settingsManager.setHideUnmatchedBeinMatchesEnabled(enabled)
-                unfilteredMatches = emptyList()
-                matchesVersion++
-                lastMatchesFetchElapsedMs = 0L
-                lastRenderedMatchesKey = null
-                matchesAdapter.submitMatches(emptyList())
-                lastRenderedSettingsKey = buildCurrentSettingsKey()
-            },
-            onExperimentalBeinEpgToggle = { enabled ->
-                settingsManager.setExperimentalBeinEpgEnabled(enabled)
-                if (enabled) {
-                    BeinArabicEpgRepository.prefetchDirectBeinAsync()
-                }
-                unfilteredMatches = emptyList()
-                matchesVersion++
-                lastMatchesFetchElapsedMs = 0L
-                lastRenderedMatchesKey = null
-                matchesAdapter.submitMatches(emptyList())
-                lastRenderedSettingsKey = buildCurrentSettingsKey()
-            },
             onFullHlsModeToggle = { enabled ->
                 settingsManager.setFullHlsModeEnabled(enabled)
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
             onStalkerhekToggle = { enabled ->
                 settingsManager.setStalkerhekEnabled(enabled)
-                if (enabled) {
-                    playerAdapter.updateTokenlessPlayback(false)
-                }
-                lastRenderedSettingsKey = buildCurrentSettingsKey()
-            },
-            onTokenlessPlaybackToggle = { enabled ->
-                settingsManager.setTokenlessPlaybackEnabled(enabled)
-                if (enabled) {
-                    playerAdapter.updateStalkerhek(false)
-                }
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
             onLoggingClick = { toggleDiagnosticLogging() }
@@ -5228,12 +5199,8 @@ class MainActivity : FragmentActivity() {
             }
             TAB_FAVORITES -> loadFavorites(focusGrid = focusContent)
             TAB_MATCHES -> {
-                val experimentalStale = settingsManager.isExperimentalBeinEpgEnabled() &&
-                    BeinArabicEpgRepository.isDirectBeinUpdateDue()
-                val beinStale = !settingsManager.isExperimentalBeinEpgEnabled() &&
-                    settingsManager.getMatchSourceMode() == MatchSourceMode.BEIN_SPORTS_AR &&
-                    BeinArabicEpgRepository.isHourlyUpdateDue()
-                val matchesFresh = !experimentalStale && !beinStale && unfilteredMatches.isNotEmpty() &&
+                val epgStale = BeinArabicEpgRepository.isDirectBeinUpdateDue()
+                val matchesFresh = !epgStale && unfilteredMatches.isNotEmpty() &&
                     (SystemClock.elapsedRealtime() - lastMatchesFetchElapsedMs) <= 60_000L
                 if (matchesFresh) {
                     setSkeletonVisible(TAB_MATCHES, false)
@@ -6964,6 +6931,10 @@ class MainActivity : FragmentActivity() {
             raw.stalkerFavs.isNotEmpty()
         val isEmpty = items.isEmpty()
 
+        (rvFavorites.layoutManager as? GridLayoutManager)?.spanSizeLookup?.let {
+            it.invalidateSpanIndexCache()
+            it.invalidateSpanGroupIndexCache()
+        }
         favoritesAdapter.submitList(items) {
             if (currentTab != TAB_FAVORITES) return@submitList
             if (isEmpty) {
@@ -7562,6 +7533,8 @@ class MainActivity : FragmentActivity() {
 
     private fun showFavoriteCategoryOptionsMenu(favCat: FavoriteCategory) {
         val currentDisplay = favCat.effectiveName(getString(R.string.category_all))
+        val lockKey = CategoryLockManager.m3uKey(favCat.id)
+        val isLocked = categoryLockManager.isLocked(lockKey)
         com.example.ui.FavoriteMenuDialogs.showOptionsMenu(
             activity = this,
             title = currentDisplay,
@@ -7598,8 +7571,9 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             },
-            onRemove4k8k = {
-                remove4k8kChannelsFromM3uCategory(favCat)
+            isCategoryLocked = isLocked,
+            onToggleLock = {
+                showCategoryLockToggleDialog(lockKey = lockKey, categoryTitle = currentDisplay, isCurrentlyLocked = isLocked)
             },
             onRemove = {
                 removeFavoriteCategoryFromTab(favCat)
@@ -7701,9 +7675,15 @@ class MainActivity : FragmentActivity() {
                     }
                 }
             },
-            onRemove4k8k = if (fav.itemKind != StalkerItemKind.CATEGORY) null else {
+            isCategoryLocked = categoryLockManager.isLocked(CategoryLockManager.stalkerKey(fav.id)),
+            onToggleLock = if (!isCategoryOrFolder) null else {
                 {
-                    remove4k8kChannelsFromStalkerCategory(fav, position)
+                    val lockKey = CategoryLockManager.stalkerKey(fav.id)
+                    showCategoryLockToggleDialog(
+                        lockKey = lockKey,
+                        categoryTitle = fav.name,
+                        isCurrentlyLocked = categoryLockManager.isLocked(lockKey)
+                    )
                 }
             },
             onRemove = {
@@ -7751,73 +7731,40 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun remove4k8kChannelsFromM3uCategory(favCat: FavoriteCategory) {
-        m3uCategoryCacheJobs.remove(favCat.id)?.cancel()
-        lifecycleScope.launch {
-            val (removedCount, removedLogos) = withContext(Dispatchers.IO) {
-                db.remove4k8kChannelsFromFavoriteCategory(favCat.id)
-            }
-            if (removedLogos.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    val loader = TvImageLoader.get(this@MainActivity)
-                    for (logo in removedLogos) {
-                        if (!db.isLogoUrlStillReferencedInFavorites(logo)) {
-                            loader.evictLogo(logo, deletePermanent = true, context = this@MainActivity)
-                        }
-                    }
+    private fun showCategoryLockToggleDialog(
+        lockKey: String,
+        categoryTitle: String,
+        isCurrentlyLocked: Boolean
+    ) {
+        if (isCurrentlyLocked) {
+            com.example.ui.dialog.CategoryPinDialog(
+                context = this,
+                mode = com.example.ui.dialog.CategoryPinDialog.Mode.VERIFY_UNLOCK,
+                categoryTitle = categoryTitle,
+                verifyPin = { pin -> categoryLockManager.verifyPin(lockKey, pin) },
+                onSuccess = {
+                    categoryLockManager.removeLock(lockKey)
+                    com.example.ui.util.ZenToast.show(
+                        this,
+                        R.string.pin_unlocked_toast,
+                        com.example.ui.util.ZenToast.LENGTH_SHORT
+                    )
                 }
-            }
-            com.example.ui.util.ZenToast.show(
-                this@MainActivity,
-                if (removedCount > 0) {
-                    getString(R.string.fav_removed_4k_8k_toast, removedCount)
-                } else {
-                    getString(R.string.fav_no_4k_8k_toast)
-                },
-                com.example.ui.util.ZenToast.LENGTH_SHORT
-            )
-            if (removedCount > 0) {
-                invalidateFavoriteMemoryCaches(favCat.id)
-                loadFavorites(focusGrid = true, restoreChannelId = favCat.id)
-            }
-        }
-    }
-
-    private fun remove4k8kChannelsFromStalkerCategory(fav: StalkerFavorite, position: Int) {
-        stalkerController.cancelCategoryCacheJob(fav.id)
-        lifecycleScope.launch {
-            stalkerController.ensureCategoryMaterializedBeforeMutation(fav.id)
-            val (removedCount, removedLogos) = withContext(Dispatchers.IO) {
-                db.remove4k8kChannelsFromFavoriteCategory(fav.id)
-            }
-            if (removedLogos.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    val loader = TvImageLoader.get(this@MainActivity)
-                    for (logo in removedLogos) {
-                        if (!db.isLogoUrlStillReferencedInFavorites(logo)) {
-                            loader.evictLogo(logo, deletePermanent = true, context = this@MainActivity)
-                        }
-                    }
+            ).show()
+        } else {
+            com.example.ui.dialog.CategoryPinDialog(
+                context = this,
+                mode = com.example.ui.dialog.CategoryPinDialog.Mode.SET_NEW,
+                categoryTitle = categoryTitle,
+                onPinConfirmed = { newPin ->
+                    categoryLockManager.setPin(lockKey, newPin)
+                    com.example.ui.util.ZenToast.show(
+                        this,
+                        R.string.pin_locked_toast,
+                        com.example.ui.util.ZenToast.LENGTH_SHORT
+                    )
                 }
-            }
-            com.example.ui.util.ZenToast.show(
-                this@MainActivity,
-                if (removedCount > 0) {
-                    getString(R.string.fav_removed_4k_8k_toast, removedCount)
-                } else {
-                    getString(R.string.fav_no_4k_8k_toast)
-                },
-                com.example.ui.util.ZenToast.LENGTH_SHORT
-            )
-            if (removedCount > 0) {
-                stalkerController.invalidateMemoryCaches(portalId = fav.portalId, favCatId = fav.id)
-                invalidateFavoriteMemoryCaches()
-                loadFavorites(
-                    focusGrid = true,
-                    restorePosition = position,
-                    restoreChannelId = fav.id
-                )
-            }
+            ).show()
         }
     }
 
@@ -8010,40 +7957,12 @@ class MainActivity : FragmentActivity() {
 
         matchesLoadJob = lifecycleScope.launch {
             try {
-                val experimentalBein = settingsManager.isExperimentalBeinEpgEnabled()
-                val mode = settingsManager.getMatchSourceMode()
-                val result: Result<List<SportMatch>>
-                if (experimentalBein) {
-                    com.example.player.FastDns.prewarm("www.beinsports.com")
-                    com.example.player.FastDns.prewarm("site.api.espn.com")
-                    com.example.player.FastDns.prewarm("al7omed.github.io")
-                    com.example.player.FastDns.prewarm("raw.githubusercontent.com")
-                    result = BeinArabicEpgRepository.fetchDirectBeinTodayMatches(forceUpdate = forceUpdate)
-                    if (currentTab != TAB_MATCHES || isFinishing || isDestroyed || epoch != matchesLoadEpoch) return@launch
-                } else {
-                    val beinScheduleDeferred = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
-                        com.example.player.FastDns.prewarm("www.yallakora.com")
-                        async(Dispatchers.IO) { BeinArabicEpgRepository.ensureSchedule() }
-                    } else {
-                        null
-                    }
-                    // Frontend matches and logos always come from Default source, and
-                    // in beIN mode only matches actively mapped onto beIN SPORTS channels 1..9 are retained.
-                    val rawResult = MatchRepository.fetchTodayMatches()
-                    if (currentTab != TAB_MATCHES || isFinishing || isDestroyed || epoch != matchesLoadEpoch) return@launch
-                    result = if (rawResult.isSuccess && mode == MatchSourceMode.BEIN_SPORTS_AR) {
-                        beinScheduleDeferred?.await()
-                        if (currentTab != TAB_MATCHES || isFinishing || isDestroyed || epoch != matchesLoadEpoch) return@launch
-                        Result.success(
-                            BeinArabicEpgRepository.filterMatchesForBeinMode(
-                                defaultMatches = rawResult.getOrDefault(emptyList()),
-                                hideUnmatched = settingsManager.isHideUnmatchedBeinMatchesEnabled()
-                            )
-                        )
-                    } else {
-                        rawResult
-                    }
-                }
+                com.example.player.FastDns.prewarm("www.beinsports.com")
+                com.example.player.FastDns.prewarm("site.api.espn.com")
+                com.example.player.FastDns.prewarm("al7omed.github.io")
+                com.example.player.FastDns.prewarm("raw.githubusercontent.com")
+                val result = BeinArabicEpgRepository.fetchDirectBeinTodayMatches(forceUpdate = forceUpdate)
+                if (currentTab != TAB_MATCHES || isFinishing || isDestroyed || epoch != matchesLoadEpoch) return@launch
 
                 if (result.isSuccess) {
                     val list = result.getOrDefault(emptyList())
@@ -8052,11 +7971,7 @@ class MainActivity : FragmentActivity() {
                         matchesVersion++
                         lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
                         lastRenderedMatchesKey = null
-                        unfilteredMatches = if (experimentalBein) {
-                            list
-                        } else {
-                            MatchRepository.preserveKnownKickoffTimes(list, unfilteredMatches)
-                        }
+                        unfilteredMatches = list
                         applyMatchesFilter(
                             focusGrid = focusGrid && wasEmpty,
                             restorePosition = if (wasEmpty) restorePosition else RecyclerView.NO_POSITION
@@ -8097,48 +8012,18 @@ class MainActivity : FragmentActivity() {
                 delay(delayMs)
                 if (!isActive || currentTab != TAB_MATCHES) break
 
-                // 1. Re-evaluate live states for the match that just reached its refresh boundary
                 lastRenderedMatchesKey = null
                 applyMatchesFilter(focusGrid = false)
 
-                // 2. Silently refresh matches schedule once (direct/beIN modes stay on their daily 02:00 AM cache)
-                val experimentalBein = settingsManager.isExperimentalBeinEpgEnabled()
-                val mode = settingsManager.getMatchSourceMode()
                 try {
-                    if (experimentalBein) {
-                        val directResult = BeinArabicEpgRepository.fetchDirectBeinTodayMatches()
-                        if (isActive && currentTab == TAB_MATCHES) {
-                            directResult.onSuccess { directList ->
-                                matchesVersion++
-                                lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
-                                lastRenderedMatchesKey = null
-                                unfilteredMatches = directList
-                                applyMatchesFilter(focusGrid = false)
-                            }
-                        }
-                    } else {
-                        val result = MatchRepository.fetchTodayMatches()
-                        if (isActive && currentTab == TAB_MATCHES) {
-                            result.onSuccess { rawList ->
-                                val filteredList = if (mode == MatchSourceMode.BEIN_SPORTS_AR) {
-                                    BeinArabicEpgRepository.filterMatchesForBeinMode(
-                                        defaultMatches = rawList,
-                                        hideUnmatched = settingsManager.isHideUnmatchedBeinMatchesEnabled()
-                                    )
-                                } else {
-                                    rawList
-                                }
-                                if (mode == MatchSourceMode.BEIN_SPORTS_AR || filteredList.isNotEmpty()) {
-                                    matchesVersion++
-                                    lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
-                                    lastRenderedMatchesKey = null
-                                    unfilteredMatches = MatchRepository.preserveKnownKickoffTimes(
-                                        filteredList,
-                                        unfilteredMatches
-                                    )
-                                    applyMatchesFilter(focusGrid = false)
-                                }
-                            }
+                    val directResult = BeinArabicEpgRepository.fetchDirectBeinTodayMatches()
+                    if (isActive && currentTab == TAB_MATCHES) {
+                        directResult.onSuccess { directList ->
+                            matchesVersion++
+                            lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
+                            lastRenderedMatchesKey = null
+                            unfilteredMatches = directList
+                            applyMatchesFilter(focusGrid = false)
                         }
                     }
                 } catch (e: Exception) {
@@ -8154,12 +8039,9 @@ class MainActivity : FragmentActivity() {
     ) {
         if (currentTab != TAB_MATCHES) return
         setSkeletonVisible(TAB_MATCHES, false)
-        val experimentalBein = settingsManager.isExperimentalBeinEpgEnabled()
-        val mode = settingsManager.getMatchSourceMode()
-        val hideUnmatched = settingsManager.isHideUnmatchedBeinMatchesEnabled()
         val query = currentSearchQuery.trim()
         val minuteBucket = System.currentTimeMillis() / 60_000L
-        val matchesKey = "$matchesVersion|$experimentalBein|${mode.name}|$hideUnmatched|$query|$minuteBucket"
+        val matchesKey = "$matchesVersion|bein|$query|$minuteBucket"
         val alreadyRendered = lastRenderedMatchesKey == matchesKey &&
             (rvMatches.visibility == View.VISIBLE || layoutMatchesEmpty.visibility == View.VISIBLE)
         if (alreadyRendered && restorePosition == RecyclerView.NO_POSITION) {
@@ -8210,64 +8092,17 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun playMatch(match: SportMatch, position: Int) {
-        val experimentalBein = settingsManager.isExperimentalBeinEpgEnabled()
-        val mode = settingsManager.getMatchSourceMode()
-        if (experimentalBein || mode == MatchSourceMode.BEIN_SPORTS_AR) {
-            playBeinModeMatch(match, position, allowDefaultFallback = !experimentalBein)
-            return
-        }
-        launchDefaultMatch(match, position)
+        playBeinModeMatch(match, position)
     }
 
-    private fun launchDefaultMatch(match: SportMatch, position: Int) {
-        lastPlayedInMatches = true
-        lastPlayedInFavorites = false
-        lastPlayedInStalker = false
-        lastPlayedMatchPos = position
-        awaitingPlayerReturn = true
-        persistNavigationState(awaitingPlayer = true)
-        beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
-
-        val title = listOf(match.homeName, match.awayName)
-            .filter { it.isNotBlank() }
-            .joinToString(" ${getString(R.string.match_vs)} ")
-            .ifBlank { getString(R.string.match_live_title) }
-
-        try {
-            PlayerActivity.launchMatch(
-                context = this,
-                watchUrl = match.watchUrl,
-                externalMatchId = match.externalMatchId,
-                title = title,
-                matchCardId = match.id
+    private fun playBeinModeMatch(match: SportMatch, position: Int) {
+        val catIds = settingsManager.getBeinFavoriteCategoryIds()
+        if (catIds.isEmpty()) {
+            com.example.ui.util.ZenToast.show(
+                this,
+                R.string.experimental_bein_no_channel_toast,
+                com.example.ui.util.ZenToast.LENGTH_SHORT
             )
-        } catch (e: Exception) {
-            Log.w("ZenTV", "Match launch failed: ${e.message}")
-            awaitingPlayerReturn = false
-            navPrefs.edit()
-                .putBoolean(KEY_AWAITING_PLAYER_RETURN, false)
-                .remove(KEY_AWAITING_PLAYER_RETURN_TS)
-                .apply()
-            endContentFocusLock()
-        }
-    }
-
-    private fun playBeinModeMatch(
-        match: SportMatch,
-        position: Int,
-        allowDefaultFallback: Boolean = true
-    ) {
-        val catId = settingsManager.getBeinFavoriteCategoryId()
-        if (catId.isBlank()) {
-            if (allowDefaultFallback) {
-                launchDefaultMatch(match, position)
-            } else {
-                com.example.ui.util.ZenToast.show(
-                    this,
-                    R.string.experimental_bein_no_channel_toast,
-                    com.example.ui.util.ZenToast.LENGTH_SHORT
-                )
-            }
             return
         }
 
@@ -8283,267 +8118,55 @@ class MainActivity : FragmentActivity() {
 
                 if (chNum == null || chNum !in 1..9) {
                     progressLoading.visibility = View.GONE
-                    if (allowDefaultFallback) {
-                        launchDefaultMatch(match, position)
-                    } else {
-                        com.example.ui.util.ZenToast.show(
-                            this@MainActivity,
-                            R.string.experimental_bein_no_channel_toast,
-                            com.example.ui.util.ZenToast.LENGTH_SHORT
-                        )
-                    }
+                    com.example.ui.util.ZenToast.show(
+                        this@MainActivity,
+                        R.string.experimental_bein_no_channel_toast,
+                        com.example.ui.util.ZenToast.LENGTH_SHORT
+                    )
                     return@launch
                 }
 
-                val target = withContext(Dispatchers.IO) {
-                    BeinChannelResolver.resolveChannelForMatch(
+                val servers = withContext(Dispatchers.IO) {
+                    BeinChannelResolver.resolveChannelsForMatch(
                         db = db,
-                        selectedCategoryId = catId,
+                        selectedCategoryIds = catIds,
                         channelNumber = chNum
                     )
                 }
 
                 if (isFinishing || isDestroyed) return@launch
 
-                if (target == null) {
-                    progressLoading.visibility = View.GONE
-                    if (allowDefaultFallback) {
-                        launchDefaultMatch(match, position)
-                    } else {
+                when {
+                    servers.isEmpty() -> {
+                        progressLoading.visibility = View.GONE
                         com.example.ui.util.ZenToast.show(
                             this@MainActivity,
                             getString(R.string.experimental_bein_channel_missing_toast, chNum),
                             com.example.ui.util.ZenToast.LENGTH_SHORT
                         )
                     }
-                    return@launch
-                }
-
-                val openDeadlineElapsedMs =
-                    SystemClock.elapsedRealtime() + com.example.player.PlayerActivity.CHANNEL_OPEN_TIMEOUT_MS
-                when (target) {
-                    is BeinChannelTarget.M3uChannelTarget -> {
-                        val ch = target.channel
-                        val alreadyHls = com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(ch.streamUrl)
-                        val resolved = if (alreadyHls) {
-                            com.example.player.LiveHlsUrlResolver.ResolvedLiveTarget(
-                                url = ch.streamUrl,
-                                isHls = true,
-                                usedFallbackTs = false,
-                                originalUrl = ch.streamUrl
-                            )
-                        } else {
-                            val probeBudget = (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 1_500L)
-                                .coerceIn(300L, 2_000L)
-                            withTimeoutOrNull(
-                                (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 400L).coerceAtLeast(250L)
-                            ) {
-                                withContext(Dispatchers.IO) {
-                                    com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
-                                        originalUrl = ch.streamUrl,
-                                        fullHlsEnabled = true,
-                                        totalBudgetMs = probeBudget
-                                    )
-                                }
-                            }
-                        }
-                        if (isFinishing || isDestroyed) return@launch
-                        progressLoading.visibility = View.GONE
-                        if (resolved == null) {
-                            com.example.ui.util.ZenToast.show(
-                                this@MainActivity,
-                                R.string.channel_open_timeout_toast,
-                                com.example.ui.util.ZenToast.LENGTH_SHORT
-                            )
-                            return@launch
-                        }
-                        val intent = settingsManager.buildStreamIntent(
-                            streamUrl = resolved.url,
-                            forceNewTask = true,
-                            isVod = false,
-                            streamTitle = ch.name,
-                            forceLiveM3u8 = true,
-                            fallbackTsUrl = resolved.originalUrl,
-                            channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
-                        )
-                        if (intent != null) {
-                            lastPlayedInMatches = true
-                            lastPlayedInFavorites = false
-                            lastPlayedInStalker = false
-                            lastPlayedMatchPos = position
-                            awaitingPlayerReturn = true
-                            persistNavigationState(awaitingPlayer = true)
-                            beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
-                            startActivity(intent)
-                        } else if (allowDefaultFallback) {
-                            launchDefaultMatch(match, position)
-                        } else {
-                            com.example.ui.util.ZenToast.show(
-                                this@MainActivity,
-                                R.string.channel_open_timeout_toast,
-                                com.example.ui.util.ZenToast.LENGTH_SHORT
-                            )
-                        }
+                    servers.size == 1 -> {
+                        launchResolvedBeinServer(servers.first().target, position)
                     }
-                    is BeinChannelTarget.StalkerChannelTarget -> {
-                        val portalCancel = StalkerPortalClient.CancellationHandle()
-                        var createdProxySid: String? = null
-                        var launched = false
-                        val completionHook = coroutineContext[Job]?.invokeOnCompletion {
-                            portalCancel.cancel()
-                            if (!launched) {
-                                com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
-                            }
-                        }
-                        try {
-                            val remainingPrelaunch =
-                                (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 400L).coerceAtLeast(250L)
-                            val tokenlessEnabled = settingsManager.isTokenlessPlaybackEnabled()
-                            val tokenHandlingEnabled = settingsManager.isTokenHandlingEnabled()
-                            val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
-                            val prepared = withTimeoutOrNull(remainingPrelaunch) {
-                                val (updatedPortal, rawStreamUrl) = withContext(Dispatchers.IO) {
-                                    StalkerPortalClient.withCancellationHandle(portalCancel) {
-                                        StalkerPortalClient().resolvePlaybackUrl(
-                                            portal = target.portal,
-                                            item = target.item,
-                                            preferLiveM3u8 = fullHlsEnabled,
-                                            tokenlessMode = tokenlessEnabled
-                                        ) { hs ->
-                                            db.updateStalkerPortalSession(target.portal.id, hs.endpointUrl, hs.token, hs.stbModel)
-                                        }
-                                    }
+                    else -> {
+                        progressLoading.visibility = View.GONE
+                        val picker = com.example.ui.dialog.MatchServerPickerDialog(
+                            context = this@MainActivity,
+                            channelNumber = chNum,
+                            servers = servers,
+                            onServerPicked = { picked ->
+                                activeSettingsDialog = null
+                                progressLoading.visibility = View.VISIBLE
+                                lifecycleScope.launch {
+                                    launchResolvedBeinServer(picked.target, position)
                                 }
-                                val streamUrl = if (tokenlessEnabled && !rawStreamUrl.isNullOrBlank()) {
-                                    StalkerPortalClient.toTokenlessPlayUrl(
-                                        rawStreamUrl,
-                                        com.example.data.stalker.StalkerMediaType.ITV,
-                                        preferLiveM3u8 = fullHlsEnabled
-                                    )
-                                } else {
-                                    rawStreamUrl
-                                }
-                                if (streamUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(streamUrl)) {
-                                    null
-                                } else {
-                                    val seedHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
-                                        updatedPortal,
-                                        streamUrl,
-                                        includeLiveSessionAuth = tokenHandlingEnabled
-                                    )
-                                    val skipHlsProbe = !fullHlsEnabled ||
-                                        (tokenlessEnabled && StalkerPortalClient.isPlayPhpEndpoint(streamUrl)) ||
-                                        com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(streamUrl)
-                                    val m3u8Url = if (skipHlsProbe) {
-                                        streamUrl
-                                    } else {
-                                        val probeBudget = (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 1_500L)
-                                            .coerceIn(300L, 2_000L)
-                                        withContext(Dispatchers.IO) {
-                                            com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
-                                                originalUrl = streamUrl,
-                                                headers = seedHeaders,
-                                                fullHlsEnabled = true,
-                                                totalBudgetMs = probeBudget
-                                            )
-                                        }.url
-                                    }
-                                    val headers = StalkerPortalClient.buildStreamPlaybackHeaders(
-                                        updatedPortal,
-                                        m3u8Url,
-                                        includeLiveSessionAuth = tokenHandlingEnabled
-                                    )
-                                    val proxied = if (tokenHandlingEnabled) {
-                                        withContext(Dispatchers.IO) {
-                                            com.example.player.StalkerHlsProxyManager.prepareLiveStream(
-                                                context = applicationContext,
-                                                portal = updatedPortal,
-                                                item = target.item,
-                                                resolvedUrl = m3u8Url,
-                                                headers = headers
-                                            )
-                                        }?.also { createdProxySid = it.sessionId }
-                                    } else {
-                                        null
-                                    }
-                                    Triple(updatedPortal, m3u8Url, proxied)
-                                }
+                            },
+                            onCancelled = {
+                                activeSettingsDialog = null
                             }
-                            if (isFinishing || isDestroyed) {
-                                portalCancel.cancel()
-                                com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
-                                return@launch
-                            }
-                            progressLoading.visibility = View.GONE
-                            if (prepared == null) {
-                                val timedOut = SystemClock.elapsedRealtime() >= openDeadlineElapsedMs - 500L
-                                portalCancel.cancel()
-                                com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
-                                if (timedOut || !allowDefaultFallback) {
-                                    com.example.ui.util.ZenToast.show(
-                                        this@MainActivity,
-                                        R.string.channel_open_timeout_toast,
-                                        com.example.ui.util.ZenToast.LENGTH_SHORT
-                                    )
-                                } else {
-                                    launchDefaultMatch(match, position)
-                                }
-                                return@launch
-                            }
-                            val (updatedPortal, m3u8Url, proxied) = prepared
-                            val headers = StalkerPortalClient.buildStreamPlaybackHeaders(
-                                updatedPortal,
-                                m3u8Url,
-                                includeLiveSessionAuth = tokenHandlingEnabled
-                            )
-                            val launchUrl = proxied?.proxyUrl ?: m3u8Url
-                            val launchHeaders = if (proxied != null) emptyMap() else headers
-                            val playbackCtx = StalkerPlaybackContext.from(
-                                portal = updatedPortal,
-                                item = target.item,
-                                watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id),
-                                proxySessionId = proxied?.sessionId,
-                                upstreamUrl = m3u8Url
-                            )
-                            val intent = settingsManager.buildStreamIntent(
-                                streamUrl = launchUrl,
-                                forceNewTask = true,
-                                headers = launchHeaders,
-                                isVod = false,
-                                streamTitle = target.item.name,
-                                stalkerContextJson = playbackCtx.toJsonString(),
-                                forceLiveM3u8 = fullHlsEnabled,
-                                channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
-                            )
-                            if (intent != null) {
-                                launched = true
-                                lastPlayedInMatches = true
-                                lastPlayedInFavorites = false
-                                lastPlayedInStalker = false
-                                lastPlayedMatchPos = position
-                                awaitingPlayerReturn = true
-                                persistNavigationState(awaitingPlayer = true)
-                                beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
-                                startActivity(intent)
-                            } else {
-                                com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
-                                if (allowDefaultFallback) {
-                                    launchDefaultMatch(match, position)
-                                } else {
-                                    com.example.ui.util.ZenToast.show(
-                                        this@MainActivity,
-                                        R.string.channel_open_timeout_toast,
-                                        com.example.ui.util.ZenToast.LENGTH_SHORT
-                                    )
-                                }
-                            }
-                        } finally {
-                            completionHook?.dispose()
-                            if (!launched) {
-                                portalCancel.cancel()
-                                com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
-                            }
-                        }
+                        )
+                        activeSettingsDialog = picker.getDialogForTest()
+                        picker.show()
                     }
                 }
             } catch (ce: CancellationException) {
@@ -8552,16 +8175,232 @@ class MainActivity : FragmentActivity() {
             } catch (e: Throwable) {
                 progressLoading.visibility = View.GONE
                 Log.w("ZenTV", "beIN match check error: ${e.message}")
-                if (allowDefaultFallback) {
-                    launchDefaultMatch(match, position)
-                } else {
-                    com.example.ui.util.ZenToast.show(
-                        this@MainActivity,
-                        R.string.channel_open_timeout_toast,
-                        com.example.ui.util.ZenToast.LENGTH_SHORT
+                com.example.ui.util.ZenToast.show(
+                    this@MainActivity,
+                    R.string.channel_open_timeout_toast,
+                    com.example.ui.util.ZenToast.LENGTH_SHORT
+                )
+            }
+        }
+    }
+
+    private suspend fun launchResolvedBeinServer(target: BeinChannelTarget, position: Int) {
+        try {
+            val openDeadlineElapsedMs =
+                SystemClock.elapsedRealtime() + com.example.player.PlayerActivity.CHANNEL_OPEN_TIMEOUT_MS
+            when (target) {
+                is BeinChannelTarget.M3uChannelTarget -> {
+                    val ch = target.channel
+                    val alreadyHls = com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(ch.streamUrl)
+                    val resolved = if (alreadyHls) {
+                        com.example.player.LiveHlsUrlResolver.ResolvedLiveTarget(
+                            url = ch.streamUrl,
+                            isHls = true,
+                            usedFallbackTs = false,
+                            originalUrl = ch.streamUrl
+                        )
+                    } else {
+                        val probeBudget = (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 1_500L)
+                            .coerceIn(300L, 2_000L)
+                        withTimeoutOrNull(
+                            (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 400L).coerceAtLeast(250L)
+                        ) {
+                            withContext(Dispatchers.IO) {
+                                com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                                    originalUrl = ch.streamUrl,
+                                    fullHlsEnabled = true,
+                                    totalBudgetMs = probeBudget
+                                )
+                            }
+                        }
+                    }
+                    if (isFinishing || isDestroyed) return
+                    progressLoading.visibility = View.GONE
+                    if (resolved == null) {
+                        com.example.ui.util.ZenToast.show(
+                            this@MainActivity,
+                            R.string.channel_open_timeout_toast,
+                            com.example.ui.util.ZenToast.LENGTH_SHORT
+                        )
+                        return
+                    }
+                    val intent = settingsManager.buildStreamIntent(
+                        streamUrl = resolved.url,
+                        forceNewTask = true,
+                        isVod = false,
+                        streamTitle = ch.name,
+                        forceLiveM3u8 = true,
+                        fallbackTsUrl = resolved.originalUrl,
+                        channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
                     )
+                    if (intent != null) {
+                        lastPlayedInMatches = true
+                        lastPlayedInFavorites = false
+                        lastPlayedInStalker = false
+                        lastPlayedMatchPos = position
+                        awaitingPlayerReturn = true
+                        persistNavigationState(awaitingPlayer = true)
+                        beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
+                        startActivity(intent)
+                    } else {
+                        com.example.ui.util.ZenToast.show(
+                            this@MainActivity,
+                            R.string.channel_open_timeout_toast,
+                            com.example.ui.util.ZenToast.LENGTH_SHORT
+                        )
+                    }
+                }
+                is BeinChannelTarget.StalkerChannelTarget -> {
+                    val portalCancel = StalkerPortalClient.CancellationHandle()
+                    var createdProxySid: String? = null
+                    var launched = false
+                    val completionHook = kotlin.coroutines.coroutineContext[Job]?.invokeOnCompletion {
+                        portalCancel.cancel()
+                        if (!launched) {
+                            com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
+                        }
+                    }
+                    try {
+                        val remainingPrelaunch =
+                            (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 400L).coerceAtLeast(250L)
+                        val tokenHandlingEnabled = settingsManager.isTokenHandlingEnabled()
+                        val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
+                        val prepared = withTimeoutOrNull(remainingPrelaunch) {
+                            val (updatedPortal, streamUrl) = withContext(Dispatchers.IO) {
+                                StalkerPortalClient.withCancellationHandle(portalCancel) {
+                                    StalkerPortalClient().resolvePlaybackUrl(
+                                        portal = target.portal,
+                                        item = target.item,
+                                        preferLiveM3u8 = fullHlsEnabled
+                                    ) { hs ->
+                                        db.updateStalkerPortalSession(target.portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                                    }
+                                }
+                            }
+                            if (streamUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(streamUrl)) {
+                                null
+                            } else {
+                                val seedHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
+                                    updatedPortal,
+                                    streamUrl,
+                                    includeLiveSessionAuth = tokenHandlingEnabled
+                                )
+                                val skipHlsProbe = !fullHlsEnabled ||
+                                    com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(streamUrl)
+                                val m3u8Url = if (skipHlsProbe) {
+                                    streamUrl
+                                } else {
+                                    val probeBudget = (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 1_500L)
+                                        .coerceIn(300L, 2_000L)
+                                    withContext(Dispatchers.IO) {
+                                        com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
+                                            originalUrl = streamUrl,
+                                            headers = seedHeaders,
+                                            fullHlsEnabled = true,
+                                            totalBudgetMs = probeBudget
+                                        )
+                                    }.url
+                                }
+                                val headers = StalkerPortalClient.buildStreamPlaybackHeaders(
+                                    updatedPortal,
+                                    m3u8Url,
+                                    includeLiveSessionAuth = tokenHandlingEnabled
+                                )
+                                val proxied = if (tokenHandlingEnabled) {
+                                    withContext(Dispatchers.IO) {
+                                        com.example.player.StalkerHlsProxyManager.prepareLiveStream(
+                                            context = applicationContext,
+                                            portal = updatedPortal,
+                                            item = target.item,
+                                            resolvedUrl = m3u8Url,
+                                            headers = headers
+                                        )
+                                    }?.also { createdProxySid = it.sessionId }
+                                } else {
+                                    null
+                                }
+                                Triple(updatedPortal, m3u8Url, proxied)
+                            }
+                        }
+                        if (isFinishing || isDestroyed) {
+                            portalCancel.cancel()
+                            com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
+                            return
+                        }
+                        progressLoading.visibility = View.GONE
+                        if (prepared == null) {
+                            portalCancel.cancel()
+                            com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
+                            com.example.ui.util.ZenToast.show(
+                                this@MainActivity,
+                                R.string.channel_open_timeout_toast,
+                                com.example.ui.util.ZenToast.LENGTH_SHORT
+                            )
+                            return
+                        }
+                        val (updatedPortal, m3u8Url, proxied) = prepared
+                        val headers = StalkerPortalClient.buildStreamPlaybackHeaders(
+                            updatedPortal,
+                            m3u8Url,
+                            includeLiveSessionAuth = tokenHandlingEnabled
+                        )
+                        val launchUrl = proxied?.proxyUrl ?: m3u8Url
+                        val launchHeaders = if (proxied != null) emptyMap() else headers
+                        val playbackCtx = StalkerPlaybackContext.from(
+                            portal = updatedPortal,
+                            item = target.item,
+                            watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id),
+                            proxySessionId = proxied?.sessionId,
+                            upstreamUrl = m3u8Url
+                        )
+                        val intent = settingsManager.buildStreamIntent(
+                            streamUrl = launchUrl,
+                            forceNewTask = true,
+                            headers = launchHeaders,
+                            isVod = false,
+                            streamTitle = target.item.name,
+                            stalkerContextJson = playbackCtx.toJsonString(),
+                            forceLiveM3u8 = fullHlsEnabled,
+                            channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
+                        )
+                        if (intent != null) {
+                            launched = true
+                            lastPlayedInMatches = true
+                            lastPlayedInFavorites = false
+                            lastPlayedInStalker = false
+                            lastPlayedMatchPos = position
+                            awaitingPlayerReturn = true
+                            persistNavigationState(awaitingPlayer = true)
+                            beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
+                            startActivity(intent)
+                        } else {
+                            com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
+                            com.example.ui.util.ZenToast.show(
+                                this@MainActivity,
+                                R.string.channel_open_timeout_toast,
+                                com.example.ui.util.ZenToast.LENGTH_SHORT
+                            )
+                        }
+                    } finally {
+                        completionHook?.dispose()
+                        if (!launched) {
+                            portalCancel.cancel()
+                            com.example.player.StalkerHlsProxyManager.stopSession(createdProxySid)
+                        }
+                    }
                 }
             }
+        } catch (ce: CancellationException) {
+            progressLoading.visibility = View.GONE
+            throw ce
+        } catch (e: Throwable) {
+            progressLoading.visibility = View.GONE
+            Log.w("ZenTV", "beIN server launch error: ${e.message}")
+            com.example.ui.util.ZenToast.show(
+                this@MainActivity,
+                R.string.channel_open_timeout_toast,
+                com.example.ui.util.ZenToast.LENGTH_SHORT
+            )
         }
     }
 
@@ -8573,16 +8412,13 @@ class MainActivity : FragmentActivity() {
     ): String {
         val currentPref = settingsManager.getPreferredPlayerPackage()
         val starterTab = settingsManager.getStarterTab()
-        val matchSourceMode = settingsManager.getMatchSourceMode()
+        val beinCatIds = settingsManager.getBeinFavoriteCategoryIds().joinToString(",")
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
-        val hideUnmatchedBein = settingsManager.isHideUnmatchedBeinMatchesEnabled()
-        val experimentalBeinEpg = settingsManager.isExperimentalBeinEpgEnabled()
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
-        val tokenlessEnabled = settingsManager.isTokenlessPlaybackEnabled()
         val isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false
         val query = currentSearchQuery.trim()
-        return "$currentPref|${starterTab.name}|${matchSourceMode.name}|$beinCatName|$hideUnmatchedBein|$experimentalBeinEpg|$fullHlsEnabled|$stalkerhekEnabled|$tokenlessEnabled|$isLogging|$query|${players.size}"
+        return "$currentPref|${starterTab.name}|$beinCatIds|$beinCatName|$fullHlsEnabled|$stalkerhekEnabled|$isLogging|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -8621,13 +8457,9 @@ class MainActivity : FragmentActivity() {
     private fun bindSettingsAdapter(players: List<com.example.data.model.VideoPlayerApp>) {
         val currentPref = settingsManager.getPreferredPlayerPackage()
         val starterTab = settingsManager.getStarterTab()
-        val matchSourceMode = settingsManager.getMatchSourceMode()
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
-        val hideUnmatchedBein = settingsManager.isHideUnmatchedBeinMatchesEnabled()
-        val experimentalBeinEpg = settingsManager.isExperimentalBeinEpgEnabled()
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
-        val tokenlessEnabled = settingsManager.isTokenlessPlaybackEnabled()
         val query = currentSearchQuery.trim()
         val settingsKey = buildCurrentSettingsKey(players)
         if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
@@ -8636,13 +8468,10 @@ class MainActivity : FragmentActivity() {
                 newList = players,
                 currentPrefPackage = currentPref,
                 starterTab = starterTab,
-                matchSourceMode = matchSourceMode,
+                matchSourceMode = MatchSourceMode.BEIN_SPORTS_AR,
                 beinCategoryName = beinCatName,
-                hideUnmatchedBeinEnabled = hideUnmatchedBein,
-                experimentalBeinEpgEnabled = experimentalBeinEpg,
                 fullHlsModeEnabled = fullHlsEnabled,
                 stalkerhekEnabled = stalkerhekEnabled,
-                tokenlessPlaybackEnabled = tokenlessEnabled,
                 isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false,
                 query = query
             )
@@ -8769,29 +8598,26 @@ class MainActivity : FragmentActivity() {
                 if (activeSettingsDialog?.isShowing == true) return@launch
                 val sheet = MatchesSourceDialog(
                     context = this@MainActivity,
-                    currentMode = settingsManager.getMatchSourceMode(),
-                    currentBeinCategoryId = settingsManager.getBeinFavoriteCategoryId(),
+                    currentBeinCategoryIds = settingsManager.getBeinFavoriteCategoryIds(),
                     favoriteCategories = categories,
-                    onSourceSaved = { chosenMode, chosenCat ->
+                    onCategoriesSaved = { chosenCats ->
                         activeSettingsDialog = null
-                        settingsManager.setMatchSourceMode(chosenMode)
-                        if (chosenMode == MatchSourceMode.BEIN_SPORTS_AR) {
-                            BeinArabicEpgRepository.prefetchAsync()
-                        }
-                        if (chosenCat != null) {
-                            settingsManager.setBeinFavoriteCategory(chosenCat.id, chosenCat.displayTitle)
-                        }
-                        unfilteredMatches = emptyList()
-                        matchesVersion++
-                        lastMatchesFetchElapsedMs = 0L
-                        lastRenderedMatchesKey = null
-                        matchesAdapter.submitMatches(emptyList())
-                        val effectiveCatName = chosenCat?.displayTitle ?: settingsManager.getBeinFavoriteCategoryName()
+                        val savedCats = chosenCats.map { SavedBeinCategory(it.id, it.displayTitle) }
+                        settingsManager.setBeinFavoriteCategories(savedCats)
+                        BeinArabicEpgRepository.prefetchDirectBeinAsync()
+                        val effectiveCatName = settingsManager.getBeinFavoriteCategoryName()
                         playerAdapter.updateMatchSource(
-                            mode = chosenMode,
+                            mode = MatchSourceMode.BEIN_SPORTS_AR,
                             categoryName = effectiveCatName
                         )
                         lastRenderedSettingsKey = buildCurrentSettingsKey()
+                        if (savedCats.isEmpty()) {
+                            com.example.ui.util.ZenToast.show(
+                                this@MainActivity,
+                                R.string.bein_no_category_selected_toast,
+                                com.example.ui.util.ZenToast.LENGTH_SHORT
+                            )
+                        }
                         if (currentTab == TAB_SETTINGS) {
                             restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_MATCH_SOURCE)
                         } else if (currentTab == TAB_MATCHES) {
@@ -8849,20 +8675,9 @@ class MainActivity : FragmentActivity() {
         val openDeadlineElapsedMs =
             SystemClock.elapsedRealtime() + com.example.player.PlayerActivity.CHANNEL_OPEN_TIMEOUT_MS
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
-        val tokenlessEnabled = settingsManager.isTokenlessPlaybackEnabled()
-        val directTokenlessPlayPhp = tokenlessEnabled &&
-            StalkerPortalClient.isPlayPhpEndpoint(channel.streamUrl)
-        val effectiveUrl = if (directTokenlessPlayPhp) {
-            StalkerPortalClient.toTokenlessPlayUrl(
-                channel.streamUrl,
-                com.example.data.stalker.StalkerMediaType.ITV,
-                preferLiveM3u8 = fullHlsEnabled
-            )
-        } else {
-            channel.streamUrl
-        }
+        val effectiveUrl = channel.streamUrl
         val alreadyHls = com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(effectiveUrl)
-        if (!fullHlsEnabled || alreadyHls || directTokenlessPlayPhp) {
+        if (!fullHlsEnabled || alreadyHls) {
             launchChannelIntent(
                 channel = channel,
                 resolvedUrl = effectiveUrl,

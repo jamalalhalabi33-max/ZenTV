@@ -30,10 +30,17 @@ sealed class BeinChannelTarget {
     ) : BeinChannelTarget()
 }
 
+data class ResolvedBeinServer(
+    val target: BeinChannelTarget,
+    val displayName: String,
+    val categoryTitle: String,
+    val stableKey: String
+)
+
 /**
- * Safely maps beIN SPORTS channel numbers (1..9) from a user-selected Favorites category,
- * including channels manually added or moved into that favorite category from other
- * M3U playlists, categories, or Stalker portals.
+ * Safely maps beIN SPORTS channel numbers (1..9) across one or more user-selected
+ * Favorites categories, returning ALL matching servers (e.g., S1/S2/S3 across 4K & 8K
+ * categories) while skipping non-match variants such as NEWS, GLOBAL, MAX, XTRA, AFC, and NBA.
  */
 object BeinChannelResolver {
 
@@ -44,6 +51,10 @@ object BeinChannelResolver {
         """\b(?:4k|8k|uhd|fhd|hd|sd|hevc|h264|h265|x264|x265|60fps|50fps|30fps|1080p|720p|2160p|raw|low)\b""",
         RegexOption.IGNORE_CASE
     )
+    private val SERVER_SUFFIX_REGEX = Regex(
+        """(?:\bserver\s*[-#:]?\s*[1-9][0-9]?|\bs[1-9][0-9]?|\bbackup\s*[1-9][0-9]?|\bbkp\s*[1-9][0-9]?|\blink\s*[1-9][0-9]?)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val BEIN_ANCHORED_NUMBER_REGEX = Regex(
         """(?:bein|بي\s*ان|بين|sports?|سبورت)\s*(?:sports?|سبورت)?\s*[-–:|#]*\s*([1-9][0-9]?)(?!\d)""",
         RegexOption.IGNORE_CASE
@@ -51,16 +62,20 @@ object BeinChannelResolver {
     private val EXPLICIT_NUMBER_REGEX = Regex("""(?<!\d)([1-9][0-9]?)(?!\d)""")
     private val EXCLUDED_LANG_WORD_REGEX = Regex("""\b(?:en|fr|tr)\b""")
 
-    private class CachedCategoryTargets(
+    private class CachedCategoryServers(
         val signature: String,
-        val byChannelNumber: Map<Int, BeinChannelTarget>
+        val byChannelNumber: Map<Int, List<ResolvedBeinServer>>
     )
 
-    private val categoryTargetCache = java.util.concurrent.ConcurrentHashMap<String, CachedCategoryTargets>()
+    private val categoryServersCache = java.util.concurrent.ConcurrentHashMap<String, CachedCategoryServers>()
 
     private fun <T> buildListSignature(items: List<T>, idProvider: (T) -> String): String {
         if (items.isEmpty()) return "0"
         return "${items.size}|${idProvider(items.first())}|${idProvider(items.last())}"
+    }
+
+    fun clearCache() {
+        categoryServersCache.clear()
     }
 
     fun loadFavoriteCategoryOptions(db: ZenDatabaseHelper): List<BeinFavoriteCategoryOption> {
@@ -100,13 +115,59 @@ object BeinChannelResolver {
         }
     }
 
+    /**
+     * Resolves ALL matching servers for `beIN SPORTS [channelNumber]` across all selected
+     * categories, preserving the user's selected category order and channel order inside each
+     * category, and deduplicating identical stream/channel targets.
+     */
+    suspend fun resolveChannelsForMatch(
+        db: ZenDatabaseHelper,
+        selectedCategoryIds: List<String>,
+        channelNumber: Int
+    ): List<ResolvedBeinServer> = withContext(Dispatchers.IO) {
+        if (selectedCategoryIds.isEmpty() || channelNumber !in 1..9) return@withContext emptyList()
+        val combined = ArrayList<ResolvedBeinServer>()
+        val seenKeys = HashSet<String>()
+        var anyExplicitAcrossAll = false
+
+        val perCategoryLists = ArrayList<List<ResolvedBeinServer>>(selectedCategoryIds.size)
+        for (catId in selectedCategoryIds) {
+            val cleanCatId = catId.trim()
+            if (cleanCatId.isEmpty()) continue
+            val servers = resolveCategoryServersForNumber(db, cleanCatId, channelNumber)
+            if (servers.isNotEmpty()) {
+                if (servers.any { extractExplicitChannelNumber(it.displayName) == channelNumber }) {
+                    anyExplicitAcrossAll = true
+                }
+                perCategoryLists.add(servers)
+            }
+        }
+
+        for (list in perCategoryLists) {
+            for (srv in list) {
+                if (anyExplicitAcrossAll && extractExplicitChannelNumber(srv.displayName) != channelNumber) {
+                    continue
+                }
+                if (seenKeys.add(srv.stableKey)) {
+                    combined.add(srv)
+                }
+            }
+        }
+        combined
+    }
+
     suspend fun resolveChannelForMatch(
         db: ZenDatabaseHelper,
         selectedCategoryId: String,
         channelNumber: Int
-    ): BeinChannelTarget? = withContext(Dispatchers.IO) {
-        if (selectedCategoryId.isBlank() || channelNumber !in 1..9) return@withContext null
+    ): BeinChannelTarget? = resolveChannelsForMatch(db, listOf(selectedCategoryId), channelNumber)
+        .firstOrNull()?.target
 
+    private fun resolveCategoryServersForNumber(
+        db: ZenDatabaseHelper,
+        selectedCategoryId: String,
+        channelNumber: Int
+    ): List<ResolvedBeinServer> {
         val isM3u = selectedCategoryId.startsWith(PREFIX_M3U)
         val isStalker = selectedCategoryId.startsWith(PREFIX_STALKER)
         val rawId = when {
@@ -118,35 +179,51 @@ object BeinChannelResolver {
         if (isM3u || !isStalker) {
             val favCat = db.getFavoriteCategories().firstOrNull { it.id == rawId }
             if (favCat != null) {
+                val catTitle = favCat.effectiveName("All Channels")
                 var channels = db.getCachedFavoriteCategoryM3uChannels(favCat.id)
                 if (channels.isEmpty()) {
                     val catFilter = if (favCat.isAllChannels) null else favCat.categoryName
                     channels = db.getChannels(favCat.playlistId, catFilter, null)
                 }
-                val sig = "m3u:${buildListSignature(channels) { "${it.id}:${it.name}" }}"
-                val cached = categoryTargetCache[selectedCategoryId]
+                val sig = "m3u_v2:$catTitle:${buildListSignature(channels) { "${it.id}:${it.name}" }}"
+                val cached = categoryServersCache[selectedCategoryId]
                 val resolvedMap = if (cached != null && cached.signature == sig) {
                     cached.byChannelNumber
                 } else {
-                    val built = HashMap<Int, BeinChannelTarget>(9)
+                    val built = HashMap<Int, List<ResolvedBeinServer>>(9)
                     for (n in 1..9) {
-                        val picked = pickChannelForNumber(channels, n) { it.name } ?: continue
-                        val target = if (picked.id.startsWith(ZenDatabaseHelper.ENC_STK_ROW_PREFIX)) {
-                            val resolvedStalker = db.getCachedFavoriteCategoryStalkerItemByRowId(picked.id)
-                            resolvedStalker?.let { (portalId, stkItem) ->
-                                db.getStalkerPortalById(portalId)?.let { stkPortal ->
-                                    BeinChannelTarget.StalkerChannelTarget(stkPortal, stkItem)
+                        val picks = pickAllChannelsForNumber(channels, n) { it.name }
+                        if (picks.isEmpty()) continue
+                        val servers = ArrayList<ResolvedBeinServer>(picks.size)
+                        for (picked in picks) {
+                            val server = if (picked.id.startsWith(ZenDatabaseHelper.ENC_STK_ROW_PREFIX)) {
+                                val resolvedStalker = db.getCachedFavoriteCategoryStalkerItemByRowId(picked.id)
+                                resolvedStalker?.let { (portalId, stkItem) ->
+                                    db.getStalkerPortalById(portalId)?.let { stkPortal ->
+                                        ResolvedBeinServer(
+                                            target = BeinChannelTarget.StalkerChannelTarget(stkPortal, stkItem),
+                                            displayName = stkItem.name.ifBlank { picked.name },
+                                            categoryTitle = catTitle,
+                                            stableKey = "stk:${stkPortal.id}:${stkItem.id}:${stkItem.cmd}"
+                                        )
+                                    }
                                 }
+                            } else {
+                                ResolvedBeinServer(
+                                    target = BeinChannelTarget.M3uChannelTarget(picked),
+                                    displayName = picked.name,
+                                    categoryTitle = catTitle,
+                                    stableKey = "m3u:${picked.id}:${picked.streamUrl}"
+                                )
                             }
-                        } else {
-                            BeinChannelTarget.M3uChannelTarget(picked)
+                            if (server != null) servers.add(server)
                         }
-                        if (target != null) built[n] = target
+                        if (servers.isNotEmpty()) built[n] = servers
                     }
-                    categoryTargetCache[selectedCategoryId] = CachedCategoryTargets(sig, built)
+                    categoryServersCache[selectedCategoryId] = CachedCategoryServers(sig, built)
                     built
                 }
-                resolvedMap[channelNumber]?.let { return@withContext it }
+                resolvedMap[channelNumber]?.let { return it }
             }
         }
 
@@ -155,6 +232,7 @@ object BeinChannelResolver {
                 it.id == rawId && it.mediaType == StalkerMediaType.ITV && it.itemKind == StalkerItemKind.CATEGORY
             }
             if (stalkerFav != null) {
+                val catTitle = stalkerFav.name
                 val defaultPortal = db.getStalkerPortalById(stalkerFav.portalId)
                 var items = db.getCachedFavoriteCategoryStalkerItems(stalkerFav.id)
                     .filter { it.kind == StalkerItemKind.CHANNEL }
@@ -162,43 +240,58 @@ object BeinChannelResolver {
                     val fetched = fetchAndCacheStalkerCategory(db, defaultPortal, stalkerFav)
                     items = fetched.filter { it.kind == StalkerItemKind.CHANNEL }
                 }
-                val sig = "stk:${buildListSignature(items) { "${it.id}:${it.name}" }}"
-                val cached = categoryTargetCache[selectedCategoryId]
+                val sig = "stk_v2:$catTitle:${buildListSignature(items) { "${it.id}:${it.name}" }}"
+                val cached = categoryServersCache[selectedCategoryId]
                 val resolvedMap = if (cached != null && cached.signature == sig) {
                     cached.byChannelNumber
                 } else {
-                    val built = HashMap<Int, BeinChannelTarget>(9)
+                    val built = HashMap<Int, List<ResolvedBeinServer>>(9)
                     for (n in 1..9) {
-                        val picked = pickChannelForNumber(items, n) { it.name } ?: continue
-                        val target: BeinChannelTarget? = if (picked.portalId.startsWith(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)) {
-                            val playlistId = picked.portalId.removePrefix(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)
-                            BeinChannelTarget.M3uChannelTarget(
-                                Channel(
-                                    id = picked.id,
-                                    playlistId = playlistId,
-                                    playlistName = "",
-                                    name = picked.name,
-                                    logoUrl = picked.logoUrl,
-                                    groupTitle = picked.categoryId,
-                                    streamUrl = picked.cmd,
-                                    isFavorite = true
+                        val picks = pickAllChannelsForNumber(items, n) { it.name }
+                        if (picks.isEmpty()) continue
+                        val servers = ArrayList<ResolvedBeinServer>(picks.size)
+                        for (picked in picks) {
+                            val server: ResolvedBeinServer? = if (picked.portalId.startsWith(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)) {
+                                val playlistId = picked.portalId.removePrefix(ZenDatabaseHelper.ENC_M3U_PORTAL_PREFIX)
+                                ResolvedBeinServer(
+                                    target = BeinChannelTarget.M3uChannelTarget(
+                                        Channel(
+                                            id = picked.id,
+                                            playlistId = playlistId,
+                                            playlistName = "",
+                                            name = picked.name,
+                                            logoUrl = picked.logoUrl,
+                                            groupTitle = picked.categoryId,
+                                            streamUrl = picked.cmd,
+                                            isFavorite = true
+                                        )
+                                    ),
+                                    displayName = picked.name,
+                                    categoryTitle = catTitle,
+                                    stableKey = "m3u:${picked.id}:${picked.cmd}"
                                 )
-                            )
-                        } else {
-                            (db.getStalkerPortalById(picked.portalId) ?: defaultPortal)?.let { targetPortal ->
-                                BeinChannelTarget.StalkerChannelTarget(targetPortal, picked)
+                            } else {
+                                (db.getStalkerPortalById(picked.portalId) ?: defaultPortal)?.let { targetPortal ->
+                                    ResolvedBeinServer(
+                                        target = BeinChannelTarget.StalkerChannelTarget(targetPortal, picked),
+                                        displayName = picked.name,
+                                        categoryTitle = catTitle,
+                                        stableKey = "stk:${targetPortal.id}:${picked.id}:${picked.cmd}"
+                                    )
+                                }
                             }
+                            if (server != null) servers.add(server)
                         }
-                        if (target != null) built[n] = target
+                        if (servers.isNotEmpty()) built[n] = servers
                     }
-                    categoryTargetCache[selectedCategoryId] = CachedCategoryTargets(sig, built)
+                    categoryServersCache[selectedCategoryId] = CachedCategoryServers(sig, built)
                     built
                 }
-                resolvedMap[channelNumber]?.let { return@withContext it }
+                resolvedMap[channelNumber]?.let { return it }
             }
         }
 
-        null
+        return emptyList()
     }
 
     private fun fetchAndCacheStalkerCategory(
@@ -254,55 +347,69 @@ object BeinChannelResolver {
     }
 
     /**
-     * Picks the exact channel corresponding to `beIN SPORTS N` (`1..9`).
-     *
-     * Priority:
-     * 1. Scan ALL channels (including appended cross-category channels) for an explicit match
-     *    to `channelNumber` — preferring clean Arabic beIN SPORTS channels over Max/Xtra/News/other sports.
-     * 2. Only when no explicit match exists anywhere in the list, fall back to sequential position
-     *    `items[channelNumber - 1]` if that slot does not explicitly specify a different number.
+     * Picks ALL channels/servers corresponding to `beIN SPORTS [channelNumber]` (`1..9`),
+     * preserving original list order inside the best matching tier:
+     * 1. Explicit beIN brand match excluding variants (NEWS, GLOBAL, MAX, XTRA, EXTRA, AFC, NBA)
+     *    and non-Arabic language variants (EN, FR, TR, English, French, Turkish).
+     * 2. Explicit beIN brand match excluding non-match variants (allowing lang fallback if none above).
+     * 3. Any explicit match excluding non-match variants.
+     * 4. Positional fallback ONLY when no explicit match exists anywhere in `items`.
      */
+    internal fun <T> pickAllChannelsForNumber(
+        items: List<T>,
+        channelNumber: Int,
+        nameProvider: (T) -> String
+    ): List<T> {
+        if (items.isEmpty() || channelNumber !in 1..9) return emptyList()
+
+        val explicitMatches = items.filter { item ->
+            val rawName = nameProvider(item)
+            !isVariantOrNonMatch(rawName.lowercase(), includeLangCheck = false) &&
+                extractExplicitChannelNumber(rawName) == channelNumber
+        }
+        if (explicitMatches.isNotEmpty()) {
+            val tier1 = explicitMatches.filter { item ->
+                val lower = nameProvider(item).lowercase()
+                isBeinBrand(lower) && !isVariantOrNonMatch(lower, includeLangCheck = true)
+            }
+            if (tier1.isNotEmpty()) return tier1
+
+            val tier2 = explicitMatches.filter { item ->
+                isBeinBrand(nameProvider(item).lowercase())
+            }
+            if (tier2.isNotEmpty()) return tier2
+
+            return explicitMatches
+        }
+
+        // Only allow positional fallback when NO channel in the category has an explicit number
+        // matching `channelNumber` (and never pick a NEWS/GLOBAL/MAX/XTRA channel positionally).
+        val targetIdx = channelNumber - 1
+        if (targetIdx in items.indices) {
+            val positional = items[targetIdx]
+            val rawName = nameProvider(positional)
+            val explicit = extractExplicitChannelNumber(rawName)
+            if (explicit == null && !isVariantOrNonMatch(rawName.lowercase(), includeLangCheck = false)) {
+                return listOf(positional)
+            }
+        }
+        return emptyList()
+    }
+
     internal fun <T> pickChannelForNumber(
         items: List<T>,
         channelNumber: Int,
         nameProvider: (T) -> String
-    ): T? {
-        if (items.isEmpty() || channelNumber !in 1..9) return null
-
-        val explicitMatches = items.filter { item ->
-            extractExplicitChannelNumber(nameProvider(item)) == channelNumber
-        }
-        if (explicitMatches.isNotEmpty()) {
-            return explicitMatches.firstOrNull { item ->
-                val lower = nameProvider(item).lowercase()
-                isBeinBrand(lower) && !isVariantOrNonMatch(lower, includeLangCheck = true)
-            } ?: explicitMatches.firstOrNull { item ->
-                val lower = nameProvider(item).lowercase()
-                isBeinBrand(lower) && !isVariantOrNonMatch(lower, includeLangCheck = false)
-            } ?: explicitMatches.firstOrNull { item ->
-                val lower = nameProvider(item).lowercase()
-                !isVariantOrNonMatch(lower, includeLangCheck = false)
-            } ?: explicitMatches.first()
-        }
-
-        val targetIdx = channelNumber - 1
-        if (targetIdx in items.indices) {
-            val positional = items[targetIdx]
-            val explicit = extractExplicitChannelNumber(nameProvider(positional))
-            if (explicit == null) {
-                return positional
-            }
-        }
-        return null
-    }
+    ): T? = pickAllChannelsForNumber(items, channelNumber, nameProvider).firstOrNull()
 
     private fun isBeinBrand(lower: String): Boolean {
         return lower.contains("bein") || lower.contains("بي ان") || lower.contains("بين")
     }
 
-    private fun isVariantOrNonMatch(lower: String, includeLangCheck: Boolean): Boolean {
+    internal fun isVariantOrNonMatch(lower: String, includeLangCheck: Boolean): Boolean {
         if (lower.contains("max") || lower.contains("xtra") || lower.contains("extra") ||
-            lower.contains("news") || lower.contains("afc") || lower.contains("nba")
+            lower.contains("news") || lower.contains("global") || lower.contains("afc") ||
+            lower.contains("nba")
         ) {
             return true
         }
@@ -319,7 +426,10 @@ object BeinChannelResolver {
     internal fun extractExplicitChannelNumber(rawName: String): Int? {
         if (rawName.isBlank()) return null
         val normalized = BeinArabicEpgRepository.normalizeArabicDigits(rawName)
-        val cleaned = NOISE_TOKEN_REGEX.replace(normalized, " ")
+        val withoutNoise = NOISE_TOKEN_REGEX.replace(normalized, " ")
+        // Strip trailing/inline server tags (S1, S2, S3, Server 1, Backup 2, Link 3) so they
+        // never masquerade as a beIN SPORTS channel number.
+        val cleaned = SERVER_SUFFIX_REGEX.replace(withoutNoise, " ")
 
         val anchored = BEIN_ANCHORED_NUMBER_REGEX.find(cleaned)
             ?.groupValues?.get(1)?.toIntOrNull()

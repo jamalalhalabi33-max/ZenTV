@@ -91,17 +91,18 @@ class CenteredCategoryBarLayout @JvmOverloads constructor(
         )
         val desiredH = maxOf(suggestedMinimumHeight, paddingTop + paddingBottom + contentH)
 
-        val measuredW = if (widthMode == MeasureSpec.EXACTLY ||
-            (layoutParams?.width == LayoutParams.MATCH_PARENT && widthMode != MeasureSpec.UNSPECIFIED)
-        ) {
-            widthSize
-        } else {
-            resolveSize(desiredW, widthMeasureSpec)
+        val measuredW = when {
+            widthMode == MeasureSpec.EXACTLY -> widthSize
+            layoutParams?.width == LayoutParams.MATCH_PARENT && widthMode != MeasureSpec.UNSPECIFIED -> widthSize
+            else -> resolveSize(desiredW, widthMeasureSpec)
         }
-        setMeasuredDimension(
-            measuredW,
-            resolveSize(desiredH, heightMeasureSpec)
-        )
+        val fixedLpH = layoutParams?.height ?: LayoutParams.WRAP_CONTENT
+        val measuredH = when {
+            MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY -> MeasureSpec.getSize(heightMeasureSpec)
+            fixedLpH > 0 -> fixedLpH
+            else -> resolveSize(desiredH, heightMeasureSpec)
+        }
+        setMeasuredDimension(measuredW, measuredH)
     }
 
     private fun measureChildDirect(child: View, widthSpec: Int, heightSpec: Int) {

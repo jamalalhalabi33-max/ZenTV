@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/ll_dialog_matches_source_content"
     android:layout_width="500dp"
     android:layout_height="wrap_content"
@@ -8,7 +7,6 @@
     android:orientation="vertical"
     android:padding="14dp">
 
-    <!-- DIALOG HEADER (matches AddSourceTypeDialog / AddStalkerPortalDialog) -->
     <TextView
         android:id="@+id/tv_matches_source_dialog_title"
         android:layout_width="match_parent"
@@ -21,172 +19,49 @@
         android:textColor="@color/zen_gold"
         android:textSize="19sp" />
 
-    <!-- 2-COLUMN HORIZONTAL SOURCE CARDS (matches ZenDialogSpec source card system) -->
-    <LinearLayout
-        android:id="@+id/ll_matches_source_grid"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:baselineAligned="false"
-        android:orientation="horizontal">
-
-        <LinearLayout
-            android:id="@+id/card_source_default"
-            android:layout_width="0dp"
-            android:layout_height="56dp"
-            android:layout_marginEnd="4dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_starter_tab_card"
-            android:clickable="true"
-            android:contentDescription="@string/match_source_default_name"
-            android:focusable="true"
-            android:focusableInTouchMode="false"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="10dp">
-
-            <FrameLayout
-                android:id="@+id/fl_source_default_icon_box"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:background="@drawable/bg_settings_icon_box"
-                android:padding="7dp">
-
-                <ImageView
-                    android:id="@+id/iv_source_default_icon"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:contentDescription="@null"
-                    android:scaleType="fitCenter"
-                    android:src="@drawable/ic_nav_matches"
-                    android:tint="@color/zen_text_secondary"
-                    tools:ignore="UseAppTint" />
-            </FrameLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:id="@+id/tv_source_default_label"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:fontFamily="@font/space_grotesk"
-                    android:maxLines="1"
-                    android:text="@string/match_source_default_name"
-                    android:textColor="@color/zen_text_primary"
-                    android:textSize="13.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tv_source_default_subtitle"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
-                    android:ellipsize="end"
-                    android:fontFamily="@font/space_grotesk"
-                    android:maxLines="1"
-                    android:text="@string/match_source_default_subtitle"
-                    android:textColor="@color/zen_text_muted"
-                    android:textSize="10.5sp" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/card_source_bein"
-            android:layout_width="0dp"
-            android:layout_height="56dp"
-            android:layout_marginStart="4dp"
-            android:layout_weight="1"
-            android:background="@drawable/bg_starter_tab_card"
-            android:clickable="true"
-            android:contentDescription="@string/match_source_bein_name"
-            android:focusable="true"
-            android:focusableInTouchMode="false"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:padding="10dp">
-
-            <FrameLayout
-                android:id="@+id/fl_source_bein_icon_box"
-                android:layout_width="32dp"
-                android:layout_height="32dp"
-                android:background="@drawable/bg_settings_icon_box"
-                android:padding="7dp">
-
-                <ImageView
-                    android:id="@+id/iv_source_bein_icon"
-                    android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    android:contentDescription="@null"
-                    android:scaleType="fitCenter"
-                    android:src="@drawable/ic_stalker_live"
-                    android:tint="@color/zen_text_secondary"
-                    tools:ignore="UseAppTint" />
-            </FrameLayout>
-
-            <LinearLayout
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
-
-                <TextView
-                    android:id="@+id/tv_source_bein_label"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:fontFamily="@font/space_grotesk"
-                    android:maxLines="1"
-                    android:text="@string/match_source_bein_name"
-                    android:textColor="@color/zen_text_primary"
-                    android:textSize="13.5sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tv_source_bein_subtitle"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="1dp"
-                    android:ellipsize="end"
-                    android:fontFamily="@font/space_grotesk"
-                    android:maxLines="1"
-                    android:text="@string/match_source_bein_subtitle"
-                    android:textColor="@color/zen_text_muted"
-                    android:textSize="10.5sp" />
-            </LinearLayout>
-        </LinearLayout>
-    </LinearLayout>
-
-    <!-- FAVORITES CATEGORY PICKER FOR beIN Sports (flexes to fit remaining viewport so Cancel never clips) -->
     <LinearLayout
         android:id="@+id/ll_bein_category_section"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:orientation="vertical"
-        android:visibility="gone">
+        android:layout_marginTop="10dp"
+        android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/tv_bein_category_header"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:fontFamily="@font/space_grotesk"
-            android:text="@string/bein_pick_category_header"
-            android:textColor="@color/zen_text_secondary"
-            android:textSize="11sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/tv_bein_category_header"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:fontFamily="@font/space_grotesk"
+                android:maxLines="1"
+                android:text="@string/bein_pick_categories_header"
+                android:textColor="@color/zen_text_secondary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tv_bein_selected_count"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:fontFamily="@font/space_grotesk"
+                android:textColor="@color/zen_gold"
+                android:textSize="11.5sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </LinearLayout>
 
         <androidx.recyclerview.widget.RecyclerView
             android:id="@+id/rv_bein_categories"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="8dp"
             android:overScrollMode="never"
             android:scrollbars="none" />
 
@@ -194,7 +69,7 @@
             android:id="@+id/tv_bein_categories_empty"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
+            android:layout_marginTop="8dp"
             android:background="@drawable/bg_badge_neutral"
             android:fontFamily="@font/space_grotesk"
             android:padding="12dp"
@@ -204,7 +79,6 @@
             android:visibility="gone" />
     </LinearLayout>
 
-    <!-- UNIFIED RIGHT-ALIGNED FOOTER (always pinned & visible) -->
     <LinearLayout
         android:id="@+id/ll_matches_source_footer"
         android:layout_width="match_parent"
@@ -216,16 +90,33 @@
         <Button
             android:id="@+id/btn_matches_source_cancel"
             android:layout_width="wrap_content"
-            android:layout_height="36dp"
+            android:layout_height="40dp"
+            android:layout_marginEnd="8dp"
             android:background="@drawable/bg_button_secondary"
             android:focusable="true"
             android:fontFamily="@font/space_grotesk"
-            android:minWidth="100dp"
+            android:minWidth="92dp"
             android:paddingStart="16dp"
             android:paddingEnd="16dp"
             android:text="@string/gemini_btn_cancel"
             android:textAllCaps="false"
             android:textColor="@color/zen_text_primary"
+            android:textSize="12.5sp"
+            android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btn_matches_source_save"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:background="@drawable/bg_button"
+            android:focusable="true"
+            android:fontFamily="@font/space_grotesk"
+            android:minWidth="96dp"
+            android:paddingStart="18dp"
+            android:paddingEnd="18dp"
+            android:text="@string/action_save"
+            android:textAllCaps="false"
+            android:textColor="@color/zen_bg"
             android:textSize="12.5sp"
             android:textStyle="bold" />
     </LinearLayout>

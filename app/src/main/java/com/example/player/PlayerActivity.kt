@@ -34,6 +34,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -54,6 +55,8 @@ import com.example.ui.util.MobileScreenHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -119,6 +122,11 @@ class PlayerActivity : AppCompatActivity() {
     private var activeExternalSubUrl: String? = null
     private var activeMimeTypeHint: String? = null
     private var externalInspectJob: Job? = null
+    private var vodTokenKeepAliveJob: Job? = null
+    private var vodBufferingStallJob: Job? = null
+    private var vodRecoveryJob: Job? = null
+    private var vodRecoveryAttempts: Int = 0
+    private var vodCanRefreshToken: Boolean = false
     private var activeMatchWatchUrl: String = ""
     private var activeMatchExternalId: String = ""
     private var activeMatchCardId: String = ""
@@ -711,25 +719,11 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             val uiMgr = PlayerUiSettingsManager(applicationContext)
-            val tokenlessEnabled = uiMgr.isTokenlessPlaybackEnabled()
             val tokenHandlingEnabled = uiMgr.isTokenHandlingEnabled()
-            val effectiveVodUri = if (tokenlessEnabled) {
-                Uri.parse(
-                    StalkerPortalClient.toTokenlessPlayUrl(
-                        streamUri.toString(),
-                        preferLiveM3u8 = false
-                    )
-                )
-            } else {
-                streamUri
-            }
-            val effectiveVodHeaders = if (tokenlessEnabled) {
-                headers.filterNot { it.key.equals("Authorization", ignoreCase = true) }
-            } else {
-                headers
-            }
-            activeStreamUri = effectiveVodUri
-            activeHeaders = effectiveVodHeaders
+            val effectiveVodUri = streamUri
+            val effectiveVodHeaders = headers
+            activeStreamUri = streamUri
+            activeHeaders = headers
 
             val controller = prevController ?: run {
                 val hudView = layoutInflater.inflate(R.layout.view_vod_controller, container, false)
@@ -752,15 +746,26 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             val rawStreamStr = effectiveVodUri.toString()
+            val isTv = MobileScreenHelper.isTelevisionDevice(this@PlayerActivity)
             val canRefreshToken = tokenHandlingEnabled &&
                 (activeStalkerContext != null || StalkerPortalClient.isPlayPhpEndpoint(rawStreamStr))
+            vodCanRefreshToken = canRefreshToken
+            vodRecoveryAttempts = 0
             val engine = VodExoPlayerEngine(
                 context = this,
                 extraHeaders = effectiveVodHeaders,
                 liveCueBuffer = sharedLiveCueBuffer,
                 initialStreamUri = effectiveVodUri,
-                tokenRefresher = if (canRefreshToken) {
-                    { failedUri, _ -> refreshVodTokenSync(failedUri.toString()) }
+                isTvDevice = isTv,
+                smartTokenRefresher = if (canRefreshToken) {
+                    { failedUri, _, forceSession ->
+                        refreshVodTokenSync(failedUri.toString(), forceSessionRefresh = forceSession)
+                    }
+                } else {
+                    null
+                },
+                onRawPlayerError = if (canRefreshToken) {
+                    { error -> scheduleVodErrorRecovery(error) }
                 } else {
                     null
                 }
@@ -774,12 +779,28 @@ class PlayerActivity : AppCompatActivity() {
                         currentVideoWidth = videoSize.width
                         currentVideoHeight = videoSize.height
                         currentPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
-                        if (!MobileScreenHelper.isTelevisionDevice(this@PlayerActivity)) {
+                        if (!isTv) {
                             vodPlayerView?.apply {
                                 setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
                                 requestLayout()
                             }
                         }
+                    }
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    when (playbackState) {
+                        Player.STATE_READY -> {
+                            vodBufferingStallJob?.cancel()
+                            vodBufferingStallJob = null
+                            vodRecoveryAttempts = 0
+                        }
+                        Player.STATE_BUFFERING -> {
+                            if (canRefreshToken && exoPlayer.playWhenReady) {
+                                scheduleVodBufferingStallRefresh(engine, exoPlayer)
+                            }
+                        }
+                        else -> Unit
                     }
                 }
             })
@@ -790,16 +811,160 @@ class PlayerActivity : AppCompatActivity() {
 
             val mediaItem = engine.buildMediaItem(effectiveVodUri, activeExternalSubUrl, activeMimeTypeHint)
             engine.playStream(mediaItem, startPositionMs)
+            if (canRefreshToken) {
+                startVodTokenKeepAliveLoop()
+            }
         } catch (_: Throwable) {
             // Silently ignored — no error popups or crashes
         }
     }
 
     /**
-     * Synchronously refreshes an expiring Stalker/play.php VOD URL on Media3's background loader
-     * thread without touching UI, codecs, or active playback state.
+     * Periodically sends MAG watchdog heartbeats in the background so Stalker/Ministra portals
+     * keep the VOD session & play_token alive continuously while watching or paused.
      */
-    private fun refreshVodTokenSync(staleUrl: String): Pair<Uri, Map<String, String>>? {
+    private fun startVodTokenKeepAliveLoop() {
+        vodTokenKeepAliveJob?.cancel()
+        if (!vodCanRefreshToken || activeStalkerContext == null) return
+        vodTokenKeepAliveJob = lifecycleScope.launch(Dispatchers.IO) {
+            while (isActive && isVodPlayback && !isFinishing && !isDestroyed) {
+                val ctx = activeStalkerContext ?: break
+                val intervalMs = (ctx.watchdogTimeoutSec.coerceIn(15, 25)) * 1000L
+                delay(intervalMs)
+                if (!isActive || !isVodPlayback || isFinishing || isDestroyed) break
+                runCatching {
+                    val db = ZenDatabaseHelper.getInstance(applicationContext)
+                    val portal = db.getStalkerPortalById(ctx.portalId) ?: ctx.toPortal()
+                    val previousToken = portal.lastToken
+                    val updated = stalkerPortalClient.sendWatchdogHeartbeat(
+                        portal = portal,
+                        curPlayType = 2
+                    ) { hs ->
+                        db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                    }
+                    if (updated.lastToken != previousToken) {
+                        activeStalkerContext = ctx.copy(
+                            endpointUrl = updated.endpointUrl,
+                            lastToken = updated.lastToken,
+                            watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updated.id),
+                            stbModel = updated.stbModel
+                        )
+                        // Portal rotated/re-authed session — silently revive the VOD token before user seeks.
+                        val stale = activeStreamUri?.toString().orEmpty()
+                        val refreshed = refreshVodTokenSync(stale, forceSessionRefresh = false)
+                        if (refreshed != null) {
+                            vodEngine?.tokenState?.updateFromExternalRefresh(refreshed.first, refreshed.second)
+                        }
+                    }
+                }.onFailure {
+                    // Heartbeat failed — attempt background token revival without disrupting playback.
+                    runCatching {
+                        val stale = activeStreamUri?.toString().orEmpty()
+                        val refreshed = refreshVodTokenSync(stale, forceSessionRefresh = false)
+                        if (refreshed != null) {
+                            vodEngine?.tokenState?.updateFromExternalRefresh(refreshed.first, refreshed.second)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Detects when seeking to an unbuffered part stalls in STATE_BUFFERING (e.g. dead token
+     * silently hanging or returning stalled bytes) and silently refreshes the token in background.
+     */
+    private fun scheduleVodBufferingStallRefresh(engine: VodExoPlayerEngine, exoPlayer: Player) {
+        vodBufferingStallJob?.cancel()
+        vodBufferingStallJob = lifecycleScope.launch {
+            delay(VOD_STALL_SOFT_REFRESH_MS)
+            if (!isActive || vodEngine !== engine || isFinishing || isDestroyed) return@launch
+            if (exoPlayer.playbackState != Player.STATE_BUFFERING || !exoPlayer.playWhenReady) return@launch
+
+            val tState = engine.tokenState
+            if (tState != null) {
+                val gen = tState.tokenGeneration
+                withContext(Dispatchers.IO) {
+                    tState.refreshToken(failedGen = gen, forceSessionRefresh = false)
+                }
+            }
+
+            delay(VOD_STALL_HARD_RECOVERY_MS - VOD_STALL_SOFT_REFRESH_MS)
+            if (!isActive || vodEngine !== engine || isFinishing || isDestroyed) return@launch
+            if (exoPlayer.playbackState != Player.STATE_BUFFERING || !exoPlayer.playWhenReady) return@launch
+
+            val staleUrl = activeStreamUri?.toString().orEmpty()
+            val resumePos = (vodUiController?.getPendingSeekTargetMs() ?: exoPlayer.currentPosition).coerceAtLeast(0L)
+            val wasPlaying = exoPlayer.playWhenReady
+            val fresh = withContext(Dispatchers.IO) {
+                refreshVodTokenSync(staleUrl, forceSessionRefresh = true)
+            }
+            if (fresh != null && isActive && vodEngine === engine && !isFinishing && !isDestroyed) {
+                engine.resumeWithFreshToken(
+                    freshUri = fresh.first,
+                    freshHeaders = fresh.second,
+                    resumePositionMs = resumePos,
+                    playWhenReady = wasPlaying,
+                    externalSubtitleUrl = activeExternalSubUrl,
+                    mimeTypeHint = activeMimeTypeHint
+                )
+            }
+        }
+    }
+
+    /**
+     * Transparent background recovery if Media3 surfaces a terminal error after exhausting
+     * in-flight DataSource token retries (e.g. dead token during an unbuffered seek).
+     */
+    private fun scheduleVodErrorRecovery(error: PlaybackException) {
+        val engine = vodEngine ?: return
+        val exo = engine.player ?: return
+        if (!vodCanRefreshToken || isFinishing || isDestroyed) return
+        if (vodRecoveryAttempts >= MAX_VOD_RECOVERY_ATTEMPTS) {
+            vodUiController?.showErrorDialog(VodExoPlayerEngine.buildFriendlyErrorMessage(error))
+            return
+        }
+        val attempt = vodRecoveryAttempts++
+        val resumePos = (vodUiController?.getPendingSeekTargetMs() ?: exo.currentPosition).coerceAtLeast(0L)
+        val wasPlaying = exo.playWhenReady
+        val staleUrl = activeStreamUri?.toString().orEmpty()
+
+        vodRecoveryJob?.cancel()
+        vodRecoveryJob = lifecycleScope.launch {
+            val backoffMs = VOD_RECOVERY_BACKOFF_MS.getOrElse(attempt) { 1_500L }
+            if (backoffMs > 0L) delay(backoffMs)
+            if (!isActive || vodEngine !== engine || isFinishing || isDestroyed) return@launch
+
+            val fresh = withContext(Dispatchers.IO) {
+                refreshVodTokenSync(staleUrl, forceSessionRefresh = attempt >= 1)
+            }
+            if (fresh != null && isActive && vodEngine === engine && !isFinishing && !isDestroyed) {
+                engine.resumeWithFreshToken(
+                    freshUri = fresh.first,
+                    freshHeaders = fresh.second,
+                    resumePositionMs = resumePos,
+                    playWhenReady = wasPlaying,
+                    externalSubtitleUrl = activeExternalSubUrl,
+                    mimeTypeHint = activeMimeTypeHint
+                )
+            } else if (isActive && vodEngine === engine && attempt >= MAX_VOD_RECOVERY_ATTEMPTS - 1) {
+                vodUiController?.showErrorDialog(VodExoPlayerEngine.buildFriendlyErrorMessage(error))
+            }
+        }
+    }
+
+    /**
+     * Synchronously refreshes or revives an expiring Stalker/play.php VOD URL on a background thread
+     * without touching UI, codecs, or active playback state.
+     *
+     * When [forceSessionRefresh] is false, calls `create_link` fast without rejecting the same token
+     * string (many Stalker portals revive the exact same `play_token` when `create_link` is re-called).
+     * When [forceSessionRefresh] is true (or the fast call returned empty), forces a fresh handshake.
+     */
+    private fun refreshVodTokenSync(
+        staleUrl: String,
+        forceSessionRefresh: Boolean = false
+    ): Pair<Uri, Map<String, String>>? {
         return runCatching {
             val db = ZenDatabaseHelper.getInstance(applicationContext)
             val currentCtx = activeStalkerContext
@@ -809,13 +974,15 @@ class PlayerActivity : AppCompatActivity() {
                 var (updatedPortal, freshUrl) = stalkerPortalClient.resolvePlaybackUrl(
                     portal = latestPortal,
                     item = item,
-                    forceSessionRefresh = false,
-                    avoidStaleUrl = staleUrl,
+                    forceSessionRefresh = forceSessionRefresh,
+                    avoidStaleUrl = if (forceSessionRefresh) staleUrl else null,
                     preferLiveM3u8 = false
                 ) { hs ->
                     db.updateStalkerPortalSession(latestPortal.id, hs.endpointUrl, hs.token, hs.stbModel)
                 }
-                if (freshUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(freshUrl)) {
+                if (!forceSessionRefresh &&
+                    (freshUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(freshUrl))
+                ) {
                     val retryPair = stalkerPortalClient.resolvePlaybackUrl(
                         portal = updatedPortal,
                         item = item,
@@ -886,6 +1053,12 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun releaseActiveVodEngineOnly(container: FrameLayout, keepUiController: Boolean) {
+        vodTokenKeepAliveJob?.cancel()
+        vodTokenKeepAliveJob = null
+        vodBufferingStallJob?.cancel()
+        vodBufferingStallJob = null
+        vodRecoveryJob?.cancel()
+        vodRecoveryJob = null
         if (!keepUiController) {
             vodUiController?.release()
             vodUiController = null
@@ -939,30 +1112,11 @@ class PlayerActivity : AppCompatActivity() {
             val initialCookies = StalkerPortalClient.getSessionCookiesForHost(portalHost)
 
             val uiSettingsMgr = PlayerUiSettingsManager(applicationContext)
-            val tokenlessEnabled = uiSettingsMgr.isTokenlessPlaybackEnabled()
             val tokenHandlingEnabled = uiSettingsMgr.isTokenHandlingEnabled()
-            val effectiveLiveUri = if (tokenlessEnabled) {
-                Uri.parse(
-                    StalkerPortalClient.toTokenlessPlayUrl(
-                        streamUri.toString(),
-                        mediaType = com.example.data.stalker.StalkerMediaType.ITV,
-                        preferLiveM3u8 = forceLiveM3u8Playback || uiSettingsMgr.isFullHlsModeEnabled()
-                    )
-                )
-            } else {
-                streamUri
-            }
-            val effectiveLiveHeaders = if (tokenlessEnabled) {
-                headers.filterNot { it.key.equals("Authorization", ignoreCase = true) }
-            } else {
-                headers
-            }
-            activeStreamUri = effectiveLiveUri
-            activeHeaders = effectiveLiveHeaders
-            if (tokenlessEnabled) {
-                fallbackLiveTsUrl = null
-                activeUpstreamUrl = effectiveLiveUri.toString()
-            }
+            val effectiveLiveUri = streamUri
+            val effectiveLiveHeaders = headers
+            activeStreamUri = streamUri
+            activeHeaders = headers
             val effectiveEngineSettings = if (tokenHandlingEnabled) {
                 settings
             } else {
@@ -1664,6 +1818,9 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (isVodPlayback && vodCanRefreshToken && vodEngine != null && vodTokenKeepAliveJob?.isActive != true) {
+            startVodTokenKeepAliveLoop()
+        }
     }
 
     override fun onResume() {
@@ -1685,6 +1842,10 @@ class PlayerActivity : AppCompatActivity() {
         super.onStop()
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
         if (!inPip) {
+            vodTokenKeepAliveJob?.cancel()
+            vodTokenKeepAliveJob = null
+            vodBufferingStallJob?.cancel()
+            vodBufferingStallJob = null
             if (isFinishing || isMatchPlayback) {
                 releaseAllPlayers()
                 if (isMatchPlayback && !isFinishing) {
@@ -1706,6 +1867,12 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun releaseAllPlayers() {
         mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
+        vodTokenKeepAliveJob?.cancel()
+        vodTokenKeepAliveJob = null
+        vodBufferingStallJob?.cancel()
+        vodBufferingStallJob = null
+        vodRecoveryJob?.cancel()
+        vodRecoveryJob = null
         matchResolveJob?.cancel()
         matchResolveJob = null
         matchHdExpandJob?.cancel()
@@ -1754,6 +1921,10 @@ class PlayerActivity : AppCompatActivity() {
 
     companion object {
         const val CHANNEL_OPEN_TIMEOUT_MS = 15_000L
+        private const val VOD_STALL_SOFT_REFRESH_MS = 3_500L
+        private const val VOD_STALL_HARD_RECOVERY_MS = 8_500L
+        private const val MAX_VOD_RECOVERY_ATTEMPTS = 5
+        private val VOD_RECOVERY_BACKOFF_MS = longArrayOf(0L, 300L, 700L, 1_500L, 2_500L)
         const val EXTRA_CHANNEL_OPEN_DEADLINE_ELAPSED_MS = "extra_channel_open_deadline_elapsed_ms"
         const val EXTRA_IS_VOD = "extra_is_vod"
         const val EXTRA_TITLE = "extra_title"

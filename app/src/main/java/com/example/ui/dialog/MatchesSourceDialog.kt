@@ -22,41 +22,57 @@ import com.example.ui.util.FocusUtils
 import com.example.ui.util.ZenMotion
 
 /**
- * Obsidian Gold Settings dialog aligned with [ZenDialogSpec] for switching Matches Source
- * between Default and beIN Sports, plus Favorites category selection without overflowing
- * compact mobile landscape viewports.
+ * Obsidian Gold Settings dialog for selecting one or more Favorite categories used to map
+ * direct beIN SPORTS Live EPG matches to all matching channel servers across categories.
  */
 class MatchesSourceDialog(
     private val context: Context,
-    private val currentMode: MatchSourceMode,
-    private val currentBeinCategoryId: String,
+    private val currentBeinCategoryIds: List<String>,
     private val favoriteCategories: List<BeinFavoriteCategoryOption>,
-    private val onSourceSaved: (mode: MatchSourceMode, selectedCategory: BeinFavoriteCategoryOption?) -> Unit,
+    private val onCategoriesSaved: (selectedCategories: List<BeinFavoriteCategoryOption>) -> Unit,
     private val onCancelled: () -> Unit = {}
 ) {
+    /**
+     * Convenience constructor preserving compatibility with callers that pass a single ID
+     * and receive `(MatchSourceMode, selectedCategory)`.
+     */
+    constructor(
+        context: Context,
+        currentMode: MatchSourceMode,
+        currentBeinCategoryId: String,
+        favoriteCategories: List<BeinFavoriteCategoryOption>,
+        onSourceSaved: (mode: MatchSourceMode, selectedCategory: BeinFavoriteCategoryOption?) -> Unit,
+        onCancelled: () -> Unit = {}
+    ) : this(
+        context = context,
+        currentBeinCategoryIds = if (currentBeinCategoryId.isNotBlank()) listOf(currentBeinCategoryId) else emptyList(),
+        favoriteCategories = favoriteCategories,
+        onCategoriesSaved = { selected ->
+            onSourceSaved(MatchSourceMode.BEIN_SPORTS_AR, selected.firstOrNull())
+        },
+        onCancelled = onCancelled
+    )
+
     private val dialog: Dialog = Dialog(context, R.style.Theme_ZenTV_SheetDialog)
 
     private val rootView: View
     private val tvTitle: TextView
-    private val grid: LinearLayout
-    private val cardDefault: LinearLayout
-    private val cardBein: LinearLayout
-    private val ivDefaultIcon: ImageView
-    private val tvDefaultLabel: TextView
-    private val tvDefaultSubtitle: TextView
-    private val ivBeinIcon: ImageView
-    private val tvBeinLabel: TextView
-    private val tvBeinSubtitle: TextView
     private val llBeinCategorySection: LinearLayout
     private val tvBeinCategoryHeader: TextView
+    private val tvSelectedCount: TextView
     private val rvBeinCategories: RecyclerView
     private val tvEmptyCategories: TextView
     private val footerRow: LinearLayout
     private val btnCancel: Button
+    private val btnSave: Button
 
-    private var activeTabMode: MatchSourceMode = currentMode
-    private var lastTopCardId: Int =
-        if (currentMode == MatchSourceMode.BEIN_SPORTS_AR) R.id.card_source_bein else R.id.card_source_default
+    private val selectedIds: LinkedHashSet<String> = linkedSetOf<String>().apply {
+        val validIds = favoriteCategories.mapTo(hashSetOf()) { it.id }
+        for (id in currentBeinCategoryIds) {
+            if (id in validIds) add(id)
+        }
+    }
+    private val optionAdapter: CategoryOptionAdapter
     private var saved = false
 
     init {
@@ -65,222 +81,157 @@ class MatchesSourceDialog(
         dialog.setContentView(view)
 
         tvTitle = view.findViewById(R.id.tv_matches_source_dialog_title)
-        grid = view.findViewById(R.id.ll_matches_source_grid)
-        cardDefault = view.findViewById(R.id.card_source_default)
-        cardBein = view.findViewById(R.id.card_source_bein)
-        ivDefaultIcon = view.findViewById(R.id.iv_source_default_icon)
-        tvDefaultLabel = view.findViewById(R.id.tv_source_default_label)
-        tvDefaultSubtitle = view.findViewById(R.id.tv_source_default_subtitle)
-        ivBeinIcon = view.findViewById(R.id.iv_source_bein_icon)
-        tvBeinLabel = view.findViewById(R.id.tv_source_bein_label)
-        tvBeinSubtitle = view.findViewById(R.id.tv_source_bein_subtitle)
         llBeinCategorySection = view.findViewById(R.id.ll_bein_category_section)
         tvBeinCategoryHeader = view.findViewById(R.id.tv_bein_category_header)
+        tvSelectedCount = view.findViewById(R.id.tv_bein_selected_count)
         rvBeinCategories = view.findViewById(R.id.rv_bein_categories)
         tvEmptyCategories = view.findViewById(R.id.tv_bein_categories_empty)
         footerRow = view.findViewById(R.id.ll_matches_source_footer)
         btnCancel = view.findViewById(R.id.btn_matches_source_cancel)
+        btnSave = view.findViewById(R.id.btn_matches_source_save)
 
         applySpec()
 
-        FocusUtils.applyFocusHighlight(cardDefault, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(cardDefault, pressScale = 0.97f)
-        FocusUtils.applyDpadPressFeedback(cardDefault, pressFactor = 0.97f)
-        FocusUtils.applyFocusHighlight(cardBein, scale = 1.0f, elevationDp = 0f)
-        FocusUtils.applyPressFeedback(cardBein, pressScale = 0.97f)
-        FocusUtils.applyDpadPressFeedback(cardBein, pressFactor = 0.97f)
         FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnCancel, pressScale = 0.96f)
         FocusUtils.applyDpadPressFeedback(btnCancel, pressFactor = 0.96f)
+        FocusUtils.applyFocusHighlight(btnSave, scale = 1.0f, elevationDp = 0f)
+        FocusUtils.applyPressFeedback(btnSave, pressScale = 0.96f)
+        FocusUtils.applyDpadPressFeedback(btnSave, pressFactor = 0.96f)
 
-        // Prevent D-pad focus from ever landing on the RecyclerView container itself
         rvBeinCategories.isFocusable = false
         rvBeinCategories.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         rvBeinCategories.layoutManager = LinearLayoutManager(context)
         rvBeinCategories.itemAnimator = null
         ZenMotion.attachSmoothScrollPhysics(rvBeinCategories)
-        rvBeinCategories.adapter = CategoryOptionAdapter(
+
+        optionAdapter = CategoryOptionAdapter(
             options = favoriteCategories,
-            selectedId = currentBeinCategoryId,
-            onPick = { option ->
-                if (saved) return@CategoryOptionAdapter
-                saved = true
-                dialog.dismiss()
-                onSourceSaved(MatchSourceMode.BEIN_SPORTS_AR, option)
+            onToggle = { option, pos ->
+                if (selectedIds.contains(option.id)) {
+                    selectedIds.remove(option.id)
+                } else {
+                    selectedIds.add(option.id)
+                }
+                optionAdapter.notifyItemChanged(pos)
+                renderSelectedCount()
             }
         )
-
-        cardDefault.setOnClickListener {
-            if (saved) return@setOnClickListener
-            saved = true
-            dialog.dismiss()
-            onSourceSaved(MatchSourceMode.DEFAULT, null)
-        }
-
-        cardBein.setOnClickListener {
-            activeTabMode = MatchSourceMode.BEIN_SPORTS_AR
-            lastTopCardId = R.id.card_source_bein
-            renderModeSelection()
-            if (dialog.isShowing) {
-                updateDialogWindowBounds()
-            }
-            if (favoriteCategories.isNotEmpty()) {
-                rvBeinCategories.post { focusSelectedOrFirstCategory() }
-            }
-        }
+        rvBeinCategories.adapter = optionAdapter
 
         btnCancel.setOnClickListener { dialog.dismiss() }
-
-        cardDefault.setOnFocusChangeListener { _, hasFocus ->
-            if (hasFocus) lastTopCardId = R.id.card_source_default
+        btnSave.setOnClickListener {
+            if (saved) return@setOnClickListener
+            saved = true
+            val chosen = favoriteCategories.filter { it.id in selectedIds }
+            dialog.dismiss()
+            onCategoriesSaved(chosen)
         }
-        cardBein.setOnFocusChangeListener { _, hasFocus ->
-            if (hasFocus) lastTopCardId = R.id.card_source_bein
-        }
 
-        val topCardKeyListener = View.OnKeyListener { v, keyCode, event ->
+        val isRtl = isEffectivelyRtl(view)
+        val footerKeyListener = View.OnKeyListener { v, keyCode, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@OnKeyListener false
             when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    val ordered = orderedTopCards()
-                    val idx = ordered.indexOf(v)
-                    if (idx >= 0) {
-                        val target = if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                            ordered.getOrNull(idx + 1)
-                        } else {
-                            ordered.getOrNull(idx - 1)
-                        }
-                        target?.requestFocus()
-                    }
-                    true
-                }
-                KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    lastTopCardId = v.id
-                    if (activeTabMode == MatchSourceMode.BEIN_SPORTS_AR && favoriteCategories.isNotEmpty()) {
-                        focusSelectedOrFirstCategory()
-                    } else {
-                        btnCancel.requestFocus()
-                    }
-                    true
-                }
-                KeyEvent.KEYCODE_DPAD_UP -> true
-                else -> false
-            }
-        }
-        cardDefault.setOnKeyListener(topCardKeyListener)
-        cardBein.setOnKeyListener(topCardKeyListener)
-
-        btnCancel.setOnKeyListener { _, keyCode, event ->
-            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
-            when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP -> {
-                    if (activeTabMode == MatchSourceMode.BEIN_SPORTS_AR && favoriteCategories.isNotEmpty()) {
+                    if (favoriteCategories.isNotEmpty()) {
                         focusCategoryAt(favoriteCategories.lastIndex)
-                        true
-                    } else {
-                        rootView.findViewById<View>(lastTopCardId)?.requestFocus() == true
                     }
+                    true
                 }
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_DPAD_DOWN -> true
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (isRtl) {
+                        if (v === btnCancel && btnSave.visibility == View.VISIBLE) btnSave.requestFocus()
+                    } else {
+                        if (v === btnSave) btnCancel.requestFocus()
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (isRtl) {
+                        if (v === btnSave) btnCancel.requestFocus()
+                    } else {
+                        if (v === btnCancel && btnSave.visibility == View.VISIBLE) btnSave.requestFocus()
+                    }
+                    true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN -> true
                 else -> false
             }
         }
+        btnCancel.setOnKeyListener(footerKeyListener)
+        btnSave.setOnKeyListener(footerKeyListener)
 
-        if (isEffectivelyRtl(view)) {
-            wireHorizontalCards(left = cardBein, right = cardDefault)
+        if (isRtl) {
+            btnSave.nextFocusRightId = R.id.btn_matches_source_cancel
+            btnSave.nextFocusLeftId = R.id.btn_matches_source_save
+            btnCancel.nextFocusLeftId = R.id.btn_matches_source_save
+            btnCancel.nextFocusRightId = R.id.btn_matches_source_cancel
         } else {
-            wireHorizontalCards(left = cardDefault, right = cardBein)
+            btnCancel.nextFocusRightId = R.id.btn_matches_source_save
+            btnCancel.nextFocusLeftId = R.id.btn_matches_source_cancel
+            btnSave.nextFocusLeftId = R.id.btn_matches_source_cancel
+            btnSave.nextFocusRightId = R.id.btn_matches_source_save
         }
-        grid.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (cardDefault.width > 0 && cardBein.width > 0 && cardDefault.left != cardBein.left) {
-                if (cardBein.left < cardDefault.left) {
-                    wireHorizontalCards(left = cardBein, right = cardDefault)
-                } else {
-                    wireHorizontalCards(left = cardDefault, right = cardBein)
-                }
-            }
-        }
-
-        cardDefault.nextFocusUpId = R.id.card_source_default
-        cardBein.nextFocusUpId = R.id.card_source_bein
-        btnCancel.nextFocusLeftId = R.id.btn_matches_source_cancel
-        btnCancel.nextFocusRightId = R.id.btn_matches_source_cancel
         btnCancel.nextFocusDownId = R.id.btn_matches_source_cancel
+        btnSave.nextFocusDownId = R.id.btn_matches_source_save
 
         dialog.setOnDismissListener {
             if (!saved) onCancelled()
         }
 
-        renderModeSelection()
+        renderContentState()
     }
 
     private fun applySpec() {
         val m = ZenDialogSpec.of(context)
         val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
         val pad = px(m.paddingDp)
-        val ctrlH = px(m.controlHeightDp)
-        val gutter = px(m.gutterDp)
-        val halfGutter = gutter / 2
-        val cardH = px(m.sourceCardHeightDp)
-        val cardPad = px(if (m.isMobileLandscape) 10f else m.sourceCardPadDp)
-        val iconSize = px(m.sourceCardIconSizeDp)
-        val iconPad = px(m.sourceCardIconPadDp)
+        val ctrlH = px(m.controlHeightDp).coerceAtLeast(px(40f))
         val btnMinW = px(m.footerBtnMinWidthDp)
 
         rootView.setPadding(pad, pad, pad, pad)
         tvTitle.textSize = m.formTitleSizeSp
 
-        grid.apply {
-            orientation = if (m.isPortrait) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            isBaselineAligned = false
-            (layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.headerToContentDp)
-        }
-        if (m.isPortrait) {
-            cardDefault.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH)
-            cardBein.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, cardH).apply {
-                topMargin = gutter
-            }
-        } else {
-            cardDefault.layoutParams = LinearLayout.LayoutParams(0, cardH, 1f).apply {
-                marginEnd = halfGutter
-            }
-            cardBein.layoutParams = LinearLayout.LayoutParams(0, cardH, 1f).apply {
-                marginStart = halfGutter
-            }
-        }
-        cardDefault.setPadding(cardPad, cardPad, cardPad, cardPad)
-        cardBein.setPadding(cardPad, cardPad, cardPad, cardPad)
-
-        listOf(R.id.fl_source_default_icon_box, R.id.fl_source_bein_icon_box).forEach { id ->
-            rootView.findViewById<View>(id)?.let { box ->
-                box.layoutParams = box.layoutParams.apply {
-                    width = iconSize
-                    height = iconSize
-                }
-                box.setPadding(iconPad, iconPad, iconPad, iconPad)
-            }
-        }
-
-        val cardTitleSp = if (m.isMobileLandscape) 13.5f else m.sourceCardTitleSizeSp - 0.5f
-        val cardSubSp = if (m.isMobileLandscape) 10.5f else 11f
-        tvDefaultLabel.textSize = cardTitleSp
-        tvBeinLabel.textSize = cardTitleSp
-        tvDefaultSubtitle.textSize = cardSubSp
-        tvBeinSubtitle.textSize = cardSubSp
-
-        (llBeinCategorySection.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.groupGapDp)
+        (llBeinCategorySection.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.headerToContentDp)
         tvBeinCategoryHeader.textSize = m.labelSizeSp
         (rvBeinCategories.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.labelToFieldDp)
         (tvEmptyCategories.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.labelToFieldDp)
 
         (footerRow.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.footerTopGapDp)
-        btnCancel.apply {
-            textSize = m.buttonTextSizeSp
-            minWidth = btnMinW
-            minimumWidth = btnMinW
-            layoutParams = (layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+        listOf(btnCancel, btnSave).forEach { btn ->
+            btn.textSize = m.buttonTextSizeSp
+            btn.minWidth = btnMinW
+            btn.minimumWidth = btnMinW
+            btn.layoutParams = (btn.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
                 height = ctrlH
             }
+        }
+    }
+
+    private fun renderContentState() {
+        if (favoriteCategories.isEmpty()) {
+            rvBeinCategories.visibility = View.GONE
+            tvEmptyCategories.visibility = View.VISIBLE
+            btnSave.visibility = View.GONE
+            tvSelectedCount.visibility = View.GONE
+            btnCancel.nextFocusUpId = R.id.btn_matches_source_cancel
+        } else {
+            rvBeinCategories.visibility = View.VISIBLE
+            tvEmptyCategories.visibility = View.GONE
+            btnSave.visibility = View.VISIBLE
+            btnCancel.nextFocusUpId = View.NO_ID
+            btnSave.nextFocusUpId = View.NO_ID
+            renderSelectedCount()
+        }
+    }
+
+    private fun renderSelectedCount() {
+        val count = selectedIds.size
+        if (count > 0) {
+            tvSelectedCount.visibility = View.VISIBLE
+            tvSelectedCount.text = context.getString(R.string.bein_categories_selected_count, count)
+        } else {
+            tvSelectedCount.visibility = View.GONE
         }
     }
 
@@ -292,9 +243,7 @@ class MatchesSourceDialog(
         val bottomMarginPx = ZenDialogSpec.dp(context, 16f)
         val maxHeight = ((dm.heightPixels * 0.88f).toInt() - bottomMarginPx).coerceAtLeast(1)
 
-        val showList = activeTabMode == MatchSourceMode.BEIN_SPORTS_AR && favoriteCategories.isNotEmpty()
-        if (showList) {
-            // Measure chrome without the RecyclerView so the Cancel button can never overflow off-screen.
+        if (favoriteCategories.isNotEmpty()) {
             rvBeinCategories.visibility = View.GONE
             rootView.measure(
                 View.MeasureSpec.makeMeasureSpec(targetWidth, View.MeasureSpec.EXACTLY),
@@ -303,18 +252,18 @@ class MatchesSourceDialog(
             val chromeHeight = rootView.measuredHeight
             rvBeinCategories.visibility = View.VISIBLE
 
-            val rowApproxPx = ZenDialogSpec.dp(context, 48f)
+            val rowApproxPx = ZenDialogSpec.dp(context, 50f)
             val naturalListCap = minOf(
                 rowApproxPx * favoriteCategories.size.coerceAtLeast(1),
-                ZenDialogSpec.dp(context, if (m.isMobileLandscape) 180f else 260f)
+                ZenDialogSpec.dp(context, if (m.isMobileLandscape) 190f else 310f)
             )
-            val availForList = (maxHeight - chromeHeight).coerceAtLeast(ZenDialogSpec.dp(context, 44f))
-            val rvLp = rvBeinCategories.layoutParams
-            val desiredListHeight = if (favoriteCategories.size <= 2 && rowApproxPx * favoriteCategories.size <= availForList) {
+            val availForList = (maxHeight - chromeHeight).coerceAtLeast(ZenDialogSpec.dp(context, 48f))
+            val desiredListHeight = if (favoriteCategories.size <= 3 && rowApproxPx * favoriteCategories.size <= availForList) {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             } else {
                 minOf(naturalListCap, availForList)
             }
+            val rvLp = rvBeinCategories.layoutParams
             if (rvLp.height != desiredListHeight) {
                 rvLp.height = desiredListHeight
                 rvBeinCategories.layoutParams = rvLp
@@ -340,38 +289,13 @@ class MatchesSourceDialog(
 
     private fun isEffectivelyRtl(view: View = rootView): Boolean {
         val configRtl = view.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
-        return view.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
-            grid.layoutDirection == View.LAYOUT_DIRECTION_RTL ||
-            configRtl
+        return view.layoutDirection == View.LAYOUT_DIRECTION_RTL || configRtl
     }
 
-    private fun orderedTopCards(): List<View> {
-        if (cardDefault.width > 0 && cardBein.width > 0 && cardDefault.left != cardBein.left) {
-            return if (cardBein.left < cardDefault.left) {
-                listOf(cardBein, cardDefault)
-            } else {
-                listOf(cardDefault, cardBein)
-            }
-        }
-        return if (isEffectivelyRtl()) listOf(cardBein, cardDefault) else listOf(cardDefault, cardBein)
-    }
-
-    private fun wireHorizontalCards(left: View, right: View) {
-        left.nextFocusLeftId = left.id
-        left.nextFocusRightId = right.id
-        right.nextFocusLeftId = left.id
-        right.nextFocusRightId = right.id
-    }
-
-    private fun selectedCategoryIndex(): Int {
+    private fun selectedOrFirstCategoryIndex(): Int {
         if (favoriteCategories.isEmpty()) return -1
-        val idx = favoriteCategories.indexOfFirst { it.id == currentBeinCategoryId }
+        val idx = favoriteCategories.indexOfFirst { it.id in selectedIds }
         return if (idx >= 0) idx else 0
-    }
-
-    private fun focusSelectedOrFirstCategory(): Boolean {
-        val idx = selectedCategoryIndex()
-        return if (idx >= 0) focusCategoryAt(idx) else false
     }
 
     private fun focusCategoryAt(index: Int): Boolean {
@@ -388,75 +312,29 @@ class MatchesSourceDialog(
         return true
     }
 
-    private fun renderModeSelection() {
-        val gold = ContextCompat.getColor(context, R.color.zen_gold)
-        val primary = ContextCompat.getColor(context, R.color.zen_text_primary)
-        val secondary = ContextCompat.getColor(context, R.color.zen_text_secondary)
-
-        val isDefault = activeTabMode == MatchSourceMode.DEFAULT
-        cardDefault.isSelected = isDefault
-        ivDefaultIcon.setColorFilter(if (isDefault) gold else secondary)
-        tvDefaultLabel.setText(R.string.match_source_default_name)
-        tvDefaultLabel.setTextColor(if (isDefault) gold else primary)
-        tvDefaultSubtitle.setText(R.string.match_source_default_subtitle)
-
-        val isBein = activeTabMode == MatchSourceMode.BEIN_SPORTS_AR
-        cardBein.isSelected = isBein
-        ivBeinIcon.setColorFilter(if (isBein) gold else secondary)
-        tvBeinLabel.setText(R.string.match_source_bein_name)
-        tvBeinLabel.setTextColor(if (isBein) gold else primary)
-        tvBeinSubtitle.setText(R.string.match_source_bein_subtitle)
-
-        if (isBein) {
-            llBeinCategorySection.visibility = View.VISIBLE
-            if (favoriteCategories.isEmpty()) {
-                rvBeinCategories.visibility = View.GONE
-                tvEmptyCategories.visibility = View.VISIBLE
-                cardDefault.nextFocusDownId = R.id.btn_matches_source_cancel
-                cardBein.nextFocusDownId = R.id.btn_matches_source_cancel
-                btnCancel.nextFocusUpId = lastTopCardId
-            } else {
-                rvBeinCategories.visibility = View.VISIBLE
-                tvEmptyCategories.visibility = View.GONE
-                cardDefault.nextFocusDownId = View.NO_ID
-                cardBein.nextFocusDownId = View.NO_ID
-                btnCancel.nextFocusUpId = View.NO_ID
-            }
-        } else {
-            llBeinCategorySection.visibility = View.GONE
-            cardDefault.nextFocusDownId = R.id.btn_matches_source_cancel
-            cardBein.nextFocusDownId = R.id.btn_matches_source_cancel
-            btnCancel.nextFocusUpId = lastTopCardId
-        }
-    }
+    fun getSelectedIdsForTest(): Set<String> = selectedIds.toSet()
 
     fun isShowing(): Boolean = dialog.isShowing
 
     fun getDialogForTest(): Dialog = dialog
 
-    fun show(focusCategoriesImmediately: Boolean = false) {
-        if (focusCategoriesImmediately) {
-            activeTabMode = MatchSourceMode.BEIN_SPORTS_AR
-            lastTopCardId = R.id.card_source_bein
-            renderModeSelection()
-        }
-        // Size and anchor at bottom before show() so frame 0 glides smoothly with zero resize/jump glitch.
+    fun show(focusCategoriesImmediately: Boolean = true) {
         dialog.create()
         updateDialogWindowBounds()
         dialog.show()
         dialog.window?.let { com.example.ui.util.MobileScreenHelper.applyImmersiveFullscreen(it, context) }
         if (focusCategoriesImmediately && favoriteCategories.isNotEmpty()) {
-            rvBeinCategories.post { focusSelectedOrFirstCategory() }
+            rvBeinCategories.post { focusCategoryAt(selectedOrFirstCategoryIndex()) }
+        } else if (btnSave.visibility == View.VISIBLE) {
+            btnSave.post { btnSave.requestFocus() }
         } else {
-            val initialFocus: View = if (currentMode == MatchSourceMode.BEIN_SPORTS_AR) cardBein else cardDefault
-            initialFocus.post { initialFocus.requestFocus() }
+            btnCancel.post { btnCancel.requestFocus() }
         }
     }
 
     private inner class CategoryOptionAdapter(
         private val options: List<BeinFavoriteCategoryOption>,
-        private val selectedId: String,
-        private val onPick: (BeinFavoriteCategoryOption) -> Unit
+        private val onToggle: (BeinFavoriteCategoryOption, Int) -> Unit
     ) : RecyclerView.Adapter<CategoryOptionAdapter.VH>() {
 
         inner class VH(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -478,7 +356,9 @@ class MatchesSourceDialog(
                 itemView.nextFocusLeftId = itemView.id
                 itemView.nextFocusRightId = itemView.id
                 itemView.setOnClickListener {
-                    boundOpt?.let(onPick)
+                    val pos = bindingAdapterPosition
+                    if (pos == RecyclerView.NO_POSITION) return@setOnClickListener
+                    boundOpt?.let { onToggle(it, pos) }
                 }
                 itemView.setOnKeyListener { _, keyCode, event ->
                     if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
@@ -486,16 +366,12 @@ class MatchesSourceDialog(
                     if (pos == RecyclerView.NO_POSITION) return@setOnKeyListener false
                     when (keyCode) {
                         KeyEvent.KEYCODE_DPAD_UP -> {
-                            if (pos == 0) {
-                                rootView.findViewById<View>(lastTopCardId)?.requestFocus()
-                            } else {
-                                focusCategoryAt(pos - 1)
-                            }
+                            if (pos > 0) focusCategoryAt(pos - 1)
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
                             if (pos >= options.lastIndex) {
-                                btnCancel.requestFocus()
+                                if (btnSave.visibility == View.VISIBLE) btnSave.requestFocus() else btnCancel.requestFocus()
                             } else {
                                 focusCategoryAt(pos + 1)
                             }
@@ -509,12 +385,15 @@ class MatchesSourceDialog(
 
             fun bind(opt: BeinFavoriteCategoryOption, position: Int) {
                 boundOpt = opt
-                val isSelected = opt.id == selectedId
+                val isSelected = opt.id in selectedIds
                 if (lastSelected != isSelected) {
                     lastSelected = isSelected
                     itemView.isSelected = isSelected
                     tvName.setTextColor(if (isSelected) gold else primary)
-                    ivCheck.visibility = if (isSelected) View.VISIBLE else View.GONE
+                    ivCheck.setImageResource(
+                        if (isSelected) R.drawable.ic_check_circle else R.drawable.ic_circle_outline
+                    )
+                    ivCheck.visibility = View.VISIBLE
                 }
                 if (lastTitle != opt.displayTitle) {
                     lastTitle = opt.displayTitle
@@ -524,8 +403,12 @@ class MatchesSourceDialog(
                 if (tvSub.text != subText) {
                     tvSub.text = subText
                 }
-                itemView.nextFocusUpId = if (position == 0) lastTopCardId else View.NO_ID
-                itemView.nextFocusDownId = if (position == options.lastIndex) R.id.btn_matches_source_cancel else View.NO_ID
+                itemView.nextFocusUpId = if (position == 0) itemView.id else View.NO_ID
+                itemView.nextFocusDownId = if (position == options.lastIndex) {
+                    if (btnSave.visibility == View.VISIBLE) R.id.btn_matches_source_save else R.id.btn_matches_source_cancel
+                } else {
+                    View.NO_ID
+                }
             }
         }
 

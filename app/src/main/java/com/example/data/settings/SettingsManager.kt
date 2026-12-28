@@ -37,20 +37,21 @@ enum class StarterTab(val tabIndex: Int) {
 }
 
 enum class MatchSourceMode {
-    DEFAULT,
     BEIN_SPORTS_AR;
 
-    fun getDisplayName(context: Context): String = when (this) {
-        DEFAULT -> context.getString(R.string.match_source_default_name)
-        BEIN_SPORTS_AR -> context.getString(R.string.match_source_bein_name)
-    }
+    fun getDisplayName(context: Context): String =
+        context.getString(R.string.match_source_bein_name)
 
     companion object {
-        fun fromStored(value: String?): MatchSourceMode {
-            return entries.firstOrNull { it.name == value } ?: DEFAULT
-        }
+        fun fromStored(@Suppress("UNUSED_PARAMETER") value: String?): MatchSourceMode =
+            BEIN_SPORTS_AR
     }
 }
+
+data class SavedBeinCategory(
+    val id: String,
+    val name: String
+)
 
 class SettingsManager(private val context: Context) {
 
@@ -65,11 +66,9 @@ class SettingsManager(private val context: Context) {
         private const val KEY_MATCH_SOURCE_MODE = "matches_source_mode"
         private const val KEY_BEIN_FAV_CAT_ID = "bein_fav_category_id"
         private const val KEY_BEIN_FAV_CAT_NAME = "bein_fav_category_name"
-        private const val KEY_BEIN_HIDE_UNMATCHED = "bein_hide_unmatched_matches"
-        private const val KEY_EXPERIMENTAL_BEIN_EPG = "experimental_bein_epg_mode"
+        private const val KEY_BEIN_FAV_CATEGORIES_JSON = "bein_fav_categories_json"
         private const val KEY_FULL_HLS_MODE = "full_hls_mode"
         private const val KEY_STALKERHEK_ENABLED = "stalkerhek_enabled"
-        private const val KEY_TOKENLESS_PLAYBACK = "tokenless_playback_mode"
         const val PACKAGE_BUILT_IN = "zentv_built_in_player"
 
         private val EXT_TS_REGEX = Regex("""([?&])(extension|output|type)=ts(?=&|$|#)""", RegexOption.IGNORE_CASE)
@@ -110,45 +109,97 @@ class SettingsManager(private val context: Context) {
         prefs.edit().putString(KEY_STARTER_TAB, tab.name).commit()
     }
 
-    fun getMatchSourceMode(): MatchSourceMode =
-        MatchSourceMode.fromStored(prefs.getString(KEY_MATCH_SOURCE_MODE, null))
+    fun getMatchSourceMode(): MatchSourceMode = MatchSourceMode.BEIN_SPORTS_AR
 
-    fun setMatchSourceMode(mode: MatchSourceMode) {
-        prefs.edit().putString(KEY_MATCH_SOURCE_MODE, mode.name).apply()
+    fun setMatchSourceMode(@Suppress("UNUSED_PARAMETER") mode: MatchSourceMode) {
+        prefs.edit().putString(KEY_MATCH_SOURCE_MODE, MatchSourceMode.BEIN_SPORTS_AR.name).apply()
     }
 
-    fun getBeinFavoriteCategoryId(): String =
-        prefs.getString(KEY_BEIN_FAV_CAT_ID, "")?.trim().orEmpty()
+    fun getBeinFavoriteCategories(): List<SavedBeinCategory> {
+        val rawJson = prefs.getString(KEY_BEIN_FAV_CATEGORIES_JSON, null)
+        if (!rawJson.isNullOrBlank()) {
+            val parsed = runCatching {
+                val arr = org.json.JSONArray(rawJson)
+                val out = ArrayList<SavedBeinCategory>(arr.length())
+                val seen = HashSet<String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val name = obj.optString("name", "").trim()
+                    if (id.isNotEmpty() && seen.add(id)) {
+                        out.add(SavedBeinCategory(id, name))
+                    }
+                }
+                out
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        // Migrate legacy single category selection transparently.
+        val legacyId = prefs.getString(KEY_BEIN_FAV_CAT_ID, "")?.trim().orEmpty()
+        if (legacyId.isNotEmpty()) {
+            val legacyName = prefs.getString(KEY_BEIN_FAV_CAT_NAME, "")?.trim().orEmpty()
+            return listOf(SavedBeinCategory(legacyId, legacyName))
+        }
+        return emptyList()
+    }
 
-    fun getBeinFavoriteCategoryName(): String =
-        prefs.getString(KEY_BEIN_FAV_CAT_NAME, "")?.trim().orEmpty()
+    fun getBeinFavoriteCategoryIds(): List<String> =
+        getBeinFavoriteCategories().map { it.id }
+
+    fun getBeinFavoriteCategoryId(): String =
+        getBeinFavoriteCategories().firstOrNull()?.id.orEmpty()
+
+    fun getBeinFavoriteCategoryName(): String {
+        val cats = getBeinFavoriteCategories()
+        return when {
+            cats.isEmpty() -> ""
+            cats.size == 1 -> cats.first().name
+            else -> "${cats.size} categories"
+        }
+    }
+
+    fun setBeinFavoriteCategories(categories: List<SavedBeinCategory>) {
+        val seen = HashSet<String>()
+        val clean = categories.mapNotNull { cat ->
+            val id = cat.id.trim()
+            if (id.isEmpty() || !seen.add(id)) null else SavedBeinCategory(id, cat.name.trim())
+        }
+        val arr = org.json.JSONArray()
+        for (cat in clean) {
+            arr.put(
+                org.json.JSONObject()
+                    .put("id", cat.id)
+                    .put("name", cat.name)
+            )
+        }
+        val editor = prefs.edit()
+            .putString(KEY_BEIN_FAV_CATEGORIES_JSON, arr.toString())
+        val first = clean.firstOrNull()
+        if (first != null) {
+            editor.putString(KEY_BEIN_FAV_CAT_ID, first.id)
+            editor.putString(KEY_BEIN_FAV_CAT_NAME, first.name)
+        } else {
+            editor.remove(KEY_BEIN_FAV_CAT_ID)
+            editor.remove(KEY_BEIN_FAV_CAT_NAME)
+        }
+        editor.apply()
+    }
 
     fun setBeinFavoriteCategory(categoryId: String, categoryName: String) {
-        prefs.edit()
-            .putString(KEY_BEIN_FAV_CAT_ID, categoryId.trim())
-            .putString(KEY_BEIN_FAV_CAT_NAME, categoryName.trim())
-            .apply()
+        val id = categoryId.trim()
+        if (id.isEmpty()) {
+            clearBeinFavoriteCategory()
+        } else {
+            setBeinFavoriteCategories(listOf(SavedBeinCategory(id, categoryName.trim())))
+        }
     }
 
     fun clearBeinFavoriteCategory() {
         prefs.edit()
             .remove(KEY_BEIN_FAV_CAT_ID)
             .remove(KEY_BEIN_FAV_CAT_NAME)
+            .remove(KEY_BEIN_FAV_CATEGORIES_JSON)
             .apply()
-    }
-
-    fun isHideUnmatchedBeinMatchesEnabled(): Boolean =
-        prefs.getBoolean(KEY_BEIN_HIDE_UNMATCHED, false)
-
-    fun setHideUnmatchedBeinMatchesEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_BEIN_HIDE_UNMATCHED, enabled).apply()
-    }
-
-    fun isExperimentalBeinEpgEnabled(): Boolean =
-        prefs.getBoolean(KEY_EXPERIMENTAL_BEIN_EPG, false)
-
-    fun setExperimentalBeinEpgEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_EXPERIMENTAL_BEIN_EPG, enabled).apply()
     }
 
     fun isFullHlsModeEnabled(): Boolean = prefs.getBoolean(KEY_FULL_HLS_MODE, true)
@@ -157,38 +208,18 @@ class SettingsManager(private val context: Context) {
         prefs.edit().putBoolean(KEY_FULL_HLS_MODE, enabled).apply()
     }
 
-    fun isStalkerhekEnabled(): Boolean =
-        !isTokenlessPlaybackEnabled() && prefs.getBoolean(KEY_STALKERHEK_ENABLED, true)
+    fun isStalkerhekEnabled(): Boolean = prefs.getBoolean(KEY_STALKERHEK_ENABLED, true)
 
     fun setStalkerhekEnabled(enabled: Boolean) {
-        val editor = prefs.edit().putBoolean(KEY_STALKERHEK_ENABLED, enabled)
-        if (enabled && isTokenlessPlaybackEnabled()) {
-            editor.putBoolean(KEY_TOKENLESS_PLAYBACK, false)
-        }
-        editor.apply()
+        prefs.edit().putBoolean(KEY_STALKERHEK_ENABLED, enabled).apply()
         com.example.player.StalkerHlsProxyManager.setEnabled(context, enabled)
-    }
-
-    fun isTokenlessPlaybackEnabled(): Boolean = prefs.getBoolean(KEY_TOKENLESS_PLAYBACK, false)
-
-    fun setTokenlessPlaybackEnabled(enabled: Boolean) {
-        val editor = prefs.edit().putBoolean(KEY_TOKENLESS_PLAYBACK, enabled)
-        if (enabled) {
-            editor.putBoolean(KEY_STALKERHEK_ENABLED, false)
-        }
-        editor.apply()
-        if (enabled) {
-            com.example.player.StalkerHlsProxyManager.setEnabled(context, false)
-        }
     }
 
     /**
      * Central gate for all token refresh, proxy, and session-auth playback systems across
-     * Live TV, Movies, and Shows. Turning off Stalkerhek OR enabling Tokenless playback
-     * disables all of them cleanly.
+     * Live TV, Movies, and Shows.
      */
-    fun isTokenHandlingEnabled(): Boolean =
-        !isTokenlessPlaybackEnabled() && prefs.getBoolean(KEY_STALKERHEK_ENABLED, true)
+    fun isTokenHandlingEnabled(): Boolean = prefs.getBoolean(KEY_STALKERHEK_ENABLED, true)
 
     fun applyLiveM3u8Preference(url: String, isVod: Boolean, forceM3u8: Boolean = false): String {
         val shouldPreferHls = forceM3u8 || isFullHlsModeEnabled()
@@ -355,22 +386,8 @@ class SettingsManager(private val context: Context) {
     ): Intent? {
         val cleanUrl = streamUrl.replace("\r", "").replace("\n", "").trim().replace(" ", "%20")
         if (cleanUrl.isEmpty()) return null
-        val tokenlessEnabled = isTokenlessPlaybackEnabled()
         val effectiveForceHls = !isVod && (forceLiveM3u8 || isFullHlsModeEnabled())
-        val baseEffectiveUrl = if (tokenlessEnabled) {
-            com.example.data.stalker.StalkerPortalClient.toTokenlessPlayUrl(
-                url = cleanUrl,
-                mediaType = if (isVod) null else com.example.data.stalker.StalkerMediaType.ITV,
-                preferLiveM3u8 = effectiveForceHls
-            )
-        } else {
-            cleanUrl
-        }
-        val effectiveUrl = if (tokenlessEnabled && com.example.data.stalker.StalkerPortalClient.isPlayPhpEndpoint(baseEffectiveUrl)) {
-            baseEffectiveUrl
-        } else {
-            applyLiveM3u8Preference(baseEffectiveUrl, isVod, forceM3u8 = effectiveForceHls)
-        }
+        val effectiveUrl = applyLiveM3u8Preference(cleanUrl, isVod, forceM3u8 = effectiveForceHls)
         val uri = try {
             Uri.parse(effectiveUrl)
         } catch (_: Exception) {
@@ -379,25 +396,18 @@ class SettingsManager(private val context: Context) {
         val scheme = uri.scheme?.lowercase()
         if (scheme.isNullOrBlank()) return null
 
-        val cleanFallbackTs = if (tokenlessEnabled) {
-            null
-        } else {
-            fallbackTsUrl?.trim()
-                ?.takeIf { !isVod && it.isNotEmpty() && it != effectiveUrl }
-                ?: if (!isVod && effectiveUrl != cleanUrl && !com.example.player.LiveHlsUrlResolver.isLocalProxyUrl(cleanUrl)) {
-                    cleanUrl
-                } else {
-                    null
-                }
-        }
+        val cleanFallbackTs = fallbackTsUrl?.trim()
+            ?.takeIf { !isVod && it.isNotEmpty() && it != effectiveUrl }
+            ?: if (!isVod && effectiveUrl != cleanUrl && !com.example.player.LiveHlsUrlResolver.isLocalProxyUrl(cleanUrl)) {
+                cleanUrl
+            } else {
+                null
+            }
 
         val cleanHeaders = LinkedHashMap<String, String>(headers.size)
         for ((k, v) in headers) {
             val cleanK = k.trim().filter { it.code in 33..126 && it != ':' }
             val cleanV = v.filter { it.code in 32..126 }.trim()
-            if (tokenlessEnabled && cleanK.equals("Authorization", ignoreCase = true)) {
-                continue
-            }
             if (cleanK.isNotEmpty() && cleanV.isNotEmpty()) {
                 cleanHeaders[cleanK] = cleanV
             }

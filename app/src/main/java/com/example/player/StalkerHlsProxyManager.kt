@@ -71,10 +71,6 @@ object StalkerHlsProxyManager {
     fun isNativeEngineInitialized(): Boolean = nativeInitialized
 
     fun isEnabled(context: Context): Boolean {
-        val tokenless = runCatching {
-            com.example.data.settings.SettingsManager(context.applicationContext).isTokenlessPlaybackEnabled()
-        }.getOrDefault(false)
-        if (tokenless) return false
         val cached = enabledState
         if (cached != null) return cached
         return runCatching {

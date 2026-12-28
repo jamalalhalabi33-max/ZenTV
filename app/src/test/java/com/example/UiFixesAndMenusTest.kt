@@ -78,12 +78,12 @@ class UiFixesAndMenusTest {
     }
 
     @Test
-    fun `bein Sports naming removes ALL CAPS and 1-9 and Settings row hides selected category name`() {
+    fun `bein Sports naming removes ALL CAPS and 1-9 and Settings row shows selected category summary`() {
         val context = themedContext()
         assertEquals("beIN Sports", context.getString(R.string.match_source_bein_name))
         assertEquals("beIN Sports Schedule", context.getString(R.string.match_source_bein_subtitle))
-        assertFalse(context.getString(R.string.bein_pick_category_header).contains("1–9"))
-        assertFalse(context.getString(R.string.bein_pick_category_header).contains("1-9"))
+        assertFalse(context.getString(R.string.bein_pick_categories_header).contains("1–9"))
+        assertFalse(context.getString(R.string.bein_pick_categories_header).contains("1-9"))
 
         val settings = SettingsManager(context)
         val adapter = PlayerAdapter(onPlayerSelected = {})
@@ -94,8 +94,7 @@ class UiFixesAndMenusTest {
             matchSourceMode = MatchSourceMode.BEIN_SPORTS_AR,
             beinCategoryName = "beIN Sports 2",
             fullHlsModeEnabled = true,
-            stalkerhekEnabled = true,
-            tokenlessPlaybackEnabled = false
+            stalkerhekEnabled = true
         )
 
         val rv = RecyclerView(context).apply {
@@ -112,22 +111,21 @@ class UiFixesAndMenusTest {
         val matchRow = rv.findViewWithTag<View>(PlayerAdapter.TAG_MATCH_SOURCE)
         assertNotNull(matchRow)
         val tvValue = matchRow.findViewById<TextView>(R.id.tv_player_selected)
-        assertEquals("beIN Sports", tvValue.text.toString())
+        assertEquals("beIN Sports 2", tvValue.text.toString())
     }
 
     @Test
     @Config(sdk = [36], qualifiers = "w800dp-h360dp-land-hdpi")
-    fun `MatchesSourceDialog keeps Cancel button visible without overflow in mobile landscape with many categories`() {
+    fun `MatchesSourceDialog keeps Cancel and Save buttons visible without overflow in mobile landscape with many categories`() {
         val context = themedContext()
         val categories = (1..12).map { i ->
             BeinFavoriteCategoryOption("cat_$i", "Sports Category $i", "main.light-ott.net", 10)
         }
         val helper = MatchesSourceDialog(
             context = context,
-            currentMode = MatchSourceMode.BEIN_SPORTS_AR,
-            currentBeinCategoryId = "cat_2",
+            currentBeinCategoryIds = listOf("cat_2", "cat_4"),
             favoriteCategories = categories,
-            onSourceSaved = { _, _ -> }
+            onCategoriesSaved = { }
         )
         helper.show()
         val dialog = helper.getDialogForTest()
@@ -144,20 +142,17 @@ class UiFixesAndMenusTest {
         shadowOf(Looper.getMainLooper()).idle()
 
         val btnCancel = dialog.findViewById<Button>(R.id.btn_matches_source_cancel)
+        val btnSave = dialog.findViewById<Button>(R.id.btn_matches_source_save)
         val rvCats = dialog.findViewById<RecyclerView>(R.id.rv_bein_categories)
         assertNotNull(btnCancel)
+        assertNotNull(btnSave)
         assertTrue("Cancel button must be visible", btnCancel.visibility == View.VISIBLE)
+        assertTrue("Save button must be visible", btnSave.visibility == View.VISIBLE)
         assertTrue("Cancel button must have positive height", btnCancel.height > 0)
         assertTrue("Cancel button must fit inside capped dialog height", btnCancel.bottom <= decor.height)
+        assertTrue("Save button must fit inside capped dialog height", btnSave.bottom <= decor.height)
         assertTrue("RecyclerView must have bounded height so footer never clips", rvCats.layoutParams.height > 0)
-        assertEquals(
-            "beIN Sports",
-            dialog.findViewById<TextView>(R.id.tv_source_bein_label).text.toString()
-        )
-        assertEquals(
-            "beIN Sports Schedule",
-            dialog.findViewById<TextView>(R.id.tv_source_bein_subtitle).text.toString()
-        )
+        assertEquals(setOf("cat_2", "cat_4"), helper.getSelectedIdsForTest())
         assertEquals(
             android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL,
             window.attributes.gravity
@@ -233,23 +228,20 @@ class UiFixesAndMenusTest {
         val context = themedContext()
         val settings = SettingsManager(context)
         settings.setFullHlsModeEnabled(true)
-        settings.setTokenlessPlaybackEnabled(false)
         settings.setStalkerhekEnabled(true)
 
         val adapter = PlayerAdapter(
             onPlayerSelected = {},
             onFullHlsModeToggle = { settings.setFullHlsModeEnabled(it) },
-            onStalkerhekToggle = { settings.setStalkerhekEnabled(it) },
-            onTokenlessPlaybackToggle = { settings.setTokenlessPlaybackEnabled(it) }
+            onStalkerhekToggle = { settings.setStalkerhekEnabled(it) }
         )
         adapter.submitData(
             newList = settings.getInstalledVideoPlayers(),
             currentPrefPackage = SettingsManager.PACKAGE_BUILT_IN,
             starterTab = StarterTab.FAVORITES,
-            matchSourceMode = MatchSourceMode.DEFAULT,
+            matchSourceMode = MatchSourceMode.BEIN_SPORTS_AR,
             fullHlsModeEnabled = settings.isFullHlsModeEnabled(),
-            stalkerhekEnabled = settings.isStalkerhekEnabled(),
-            tokenlessPlaybackEnabled = settings.isTokenlessPlaybackEnabled()
+            stalkerhekEnabled = settings.isStalkerhekEnabled()
         )
 
         val rv = RecyclerView(context).apply {
@@ -282,24 +274,12 @@ class UiFixesAndMenusTest {
         assertFalse("Stalkerhek toggle OFF must disable proxy", StalkerHlsProxyManager.isEnabled(context))
         assertFalse("Stalkerhek toggle OFF must disable token handling", SettingsManager(context).isTokenHandlingEnabled())
 
-        val tokenlessSw = rv.findViewWithTag<View>(PlayerAdapter.TAG_TOKENLESS_PLAYBACK)
-            .findViewById<ZenRiveSwitchView>(R.id.sw_setting_toggle)
-        tokenlessSw.performClick()
-        assertTrue("Tokenless toggle ON must persist", SettingsManager(context).isTokenlessPlaybackEnabled())
-        assertFalse("Tokenless ON keeps Stalkerhek OFF", SettingsManager(context).isStalkerhekEnabled())
-
         relayout()
         rv.findViewWithTag<View>(PlayerAdapter.TAG_STALKERHEK)
             .findViewById<ZenRiveSwitchView>(R.id.sw_setting_toggle).performClick()
         relayout()
         assertTrue("Stalkerhek toggle ON must persist", SettingsManager(context).isStalkerhekEnabled())
-        assertFalse("Stalkerhek toggle ON must turn Tokenless OFF", SettingsManager(context).isTokenlessPlaybackEnabled())
         assertTrue("Stalkerhek ON must enable proxy", StalkerHlsProxyManager.isEnabled(context))
-        assertFalse(
-            "Tokenless switch visual state must sync OFF when Stalkerhek turns ON",
-            rv.findViewWithTag<View>(PlayerAdapter.TAG_TOKENLESS_PLAYBACK)
-                .findViewById<ZenRiveSwitchView>(R.id.sw_setting_toggle).isChecked
-        )
     }
 
     @Test

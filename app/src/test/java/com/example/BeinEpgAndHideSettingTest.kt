@@ -391,12 +391,9 @@ class BeinEpgAndHideSettingTest {
     fun `Hide unmatched matches setting shows only in beIN mode, toggles cleanly, and persists`() {
         val ctx = themedContext()
         val settingsManager = SettingsManager(ctx)
-        assertFalse(settingsManager.isHideUnmatchedBeinMatchesEnabled())
 
-        var toggledValue: Boolean? = null
         val adapter = PlayerAdapter(
-            onPlayerSelected = {},
-            onHideUnmatchedBeinToggle = { enabled -> toggledValue = enabled }
+            onPlayerSelected = {}
         )
         val players = listOf(
             VideoPlayerApp(
@@ -412,49 +409,13 @@ class BeinEpgAndHideSettingTest {
             newList = players,
             currentPrefPackage = SettingsManager.PACKAGE_BUILT_IN,
             starterTab = StarterTab.FAVORITES,
-            matchSourceMode = MatchSourceMode.DEFAULT,
-            hideUnmatchedBeinEnabled = false
+            matchSourceMode = MatchSourceMode.BEIN_SPORTS_AR
         )
         assertEquals(
-            "Hide unmatched row must NOT appear in Default mode",
-            RecyclerView.NO_POSITION,
-            adapter.findPositionByRowTag(PlayerAdapter.TAG_HIDE_UNMATCHED_BEIN)
+            "Match source row must remain visible for category mapping",
+            true,
+            adapter.findPositionByRowTag(PlayerAdapter.TAG_MATCH_SOURCE) >= 0
         )
-
-        adapter.updateMatchSource(MatchSourceMode.BEIN_SPORTS_AR, "beIN")
-        val hidePos = adapter.findPositionByRowTag(PlayerAdapter.TAG_HIDE_UNMATCHED_BEIN)
-        assertTrue("Hide unmatched row must appear in beIN Sports mode", hidePos >= 0)
-
-        val rv = RecyclerView(ctx).apply {
-            layoutManager = LinearLayoutManager(ctx)
-            this.adapter = adapter
-        }
-        val widthSpec = View.MeasureSpec.makeMeasureSpec(520, View.MeasureSpec.EXACTLY)
-        val heightSpec = View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.AT_MOST)
-        rv.measure(widthSpec, heightSpec)
-        rv.layout(0, 0, 520, rv.measuredHeight)
-
-        val holder = rv.findViewHolderForAdapterPosition(hidePos)
-        assertNotNull(holder)
-        val rowView = holder!!.itemView
-        val tvTitle = rowView.findViewById<TextView>(R.id.tv_player_name)
-        val swToggle = rowView.findViewById<ZenRiveSwitchView>(R.id.sw_setting_toggle)
-        assertEquals(ctx.getString(R.string.setting_bein_hide_unmatched_title), tvTitle.text.toString())
-        assertTrue(tvTitle.right <= swToggle.left)
-        assertFalse(swToggle.isChecked)
-
-        // Click switch on mobile -> persists & animates checked
-        swToggle.performClick()
-        assertEquals(true, toggledValue)
-        assertTrue(swToggle.isChecked)
-        settingsManager.setHideUnmatchedBeinMatchesEnabled(true)
-        assertTrue(settingsManager.isHideUnmatchedBeinMatchesEnabled())
-
-        // Switch back to Default mode -> Hide unmatched row disappears cleanly
-        adapter.updateMatchSource(MatchSourceMode.DEFAULT, "")
-        assertEquals(
-            RecyclerView.NO_POSITION,
-            adapter.findPositionByRowTag(PlayerAdapter.TAG_HIDE_UNMATCHED_BEIN)
-        )
+        assertEquals(MatchSourceMode.BEIN_SPORTS_AR, settingsManager.getMatchSourceMode())
     }
 }

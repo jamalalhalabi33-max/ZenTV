@@ -428,42 +428,25 @@ class ExperimentalBeinEpgAndLogosTest {
     }
 
     @Test
-    fun `settings manager and player adapter expose experimental toggle defaulting off and hiding unmatched row`() {
+    fun `settings manager defaults to beIN direct EPG and player adapter shows match source mapping row`() {
         val sm = SettingsManager(context)
-        assertFalse(sm.isExperimentalBeinEpgEnabled())
-        sm.setExperimentalBeinEpgEnabled(true)
-        assertTrue(sm.isExperimentalBeinEpgEnabled())
-        sm.setExperimentalBeinEpgEnabled(false)
+        assertEquals(MatchSourceMode.BEIN_SPORTS_AR, sm.getMatchSourceMode())
+        assertEquals(MatchSourceMode.BEIN_SPORTS_AR, MatchSourceMode.fromStored("default"))
 
-        var toggledTo: Boolean? = null
-        val adapter = PlayerAdapter(
-            onPlayerSelected = {},
-            onExperimentalBeinEpgToggle = { toggledTo = it }
-        )
+        val adapter = PlayerAdapter(onPlayerSelected = {})
         adapter.submitData(
             newList = emptyList(),
             currentPrefPackage = "",
             matchSourceMode = MatchSourceMode.BEIN_SPORTS_AR,
-            experimentalBeinEpgEnabled = false
+            beinCategoryName = "2 categories"
         )
-        assertTrue(adapter.findPositionByRowTag(PlayerAdapter.TAG_EXPERIMENTAL_BEIN_EPG) >= 0)
-        assertTrue(adapter.findPositionByRowTag(PlayerAdapter.TAG_HIDE_UNMATCHED_BEIN) >= 0)
-
-        // When experimental direct beIN EPG is enabled, the redundant Hide unmatched row hides cleanly
-        adapter.updateExperimentalBeinEpg(true)
-        assertTrue(adapter.findPositionByRowTag(PlayerAdapter.TAG_EXPERIMENTAL_BEIN_EPG) >= 0)
-        assertEquals(RecyclerView.NO_POSITION, adapter.findPositionByRowTag(PlayerAdapter.TAG_HIDE_UNMATCHED_BEIN))
-
+        val pos = adapter.findPositionByRowTag(PlayerAdapter.TAG_MATCH_SOURCE)
+        assertTrue(pos >= 0)
         val parent = FrameLayout(context)
-        val pos = adapter.findPositionByRowTag(PlayerAdapter.TAG_EXPERIMENTAL_BEIN_EPG)
         val vh = adapter.onCreateViewHolder(parent, adapter.getItemViewType(pos))
         adapter.onBindViewHolder(vh, pos)
-        val title = vh.itemView.findViewById<TextView>(R.id.tv_player_name)
-        assertEquals(context.getString(R.string.setting_experimental_bein_epg_title), title.text.toString())
-        val sw = vh.itemView.findViewById<View>(R.id.sw_setting_toggle)
-        assertNotNull(sw)
-        sw.performClick()
-        assertEquals(false, toggledTo)
+        val valueTv = vh.itemView.findViewById<TextView>(R.id.tv_player_selected)
+        assertEquals("2 categories", valueTv.text.toString())
     }
 
     @Test

@@ -210,6 +210,14 @@ class FavoritesAdapter(
         }
     }
 
+    override fun onViewAttachedToWindow(holder: RecyclerView.ViewHolder) {
+        super.onViewAttachedToWindow(holder)
+        if (holder is FavCategoryViewHolder) {
+            holder.ensureConsistentBarSize()
+            holder.syncScaleToFocus()
+        }
+    }
+
     override fun onViewDetachedFromWindow(holder: RecyclerView.ViewHolder) {
         super.onViewDetachedFromWindow(holder)
         FocusUtils.clearAnimations(holder.itemView)
@@ -323,15 +331,25 @@ class FavoritesAdapter(
             tvName.setTextColor(if (preset.isDefault) defaultTitleColor else preset.titleTextColor)
         }
 
-        private fun ensureFullBarWidth() {
-            val lp = itemView.layoutParams
-            if (lp != null && lp.width != ViewGroup.LayoutParams.MATCH_PARENT) {
+        private val fixedBarHeightPx = (76f * itemView.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+
+        fun ensureConsistentBarSize() {
+            val lp = itemView.layoutParams ?: return
+            var changed = false
+            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT) {
                 lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                changed = true
+            }
+            if (lp.height != fixedBarHeightPx) {
+                lp.height = fixedBarHeightPx
+                changed = true
+            }
+            if (changed) {
                 itemView.layoutParams = lp
             }
         }
 
-        private fun syncScaleToFocus() {
+        fun syncScaleToFocus() {
             val isTv = MobileScreenHelper.isTelevisionDevice(itemView.context)
             val focused = itemView.hasFocus()
             val targetCard = if (isTv && focused) 1.015f else 1.0f
@@ -361,7 +379,7 @@ class FavoritesAdapter(
         }
 
         fun bind(item: FavoriteListItem.CategoryItem) {
-            ensureFullBarWidth()
+            ensureConsistentBarSize()
             boundStalkerFav = null
             val cat = item.category
             boundCategory = cat
@@ -374,7 +392,7 @@ class FavoritesAdapter(
         }
 
         fun bindStalker(fav: StalkerFavorite) {
-            ensureFullBarWidth()
+            ensureConsistentBarSize()
             boundCategory = null
             boundStalkerFav = fav
             if (lastBoundName != fav.name) {

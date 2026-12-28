@@ -87,6 +87,7 @@ class TokenRefreshingHttpDataSource(
             lastAttemptedUri = targetUri
             try {
                 val reportedLength = inner.open(openSpec)
+                validateMediaResponse(inner, reportedLength)
                 activeSource = inner
                 val resolvedUri = inner.uri
                 if (resolvedUri != null && resolvedUri != targetUri && isHttpUri(resolvedUri)) {
@@ -107,8 +108,12 @@ class TokenRefreshingHttpDataSource(
                 if (!shouldRecover) throw io
 
                 val wasUsingCachedCdn = state.clearCachedCdnIfMatches(targetUri, targetGen)
-                if (!wasUsingCachedCdn || isTokenExpiryStatus(io)) {
-                    val refreshed = state.refreshToken(failedGen = targetGen)
+                val forceSession = attempt >= 1
+                if (!wasUsingCachedCdn || isTokenExpiryStatus(io) || forceSession) {
+                    val refreshed = state.refreshToken(
+                        failedGen = targetGen,
+                        forceSessionRefresh = forceSession
+                    )
                     if (!refreshed) {
                         Log.w(TAG, "Token refresh unavailable on open() after error: ${io.message}")
                         throw io
@@ -204,8 +209,9 @@ class TokenRefreshingHttpDataSource(
 
         var attempt = 0
         while (attempt < maxRefreshAttempts && !closedByCaller) {
+            val forceSession = attempt >= 1
             if (attempt > 0 || forceRefreshFirst) {
-                if (!state.refreshToken(failedGen = activeTokenGen)) {
+                if (!state.refreshToken(failedGen = activeTokenGen, forceSessionRefresh = forceSession)) {
                     return false
                 }
             }
@@ -222,6 +228,7 @@ class TokenRefreshingHttpDataSource(
             lastAttemptedUri = nextUri
             try {
                 val reported = nextInner.open(nextSpec)
+                validateMediaResponse(nextInner, reported)
                 activeSource = nextInner
                 val resolvedUri = nextInner.uri
                 if (resolvedUri != null && resolvedUri != nextUri && isHttpUri(resolvedUri)) {
@@ -237,6 +244,34 @@ class TokenRefreshingHttpDataSource(
             }
         }
         return false
+    }
+
+    /**
+     * Rejects dead-token HTTP 200 error pages (e.g. HTML/JSON login or expired-token messages)
+     * and unexpected 0-byte bodies so the retry loop refreshes the token instead of stalling.
+     */
+    private fun validateMediaResponse(source: DefaultHttpDataSource, reportedLength: Long) {
+        val contentType = source.responseHeaders.entries
+            .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }
+            ?.value?.firstOrNull()
+            ?.substringBefore(';')
+            ?.trim()
+            ?.lowercase()
+            .orEmpty()
+        if (contentType == "text/html" ||
+            contentType == "application/json" ||
+            contentType == "text/plain" ||
+            contentType == "application/xml" ||
+            contentType == "text/xml"
+        ) {
+            throw IOException("Dead token returned non-media Content-Type: $contentType")
+        }
+        if (reportedLength == 0L && requestedLength != 0L) {
+            val knownEnd = totalKnownLength
+            if (knownEnd <= 0L || currentByteOffset < knownEnd) {
+                throw IOException("Dead token returned empty body at offset $currentByteOffset")
+            }
+        }
     }
 
     private fun remainingLength(): Long {
@@ -307,8 +342,22 @@ class TokenRefreshingHttpDataSource(
     class TokenState(
         val initialUri: Uri,
         initialHeaders: Map<String, String>,
-        private val tokenRefresher: (failedUri: Uri, currentHeaders: Map<String, String>) -> Pair<Uri, Map<String, String>>?
+        private val smartTokenRefresher: (
+            failedUri: Uri,
+            currentHeaders: Map<String, String>,
+            forceSessionRefresh: Boolean
+        ) -> Pair<Uri, Map<String, String>>?
     ) {
+        constructor(
+            initialUri: Uri,
+            initialHeaders: Map<String, String>,
+            tokenRefresher: (failedUri: Uri, currentHeaders: Map<String, String>) -> Pair<Uri, Map<String, String>>?
+        ) : this(
+            initialUri = initialUri,
+            initialHeaders = initialHeaders,
+            smartTokenRefresher = { failedUri, headers, _ -> tokenRefresher(failedUri, headers) }
+        )
+
         private val lock = Any()
 
         @Volatile
@@ -372,23 +421,10 @@ class TokenRefreshingHttpDataSource(
             }
         }
 
-        fun refreshToken(failedGen: Long): Boolean {
+        fun updateFromExternalRefresh(freshUri: Uri, freshHeaders: Map<String, String>) {
+            val freshStr = freshUri.toString()
+            if (freshStr.isBlank() || !isHttpUri(freshUri)) return
             synchronized(lock) {
-                // Another request already refreshed past the token generation that failed — reuse it cleanly.
-                if (tokenGeneration > failedGen) {
-                    return true
-                }
-                val result = try {
-                    tokenRefresher(currentTokenUri, currentHeaders)
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Token refresher threw exception: ${t.message}", t)
-                    null
-                } ?: return false
-
-                val (freshUri, freshHeaders) = result
-                val freshStr = freshUri.toString()
-                if (freshStr.isBlank() || !isHttpUri(freshUri)) return false
-
                 currentTokenUri = freshUri
                 if (freshHeaders.isNotEmpty()) {
                     currentHeaders = freshHeaders
@@ -398,7 +434,41 @@ class TokenRefreshingHttpDataSource(
                 knownTokenUris.add(freshStr)
                 tokenGeneration++
                 refreshCount++
-                Log.i(TAG, "Silently refreshed VOD token (#$refreshCount, gen=$tokenGeneration) -> host=${freshUri.host}")
+            }
+        }
+
+        fun refreshToken(failedGen: Long, forceSessionRefresh: Boolean = false): Boolean {
+            synchronized(lock) {
+                // Another request already refreshed past the token generation that failed — reuse it cleanly.
+                if (tokenGeneration > failedGen && !forceSessionRefresh) {
+                    return true
+                }
+                val result = try {
+                    smartTokenRefresher(currentTokenUri, currentHeaders, forceSessionRefresh)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Token refresher threw exception: ${t.message}", t)
+                    null
+                } ?: return false
+
+                val (freshUri, freshHeaders) = result
+                val freshStr = freshUri.toString()
+                if (freshStr.isBlank() || !isHttpUri(freshUri)) return false
+
+                // Even if the portal returned the SAME token string, calling create_link revived it
+                // server-side — clear cached CDN and bump generation so open() retries immediately.
+                currentTokenUri = freshUri
+                if (freshHeaders.isNotEmpty()) {
+                    currentHeaders = freshHeaders
+                }
+                cachedCdnUri = null
+                cachedCdnForGen = -1L
+                knownTokenUris.add(freshStr)
+                tokenGeneration++
+                refreshCount++
+                Log.i(
+                    TAG,
+                    "Silently refreshed VOD token (#$refreshCount, gen=$tokenGeneration, forced=$forceSessionRefresh) -> host=${freshUri.host}"
+                )
                 return true
             }
         }
@@ -422,11 +492,11 @@ class TokenRefreshingHttpDataSource(
 
     companion object {
         private const val TAG = "TokenRefreshingDS"
-        const val DEFAULT_CONNECT_TIMEOUT_MS = 8_000
-        const val DEFAULT_READ_TIMEOUT_MS = 15_000
-        const val DEFAULT_MAX_REFRESH_ATTEMPTS = 4
+        const val DEFAULT_CONNECT_TIMEOUT_MS = 6_000
+        const val DEFAULT_READ_TIMEOUT_MS = 10_000
+        const val DEFAULT_MAX_REFRESH_ATTEMPTS = 6
 
-        internal val TOKEN_EXPIRY_HTTP_CODES = setOf(401, 403, 404, 410, 456, 458, 461, 462)
+        internal val TOKEN_EXPIRY_HTTP_CODES = setOf(401, 403, 404, 410, 416, 456, 458, 461, 462)
         private val RECOVERABLE_HTTP_CODES = TOKEN_EXPIRY_HTTP_CODES + setOf(408, 429, 500, 502, 503, 504)
 
         internal fun isTokenExpiryStatus(error: Throwable): Boolean {

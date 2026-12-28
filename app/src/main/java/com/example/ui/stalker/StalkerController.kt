@@ -3682,29 +3682,18 @@ class StalkerController(
             try {
                 val uiSettings = com.example.data.settings.SettingsManager(activity)
                 val fullHlsEnabled = uiSettings.isFullHlsModeEnabled()
-                val tokenlessEnabled = uiSettings.isTokenlessPlaybackEnabled()
                 val tokenHandlingEnabled = uiSettings.isTokenHandlingEnabled()
                 val resolveStep: suspend () -> Triple<StalkerPortal, String, com.example.player.StalkerHlsProxyManager.ProxiedStream?>? = {
-                    val (updatedPortal, rawStreamUrl) = withContext(Dispatchers.IO) {
+                    val (updatedPortal, streamUrl) = withContext(Dispatchers.IO) {
                         StalkerPortalClient.withCancellationHandle(cancelHandle) {
                             stalkerClient.resolvePlaybackUrl(
                                 portal = portal,
                                 item = item,
-                                preferLiveM3u8 = fullHlsEnabled,
-                                tokenlessMode = tokenlessEnabled
+                                preferLiveM3u8 = fullHlsEnabled
                             ) { hs ->
                                 db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
                             }
                         }
-                    }
-                    val streamUrl = if (tokenlessEnabled && !rawStreamUrl.isNullOrBlank()) {
-                        StalkerPortalClient.toTokenlessPlayUrl(
-                            rawStreamUrl,
-                            item.mediaType,
-                            preferLiveM3u8 = !isVod && fullHlsEnabled
-                        )
-                    } else {
-                        rawStreamUrl
                     }
                     if (activePortal?.id == updatedPortal.id) {
                         activePortal = updatedPortal
@@ -3720,7 +3709,6 @@ class StalkerController(
                         )
                         val skipHlsProbe = isVod ||
                             !fullHlsEnabled ||
-                            (tokenlessEnabled && StalkerPortalClient.isPlayPhpEndpoint(streamUrl)) ||
                             com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(streamUrl)
                         val effectiveUpstreamUrl = if (!skipHlsProbe) {
                             val probeBudget = (openDeadlineElapsedMs - android.os.SystemClock.elapsedRealtime() - 1_500L)

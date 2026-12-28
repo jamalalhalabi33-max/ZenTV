@@ -6270,7 +6270,7 @@ class ExampleRobolectricTest {
             newList = settings.getInstalledVideoPlayers(),
             currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
             starterTab = com.example.data.settings.StarterTab.FAVORITES,
-            matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT
+            matchSourceMode = com.example.data.settings.MatchSourceMode.BEIN_SPORTS_AR
         )
 
         val rv = androidx.recyclerview.widget.RecyclerView(context).apply {
@@ -7555,10 +7555,9 @@ class ExampleRobolectricTest {
         )
         val sourceDialogHelper = com.example.ui.dialog.MatchesSourceDialog(
             context = context,
-            currentMode = com.example.data.settings.MatchSourceMode.BEIN_SPORTS_AR,
-            currentBeinCategoryId = "cat_1",
+            currentBeinCategoryIds = listOf("cat_1"),
             favoriteCategories = categories,
-            onSourceSaved = { _, _ -> }
+            onCategoriesSaved = { }
         )
         sourceDialogHelper.show()
         val srcDialog = sourceDialogHelper.getDialogForTest()
@@ -7571,33 +7570,28 @@ class ExampleRobolectricTest {
         org.robolectric.shadows.ShadowLooper.idleMainLooper()
 
         val rvCats = srcDialog.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_bein_categories)
-        val cardBein = srcDialog.findViewById<android.view.View>(R.id.card_source_bein)
-        val tvDefaultLabel = srcDialog.findViewById<android.widget.TextView>(R.id.tv_source_default_label)
+        val btnSave = srcDialog.findViewById<android.view.View>(R.id.btn_matches_source_save)
         val btnCancel = srcDialog.findViewById<android.view.View>(R.id.btn_matches_source_cancel)
         assertFalse("RecyclerView container must not capture DPAD focus", rvCats.isFocusable)
-        assertEquals(context.getString(R.string.match_source_default_name), tvDefaultLabel.text.toString())
 
-        cardBein.requestFocus()
-        assertTrue(cardBein.hasFocus())
-        cardBein.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
         val vhFirst = rvCats.findViewHolderForAdapterPosition(0)
         assertNotNull(vhFirst)
-        assertTrue(
-            "DPAD_DOWN from cardBein must land directly on category row 0",
-            vhFirst!!.itemView.hasFocus()
-        )
+        vhFirst!!.itemView.requestFocus()
+        assertTrue(vhFirst.itemView.hasFocus())
+        vhFirst.itemView.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        val vhSecond = rvCats.findViewHolderForAdapterPosition(1)
+        assertNotNull(vhSecond)
+        assertTrue("DPAD_DOWN from row 0 must land on row 1", vhSecond!!.itemView.hasFocus())
+
+        vhSecond.itemView.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_DOWN))
+        assertTrue("DPAD_DOWN from last category must land on Save", btnSave.hasFocus())
 
         btnCancel.requestFocus()
         assertTrue(btnCancel.hasFocus())
         btnCancel.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_UP))
-        val vhLast = rvCats.findViewHolderForAdapterPosition(1)
-        assertNotNull(
-            "Expected ViewHolder 1 to be laid out (childCount=${rvCats.childCount}, rvH=${rvCats.height}, decorH=${srcDecor.measuredHeight})",
-            vhLast
-        )
         assertTrue(
             "DPAD_UP from Cancel must return to last category row",
-            vhLast!!.itemView.hasFocus()
+            vhSecond.itemView.hasFocus()
         )
         srcDialog.dismiss()
     }
@@ -8688,7 +8682,7 @@ class ExampleRobolectricTest {
                     newList = settings.getInstalledVideoPlayers(),
                     currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
                     starterTab = com.example.data.settings.StarterTab.FAVORITES,
-                    matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT,
+                    matchSourceMode = com.example.data.settings.MatchSourceMode.BEIN_SPORTS_AR,
                     fullHlsModeEnabled = false
                 )
 
@@ -8816,7 +8810,7 @@ class ExampleRobolectricTest {
             newList = settings.getInstalledVideoPlayers(),
             currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
             starterTab = com.example.data.settings.StarterTab.FAVORITES,
-            matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT,
+            matchSourceMode = com.example.data.settings.MatchSourceMode.BEIN_SPORTS_AR,
             fullHlsModeEnabled = false,
             stalkerhekEnabled = settings.isStalkerhekEnabled()
         )
@@ -9134,7 +9128,7 @@ class ExampleRobolectricTest {
             newList = settings.getInstalledVideoPlayers(),
             currentPrefPackage = com.example.data.settings.SettingsManager.PACKAGE_BUILT_IN,
             starterTab = com.example.data.settings.StarterTab.FAVORITES,
-            matchSourceMode = com.example.data.settings.MatchSourceMode.DEFAULT,
+            matchSourceMode = com.example.data.settings.MatchSourceMode.BEIN_SPORTS_AR,
             fullHlsModeEnabled = false,
             stalkerhekEnabled = true
         )

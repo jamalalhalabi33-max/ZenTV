@@ -243,7 +243,7 @@ class UiPolishAndAnimationsTest {
             newList = listOf(sysApp),
             currentPrefPackage = null,
             starterTab = StarterTab.HOME,
-            matchSourceMode = MatchSourceMode.DEFAULT,
+            matchSourceMode = MatchSourceMode.BEIN_SPORTS_AR,
             beinCategoryName = ""
         )
 
@@ -635,7 +635,7 @@ class UiPolishAndAnimationsTest {
             newList = emptyList(),
             currentPrefPackage = null,
             starterTab = StarterTab.HOME,
-            matchSourceMode = MatchSourceMode.DEFAULT,
+            matchSourceMode = MatchSourceMode.BEIN_SPORTS_AR,
             beinCategoryName = "",
             fullHlsModeEnabled = false
         )
@@ -691,7 +691,7 @@ class UiPolishAndAnimationsTest {
             newList = emptyList(),
             currentPrefPackage = null,
             starterTab = StarterTab.HOME,
-            matchSourceMode = MatchSourceMode.DEFAULT,
+            matchSourceMode = MatchSourceMode.BEIN_SPORTS_AR,
             beinCategoryName = "",
             fullHlsModeEnabled = false
         )

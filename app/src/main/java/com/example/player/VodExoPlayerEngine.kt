@@ -50,6 +50,9 @@ class VodExoPlayerEngine(
     val liveCueBuffer: LiveCueCaptureBuffer = LiveCueCaptureBuffer(),
     private val initialStreamUri: Uri? = null,
     private val tokenRefresher: ((failedUri: Uri, currentHeaders: Map<String, String>) -> Pair<Uri, Map<String, String>>?)? = null,
+    private val smartTokenRefresher: ((failedUri: Uri, currentHeaders: Map<String, String>, forceSessionRefresh: Boolean) -> Pair<Uri, Map<String, String>>?)? = null,
+    private val isTvDevice: Boolean = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context),
+    private val onRawPlayerError: ((PlaybackException) -> Unit)? = null,
     private val onPlaybackError: ((String) -> Unit)? = null
 ) {
     var player: ExoPlayer? = null
@@ -68,12 +71,20 @@ class VodExoPlayerEngine(
         get() = NetworkClients.subtitleClient
 
     fun initPlayer(): ExoPlayer {
-        val upstreamFactory: DataSource.Factory = if (tokenRefresher != null && initialStreamUri != null) {
-            val state = TokenRefreshingHttpDataSource.TokenState(
-                initialUri = initialStreamUri,
-                initialHeaders = sanitizedHeaders,
-                tokenRefresher = tokenRefresher
-            )
+        val upstreamFactory: DataSource.Factory = if ((smartTokenRefresher != null || tokenRefresher != null) && initialStreamUri != null) {
+            val state = if (smartTokenRefresher != null) {
+                TokenRefreshingHttpDataSource.TokenState(
+                    initialUri = initialStreamUri,
+                    initialHeaders = sanitizedHeaders,
+                    smartTokenRefresher = smartTokenRefresher
+                )
+            } else {
+                TokenRefreshingHttpDataSource.TokenState(
+                    initialUri = initialStreamUri,
+                    initialHeaders = sanitizedHeaders,
+                    tokenRefresher = tokenRefresher!!
+                )
+            }
             tokenState = state
             TokenRefreshingHttpDataSource.Factory(state = state)
         } else {
@@ -103,7 +114,7 @@ class VodExoPlayerEngine(
                 buildUponParameters()
             ).build()
         }
-        val loadControl = buildCappedVodLoadControl()
+        val loadControl = buildCappedVodLoadControl(isTvDevice = isTvDevice)
 
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -124,7 +135,12 @@ class VodExoPlayerEngine(
 
         exo.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
-                onPlaybackError?.invoke(buildFriendlyErrorMessage(error))
+                val rawHandler = onRawPlayerError
+                if (rawHandler != null) {
+                    rawHandler.invoke(error)
+                } else {
+                    onPlaybackError?.invoke(buildFriendlyErrorMessage(error))
+                }
             }
         })
 
@@ -176,6 +192,26 @@ class VodExoPlayerEngine(
         }
         exo.prepare()
         exo.playWhenReady = true
+    }
+
+    /**
+     * Seamlessly resumes playback at [resumePositionMs] with a refreshed token URI/headers
+     * without releasing the player or interrupting UI state.
+     */
+    fun resumeWithFreshToken(
+        freshUri: Uri,
+        freshHeaders: Map<String, String>,
+        resumePositionMs: Long,
+        playWhenReady: Boolean,
+        externalSubtitleUrl: String? = null,
+        mimeTypeHint: String? = null
+    ) {
+        val exo = player ?: return
+        tokenState?.updateFromExternalRefresh(freshUri, sanitizeHeaders(freshHeaders))
+        val item = buildMediaItem(freshUri, externalSubtitleUrl, mimeTypeHint)
+        exo.setMediaItem(item, resumePositionMs.coerceAtLeast(0L))
+        exo.prepare()
+        exo.playWhenReady = playWhenReady
     }
 
     fun onSeekInitiated() {
@@ -336,24 +372,31 @@ class VodExoPlayerEngine(
     companion object {
         const val SEEK_INCREMENT_MS = 10_000L
 
-        // Cap pre-buffering strictly to 15–20s ahead of playback so short-lived tokens refresh
-        // quietly in the background without wasting bandwidth or stalling on unbuffered seeks.
+        // TV keeps the capped 15–20s window; Mobile pre-buffers a full 30 seconds ahead.
         const val VOD_MIN_BUFFER_MS = 15_000
         const val VOD_MAX_BUFFER_MS = 20_000
+        const val VOD_MOBILE_MIN_BUFFER_MS = 30_000
+        const val VOD_MOBILE_MAX_BUFFER_MS = 30_000
         const val VOD_PLAYBACK_START_BUFFER_MS = 2_000
         const val VOD_PLAYBACK_REBUFFER_MS = 3_000
 
-        internal fun buildCappedVodLoadControl(): DefaultLoadControl =
-            DefaultLoadControl.Builder()
+        internal fun resolveVodBufferDurationsMs(isTvDevice: Boolean): Pair<Int, Int> =
+            if (isTvDevice) VOD_MIN_BUFFER_MS to VOD_MAX_BUFFER_MS
+            else VOD_MOBILE_MIN_BUFFER_MS to VOD_MOBILE_MAX_BUFFER_MS
+
+        internal fun buildCappedVodLoadControl(isTvDevice: Boolean = true): DefaultLoadControl {
+            val (minBufferMs, maxBufferMs) = resolveVodBufferDurationsMs(isTvDevice)
+            return DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    VOD_MIN_BUFFER_MS,
-                    VOD_MAX_BUFFER_MS,
+                    minBufferMs,
+                    maxBufferMs,
                     VOD_PLAYBACK_START_BUFFER_MS,
                     VOD_PLAYBACK_REBUFFER_MS
                 )
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(0, false)
                 .build()
+        }
 
         fun buildFriendlyErrorMessage(error: PlaybackException): String {
             val causeMsg = error.cause?.message?.trim().orEmpty()

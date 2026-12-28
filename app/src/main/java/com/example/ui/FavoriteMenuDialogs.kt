@@ -60,7 +60,8 @@ internal object FavoriteMenuDialogs {
         onChangeUrl: (() -> Unit)? = null,
         onColor: (() -> Unit)? = null,
         onMove: (() -> Unit)? = null,
-        onRemove4k8k: (() -> Unit)? = null,
+        isCategoryLocked: Boolean = false,
+        onToggleLock: (() -> Unit)? = null,
         removeLabelRes: Int? = null,
         onRemove: () -> Unit
     ) {
@@ -74,7 +75,9 @@ internal object FavoriteMenuDialogs {
         val btnChangeUrl = view.findViewById<View>(R.id.btn_fav_opt_change_url)
         val btnColor = view.findViewById<View>(R.id.btn_fav_opt_color)
         val btnMove = view.findViewById<View>(R.id.btn_fav_opt_move)
-        val btnRemove4k8k = view.findViewById<View>(R.id.btn_fav_opt_remove_4k_8k)
+        val btnLock = view.findViewById<View>(R.id.btn_fav_opt_lock)
+        val ivLockIcon = view.findViewById<ImageView>(R.id.iv_fav_opt_lock_icon)
+        val tvLockLabel = view.findViewById<TextView>(R.id.tv_fav_opt_lock_label)
         val btnRemove = view.findViewById<View>(R.id.btn_fav_opt_remove)
         val tvRemoveLabel = view.findViewById<TextView>(R.id.tv_fav_opt_remove_label)
         val btnCancel = view.findViewById<Button>(R.id.btn_fav_opt_cancel)
@@ -97,11 +100,15 @@ internal object FavoriteMenuDialogs {
         btnChangeUrl?.visibility = if (!isCategory && onChangeUrl != null) View.VISIBLE else View.GONE
         btnColor.visibility = if (isCategory && onColor != null) View.VISIBLE else View.GONE
         btnMove.visibility = if (!isCategory && onMove != null) View.VISIBLE else View.GONE
-        btnRemove4k8k?.visibility = if (isCategory && onRemove4k8k != null) View.VISIBLE else View.GONE
+        btnLock?.visibility = if (isCategory && onToggleLock != null) View.VISIBLE else View.GONE
+        if (isCategory && onToggleLock != null) {
+            ivLockIcon?.setImageResource(if (isCategoryLocked) R.drawable.ic_lock_open else R.drawable.ic_lock)
+            tvLockLabel?.setText(if (isCategoryLocked) R.string.fav_opt_unlock_category else R.string.fav_opt_lock_category)
+        }
 
         val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
         val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
-        val orderedRows = listOfNotNull(btnImage, btnRename, btnCopyLink, btnChangeUrl, btnColor, btnMove, btnRemove4k8k, btnRemove)
+        val orderedRows = listOfNotNull(btnImage, btnRename, btnCopyLink, btnChangeUrl, btnColor, btnMove, btnLock, btnRemove)
         val visibleRows = orderedRows.filter { it.visibility == View.VISIBLE }
         val rowsHost = view.findViewById<android.widget.LinearLayout>(R.id.ll_fav_options_rows)
 
@@ -126,7 +133,7 @@ internal object FavoriteMenuDialogs {
             btnChangeUrl to R.drawable.ic_change_url,
             btnColor to R.drawable.ic_palette,
             btnMove to R.drawable.ic_move_category,
-            btnRemove4k8k to R.drawable.ic_delete,
+            btnLock to (if (isCategoryLocked) R.drawable.ic_lock_open else R.drawable.ic_lock),
             btnRemove to R.drawable.ic_delete
         )
 
@@ -258,9 +265,9 @@ internal object FavoriteMenuDialogs {
             dialog.dismiss()
             onMove?.invoke()
         }
-        btnRemove4k8k?.setOnClickListener {
+        btnLock?.setOnClickListener {
             dialog.dismiss()
-            onRemove4k8k?.invoke()
+            onToggleLock?.invoke()
         }
         btnRemove.setOnClickListener {
             dialog.dismiss()

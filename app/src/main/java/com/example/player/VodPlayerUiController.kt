@@ -112,13 +112,28 @@ class VodPlayerUiController(
     private var dpadSeekHoldStartMs = 0L
     private var dpadSeekLastStepAtMs = 0L
     private var dpadSeekSessionDeltaSec = 0
+    private var silentSeekUntilMs = 0L
+    private var remoteTapDirection = 0
+    private var remoteTapCount = 0
+    private var remoteTapLastAtMs = 0L
+    private var remoteTapBurstActive = false
+
+    private val remoteSingleTapShowHudRunnable = Runnable {
+        val shouldShow = !remoteTapBurstActive && remoteTapCount == 1 && !isControllerVisible()
+        resetRemoteTapState()
+        if (shouldShow) {
+            showController(focusPlayPause = false)
+        }
+    }
 
     private val hideLeftSeekIndicatorRunnable = Runnable {
         accumulatedLeftSeekSec = 0
+        if (remoteTapDirection < 0) resetRemoteTapState()
         fadeOutSeekBadge(tvSeekLeftIndicator)
     }
     private val hideRightSeekIndicatorRunnable = Runnable {
         accumulatedRightSeekSec = 0
+        if (remoteTapDirection > 0) resetRemoteTapState()
         fadeOutSeekBadge(tvSeekRightIndicator)
     }
 
@@ -294,10 +309,12 @@ class VodPlayerUiController(
                     val ratio = e.x / width.toFloat()
                     when {
                         ratio < 0.40f -> {
+                            silentSeekUntilMs = SystemClock.elapsedRealtime() + SILENT_SEEK_SUPPRESS_HUD_MS
                             performRelativeSeek(-10_000L)
                             showDoubleTapSeekFeedback(isForward = false)
                         }
                         ratio > 0.60f -> {
+                            silentSeekUntilMs = SystemClock.elapsedRealtime() + SILENT_SEEK_SUPPRESS_HUD_MS
                             performRelativeSeek(10_000L)
                             showDoubleTapSeekFeedback(isForward = true)
                         }
@@ -324,12 +341,20 @@ class VodPlayerUiController(
         val hideRunnable: Runnable
         val label: String
         if (isForward) {
+            handler.removeCallbacks(hideLeftSeekIndicatorRunnable)
+            accumulatedLeftSeekSec = 0
+            tvSeekLeftIndicator?.animate()?.cancel()
+            tvSeekLeftIndicator?.visibility = View.GONE
             handler.removeCallbacks(hideRightSeekIndicatorRunnable)
             accumulatedRightSeekSec += 10
             badge = tvSeekRightIndicator
             hideRunnable = hideRightSeekIndicatorRunnable
             label = "+${accumulatedRightSeekSec}s"
         } else {
+            handler.removeCallbacks(hideRightSeekIndicatorRunnable)
+            accumulatedRightSeekSec = 0
+            tvSeekRightIndicator?.animate()?.cancel()
+            tvSeekRightIndicator?.visibility = View.GONE
             handler.removeCallbacks(hideLeftSeekIndicatorRunnable)
             accumulatedLeftSeekSec += 10
             badge = tvSeekLeftIndicator
@@ -356,6 +381,16 @@ class VodPlayerUiController(
             }
         }
         handler.postDelayed(hideRunnable, SEEK_BADGE_TIMEOUT_MS)
+    }
+
+    internal fun getPendingSeekTargetMs(): Long? = pendingSeekTargetMs
+
+    private fun resetRemoteTapState() {
+        handler.removeCallbacks(remoteSingleTapShowHudRunnable)
+        remoteTapDirection = 0
+        remoteTapCount = 0
+        remoteTapLastAtMs = 0L
+        remoteTapBurstActive = false
     }
 
     private fun fadeOutSeekBadge(badge: TextView?) {
@@ -535,10 +570,21 @@ class VodPlayerUiController(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePlayPauseIcon()
                 if (isPlaying) {
-                    resetHideTimer()
+                    if (isHudVisible) {
+                        resetHideTimer()
+                    }
                 } else {
-                    // Always place focus onto a real HUD button when playback pauses/stalls on TV
-                    showController(focusPlayPause = true)
+                    val currentPlayer = attachedPlayer
+                    val ended = currentPlayer?.playbackState == Player.STATE_ENDED
+                    val userActuallyPaused = currentPlayer == null || !currentPlayer.playWhenReady
+                    val transientSeekBuffer = currentPlayer != null && currentPlayer.playWhenReady &&
+                        (currentPlayer.playbackState == Player.STATE_BUFFERING ||
+                            pendingSeekTargetMs != null ||
+                            SystemClock.elapsedRealtime() < silentSeekUntilMs)
+                    if (ended || (userActuallyPaused && !transientSeekBuffer)) {
+                        // Only pop up the HUD when truly paused or ended — never during seek buffering.
+                        showController(focusPlayPause = true)
+                    }
                 }
             }
 
@@ -789,19 +835,22 @@ class VodPlayerUiController(
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    silentSeekUntilMs = SystemClock.elapsedRealtime() + SILENT_SEEK_SUPPRESS_HUD_MS
                     performRelativeSeek(-10_000L)
-                    showController(focusPlayPause = false)
+                    showDoubleTapSeekFeedback(isForward = false)
+                    if (isControllerVisible()) resetHideTimer()
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    silentSeekUntilMs = SystemClock.elapsedRealtime() + SILENT_SEEK_SUPPRESS_HUD_MS
                     performRelativeSeek(10_000L)
-                    showController(focusPlayPause = false)
+                    showDoubleTapSeekFeedback(isForward = true)
+                    if (isControllerVisible()) resetHideTimer()
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (!isControllerVisible()) {
-                        showController(focusPlayPause = false)
-                        return handleProgressiveDpadSeek(isForward = false, event = event)
+                        return handleHiddenRemoteDpadTap(isForward = false, event = event)
                     }
                     resetHideTimer()
                     if (!isFocusInsideHud()) {
@@ -812,8 +861,7 @@ class VodPlayerUiController(
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
                     if (!isControllerVisible()) {
-                        showController(focusPlayPause = false)
-                        return handleProgressiveDpadSeek(isForward = true, event = event)
+                        return handleHiddenRemoteDpadTap(isForward = true, event = event)
                     }
                     resetHideTimer()
                     if (!isFocusInsideHud()) {
@@ -840,14 +888,76 @@ class VodPlayerUiController(
                 }
             }
         } else if (event.action == KeyEvent.ACTION_UP) {
-            if ((keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) &&
-                dpadSeekDirection != 0
-            ) {
-                resetDpadSeekSessionAndFlush()
-                return true
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                if (dpadSeekDirection != 0) {
+                    resetDpadSeekSessionAndFlush()
+                    return true
+                }
+                if (remoteTapDirection != 0) {
+                    return true
+                }
             }
         }
         return false
+    }
+
+    /**
+     * Handles TV remote Left/Right taps when controls are hidden:
+     * - 1 tap: waits briefly then opens player UI normally.
+     * - 2 taps: seeks ±10s and shows the exact mobile double-tap pop-up (no HUD).
+     * - 3 taps: seeks ±20s total, 4 taps: ±30s total, continuing ±10s per tap while active.
+     * - Sustained hold (`repeatCount > 0`): delegates smoothly to progressive hold seeking.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun handleHiddenRemoteDpadTap(isForward: Boolean, event: KeyEvent): Boolean {
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+        if (event.repeatCount > 0) {
+            resetRemoteTapState()
+            silentSeekUntilMs = SystemClock.elapsedRealtime() + SILENT_SEEK_SUPPRESS_HUD_MS
+            return handleProgressiveDpadSeek(isForward = isForward, event = event)
+        }
+
+        val now = SystemClock.elapsedRealtime()
+        val dir = if (isForward) 1 else -1
+        handler.removeCallbacks(remoteSingleTapShowHudRunnable)
+
+        val windowMs = if (remoteTapBurstActive) {
+            SEEK_BADGE_TIMEOUT_MS + 100L
+        } else {
+            TV_REMOTE_MULTI_TAP_WINDOW_MS
+        }
+        if (dir != remoteTapDirection || now - remoteTapLastAtMs > windowMs) {
+            if (dir != remoteTapDirection) {
+                if (isForward) {
+                    handler.removeCallbacks(hideLeftSeekIndicatorRunnable)
+                    accumulatedLeftSeekSec = 0
+                    tvSeekLeftIndicator?.animate()?.cancel()
+                    tvSeekLeftIndicator?.visibility = View.GONE
+                } else {
+                    handler.removeCallbacks(hideRightSeekIndicatorRunnable)
+                    accumulatedRightSeekSec = 0
+                    tvSeekRightIndicator?.animate()?.cancel()
+                    tvSeekRightIndicator?.visibility = View.GONE
+                }
+            }
+            remoteTapDirection = dir
+            remoteTapCount = 0
+            remoteTapBurstActive = false
+        }
+
+        remoteTapCount++
+        remoteTapLastAtMs = now
+
+        if (remoteTapCount == 1) {
+            handler.postDelayed(remoteSingleTapShowHudRunnable, TV_REMOTE_MULTI_TAP_WINDOW_MS)
+            return true
+        }
+
+        remoteTapBurstActive = true
+        silentSeekUntilMs = now + SILENT_SEEK_SUPPRESS_HUD_MS
+        performRelativeSeek(dir * 10_000L)
+        showDoubleTapSeekFeedback(isForward = isForward)
+        return true
     }
 
     /**
@@ -1445,6 +1555,7 @@ class VodPlayerUiController(
     }
 
     fun release() {
+        resetRemoteTapState()
         pendingDispatchedSeekMs = null
         translationJob?.cancel()
         liveSyncJob?.cancel()
@@ -1458,6 +1569,8 @@ class VodPlayerUiController(
         private const val TICK_INTERVAL_MS = 100L
         private const val SEEK_COALESCE_DELAY_MS = 120L
         private const val SEEK_BADGE_TIMEOUT_MS = 650L
+        private const val SILENT_SEEK_SUPPRESS_HUD_MS = 2_500L
+        const val TV_REMOTE_MULTI_TAP_WINDOW_MS = 450L
         private const val LOOKAHEAD_WINDOW_US = 25_000_000L
         const val TV_SEEK_BASE_STEP_MS = 30_000L
         const val TV_SEEK_MAX_STEP_MS = 120_000L
