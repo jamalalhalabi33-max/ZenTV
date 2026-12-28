@@ -58,6 +58,11 @@ sealed class PlayerListRow {
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.MIDDLE
     ) : PlayerListRow()
 
+    data class ExperimentalBeinEpgSetting(
+        val enabled: Boolean,
+        val groupPos: SettingsGroupPosition = SettingsGroupPosition.MIDDLE
+    ) : PlayerListRow()
+
     data class FullHlsModeSetting(
         val enabled: Boolean,
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.MIDDLE
@@ -84,6 +89,7 @@ class PlayerAdapter(
     private val onStarterTabClick: () -> Unit = {},
     private val onMatchSourceClick: () -> Unit = {},
     private val onHideUnmatchedBeinToggle: (Boolean) -> Unit = {},
+    private val onExperimentalBeinEpgToggle: (Boolean) -> Unit = {},
     private val onFullHlsModeToggle: (Boolean) -> Unit = {},
     private val onStalkerhekToggle: (Boolean) -> Unit = {},
     private val onTokenlessPlaybackToggle: (Boolean) -> Unit = {},
@@ -98,6 +104,7 @@ class PlayerAdapter(
     private var matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT
     private var beinCategoryName: String = ""
     private var hideUnmatchedBeinEnabled: Boolean = false
+    private var experimentalBeinEpgEnabled: Boolean = false
     private var fullHlsModeEnabled: Boolean = false
     private var stalkerhekEnabled: Boolean = true
     private var tokenlessPlaybackEnabled: Boolean = false
@@ -121,6 +128,7 @@ class PlayerAdapter(
         internal const val VIEW_TYPE_SETTING_LOGGING = 10
         internal const val VIEW_TYPE_SETTING_TOKENLESS = 11
         internal const val VIEW_TYPE_SETTING_HIDE_UNMATCHED = 12
+        internal const val VIEW_TYPE_SETTING_EXPERIMENTAL_BEIN_EPG = 13
         private const val ROW_CLICK_DEBOUNCE_MS = 220L
         private const val PAYLOAD_TOGGLE_STATE = "toggle_state"
 
@@ -129,6 +137,7 @@ class PlayerAdapter(
         const val TAG_STARTER_TAB = "setting_starter_tab"
         const val TAG_MATCH_SOURCE = "setting_matches_source"
         const val TAG_HIDE_UNMATCHED_BEIN = "setting_bein_hide_unmatched"
+        const val TAG_EXPERIMENTAL_BEIN_EPG = "setting_experimental_bein_epg"
         const val TAG_FULL_HLS_MODE = "setting_full_hls_mode"
         const val TAG_STALKERHEK = "setting_stalkerhek"
         const val TAG_TOKENLESS_PLAYBACK = "setting_tokenless_playback"
@@ -152,6 +161,7 @@ class PlayerAdapter(
             is PlayerListRow.LoggingSetting -> 11L shl 32
             is PlayerListRow.TokenlessPlaybackSetting -> 12L shl 32
             is PlayerListRow.HideUnmatchedBeinSetting -> 13L shl 32
+            is PlayerListRow.ExperimentalBeinEpgSetting -> 14L shl 32
         }
     }
 
@@ -182,6 +192,7 @@ class PlayerAdapter(
             is PlayerListRow.StarterTabSetting -> TAG_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> TAG_MATCH_SOURCE
             is PlayerListRow.HideUnmatchedBeinSetting -> TAG_HIDE_UNMATCHED_BEIN
+            is PlayerListRow.ExperimentalBeinEpgSetting -> TAG_EXPERIMENTAL_BEIN_EPG
             is PlayerListRow.FullHlsModeSetting -> TAG_FULL_HLS_MODE
             is PlayerListRow.StalkerhekSetting -> TAG_STALKERHEK
             is PlayerListRow.TokenlessPlaybackSetting -> TAG_TOKENLESS_PLAYBACK
@@ -209,6 +220,7 @@ class PlayerAdapter(
         matchSourceMode: MatchSourceMode = MatchSourceMode.DEFAULT,
         beinCategoryName: String = "",
         hideUnmatchedBeinEnabled: Boolean = false,
+        experimentalBeinEpgEnabled: Boolean = false,
         fullHlsModeEnabled: Boolean = false,
         stalkerhekEnabled: Boolean = true,
         tokenlessPlaybackEnabled: Boolean = false,
@@ -221,6 +233,7 @@ class PlayerAdapter(
         this.matchSourceMode = matchSourceMode
         this.beinCategoryName = beinCategoryName
         this.hideUnmatchedBeinEnabled = hideUnmatchedBeinEnabled
+        this.experimentalBeinEpgEnabled = experimentalBeinEpgEnabled
         this.fullHlsModeEnabled = fullHlsModeEnabled
         this.stalkerhekEnabled = stalkerhekEnabled
         this.tokenlessPlaybackEnabled = tokenlessPlaybackEnabled
@@ -306,11 +319,15 @@ class PlayerAdapter(
             prepared.matches(
                 "${context.getString(R.string.setting_matches_source_title)} ${matchSourceMode.getDisplayName(context)} $beinCategoryName"
             )
-        val showHideUnmatchedBein = matchSourceMode == MatchSourceMode.BEIN_SPORTS_AR && (
+        val showHideUnmatchedBein = !experimentalBeinEpgEnabled && matchSourceMode == MatchSourceMode.BEIN_SPORTS_AR && (
             prepared == null || context == null ||
                 prepared.matches(
                     "${context.getString(R.string.setting_bein_hide_unmatched_title)} bein hide unmatched channel"
                 )
+            )
+        val showExperimentalBeinEpg = prepared == null || context == null ||
+            prepared.matches(
+                "${context.getString(R.string.setting_experimental_bein_epg_title)} bein epg experimental direct logos"
             )
         val showFullHls = prepared == null || context == null ||
             prepared.matches(
@@ -333,6 +350,7 @@ class PlayerAdapter(
         val generalCount = (if (showStarter) 1 else 0) +
             (if (showMatchSource) 1 else 0) +
             (if (showHideUnmatchedBein) 1 else 0) +
+            (if (showExperimentalBeinEpg) 1 else 0) +
             (if (showFullHls) 1 else 0) +
             (if (showStalkerhek) 1 else 0) +
             (if (showTokenless) 1 else 0) +
@@ -361,6 +379,14 @@ class PlayerAdapter(
                 out.add(
                     PlayerListRow.HideUnmatchedBeinSetting(
                         enabled = hideUnmatchedBeinEnabled,
+                        groupPos = groupPositionFor(idx++, generalCount)
+                    )
+                )
+            }
+            if (showExperimentalBeinEpg) {
+                out.add(
+                    PlayerListRow.ExperimentalBeinEpgSetting(
+                        enabled = experimentalBeinEpgEnabled,
                         groupPos = groupPositionFor(idx++, generalCount)
                     )
                 )
@@ -450,6 +476,23 @@ class PlayerAdapter(
         }
     }
 
+    fun updateExperimentalBeinEpg(enabled: Boolean) {
+        val changed = this.experimentalBeinEpgEnabled != enabled
+        this.experimentalBeinEpgEnabled = enabled
+        if (changed) {
+            dispatchDiffRebuild(boundContext)
+            return
+        }
+        val idx = items.indexOfFirst { it is PlayerListRow.ExperimentalBeinEpgSetting }
+        if (idx >= 0) {
+            val prev = items[idx] as PlayerListRow.ExperimentalBeinEpgSetting
+            items[idx] = prev.copy(enabled = enabled)
+            notifyItemChanged(idx, PAYLOAD_TOGGLE_STATE)
+        } else {
+            dispatchDiffRebuild(boundContext)
+        }
+    }
+
     fun updateFullHlsMode(enabled: Boolean) {
         this.fullHlsModeEnabled = enabled
         val idx = items.indexOfFirst { it is PlayerListRow.FullHlsModeSetting }
@@ -506,6 +549,7 @@ class PlayerAdapter(
             is PlayerListRow.StarterTabSetting -> VIEW_TYPE_SETTING_STARTER_TAB
             is PlayerListRow.MatchSourceSetting -> VIEW_TYPE_SETTING_MATCH_SOURCE
             is PlayerListRow.HideUnmatchedBeinSetting -> VIEW_TYPE_SETTING_HIDE_UNMATCHED
+            is PlayerListRow.ExperimentalBeinEpgSetting -> VIEW_TYPE_SETTING_EXPERIMENTAL_BEIN_EPG
             is PlayerListRow.FullHlsModeSetting -> VIEW_TYPE_SETTING_FULL_HLS
             is PlayerListRow.StalkerhekSetting -> VIEW_TYPE_SETTING_STALKERHEK
             is PlayerListRow.TokenlessPlaybackSetting -> VIEW_TYPE_SETTING_TOKENLESS
@@ -530,6 +574,9 @@ class PlayerAdapter(
                 inflater.inflate(R.layout.item_player_row, parent, false)
             )
             VIEW_TYPE_SETTING_HIDE_UNMATCHED -> HideUnmatchedBeinViewHolder(
+                inflater.inflate(R.layout.item_player_toggle_row, parent, false)
+            )
+            VIEW_TYPE_SETTING_EXPERIMENTAL_BEIN_EPG -> ExperimentalBeinEpgViewHolder(
                 inflater.inflate(R.layout.item_player_toggle_row, parent, false)
             )
             VIEW_TYPE_SETTING_FULL_HLS -> FullHlsModeViewHolder(
@@ -558,6 +605,7 @@ class PlayerAdapter(
             is PlayerListRow.StarterTabSetting -> (holder as StarterTabViewHolder).bind(row)
             is PlayerListRow.MatchSourceSetting -> (holder as MatchSourceViewHolder).bind(row)
             is PlayerListRow.HideUnmatchedBeinSetting -> (holder as HideUnmatchedBeinViewHolder).bind(row)
+            is PlayerListRow.ExperimentalBeinEpgSetting -> (holder as ExperimentalBeinEpgViewHolder).bind(row)
             is PlayerListRow.FullHlsModeSetting -> (holder as FullHlsModeViewHolder).bind(row)
             is PlayerListRow.StalkerhekSetting -> (holder as StalkerhekViewHolder).bind(row)
             is PlayerListRow.TokenlessPlaybackSetting -> (holder as TokenlessPlaybackViewHolder).bind(row)
@@ -574,6 +622,10 @@ class PlayerAdapter(
             when (val row = items[position]) {
                 is PlayerListRow.HideUnmatchedBeinSetting -> {
                     (holder as HideUnmatchedBeinViewHolder).bind(row, animateToggle = true)
+                    return
+                }
+                is PlayerListRow.ExperimentalBeinEpgSetting -> {
+                    (holder as ExperimentalBeinEpgViewHolder).bind(row, animateToggle = true)
                     return
                 }
                 is PlayerListRow.FullHlsModeSetting -> {
@@ -597,6 +649,7 @@ class PlayerAdapter(
     override fun onViewRecycled(holder: RecyclerView.ViewHolder) {
         when (holder) {
             is HideUnmatchedBeinViewHolder -> holder.pauseSwitch()
+            is ExperimentalBeinEpgViewHolder -> holder.pauseSwitch()
             is FullHlsModeViewHolder -> holder.pauseSwitch()
             is StalkerhekViewHolder -> holder.pauseSwitch()
             is TokenlessPlaybackViewHolder -> holder.pauseSwitch()
@@ -951,6 +1004,78 @@ class PlayerAdapter(
         }
 
         fun bind(row: PlayerListRow.HideUnmatchedBeinSetting, animateToggle: Boolean = false) {
+            boundEnabled = row.enabled
+            lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
+            val prev = lastBoundEnabled
+            if (prev != row.enabled) {
+                lastBoundEnabled = row.enabled
+                swToggle.setChecked(row.enabled, animate = animateToggle && prev != null)
+            }
+        }
+
+        fun pauseSwitch() {
+            swToggle.pauseIfRunning()
+        }
+    }
+
+    inner class ExperimentalBeinEpgViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val ivIcon: ImageView = itemView.findViewById(R.id.iv_player_icon)
+        private val tvName: TextView = itemView.findViewById(R.id.tv_player_name)
+        private val tvValue: TextView = itemView.findViewById(R.id.tv_player_selected)
+        private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
+        private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
+        private val swToggle: ZenRiveSwitchView = itemView.findViewById(R.id.sw_setting_toggle)
+        private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
+        private val goldColor = ContextCompat.getColor(itemView.context, R.color.zen_gold)
+        private val isTvDevice = MobileScreenHelper.isTelevisionDevice(itemView.context)
+
+        private var boundEnabled: Boolean = false
+        private var lastBoundEnabled: Boolean? = null
+        private var lastGroupPos: SettingsGroupPosition? = null
+
+        init {
+            installRowFeedback(itemView)
+            ivIcon.setImageResource(R.drawable.ic_science)
+            ivIcon.setColorFilter(goldColor)
+            tvName.setText(R.string.setting_experimental_bein_epg_title)
+            itemView.tag = TAG_EXPERIMENTAL_BEIN_EPG
+            ivCheck.visibility = View.GONE
+            ivChevron.visibility = View.GONE
+            tvValue.visibility = View.GONE
+            tvValue.text = ""
+            swToggle.visibility = View.VISIBLE
+            swToggle.isFocusable = false
+            swToggle.isFocusableInTouchMode = false
+
+            val performToggle = {
+                val next = !boundEnabled
+                boundEnabled = next
+                lastBoundEnabled = next
+                swToggle.triggerClickPulse()
+                swToggle.setChecked(next, animate = true)
+                onExperimentalBeinEpgToggle(next)
+                updateExperimentalBeinEpg(next)
+            }
+
+            if (isTvDevice) {
+                swToggle.setOnClickListener(null)
+                swToggle.isClickable = false
+                itemView.setOnClickListener {
+                    performToggle()
+                }
+            } else {
+                swToggle.isClickable = true
+                installSwitchTouchDelegate(swToggle)
+                itemView.setOnClickListener {
+                    // Pressing the bar itself on mobile must not toggle the switch.
+                }
+                swToggle.setOnClickListener {
+                    performToggle()
+                }
+            }
+        }
+
+        fun bind(row: PlayerListRow.ExperimentalBeinEpgSetting, animateToggle: Boolean = false) {
             boundEnabled = row.enabled
             lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
             val prev = lastBoundEnabled

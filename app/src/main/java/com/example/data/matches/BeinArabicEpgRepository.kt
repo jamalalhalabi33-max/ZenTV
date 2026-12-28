@@ -57,6 +57,9 @@ object BeinArabicEpgRepository {
     )
 
     const val YALLAKORA_URL = "https://www.yallakora.com/match-center"
+    const val BEIN_OPTA_CHANNELS_URL = "https://www.beinsports.com/api/opta/tv-channel?region=en-mena"
+    const val BEIN_OPTA_EVENTS_URL = "https://www.beinsports.com/api/opta/tv-event"
+    const val ESPN_SCOREBOARD_URL = "https://site.api.espn.com/apis/site/v2/sports/soccer/all/scoreboard"
 
     @Volatile
     internal var primaryEpgUrlsOverride: List<String>? = null
@@ -67,13 +70,35 @@ object BeinArabicEpgRepository {
     @Volatile
     internal var fallbackXmltvUrlsOverride: List<String>? = null
 
+    @Volatile
+    internal var directOptaChannelsUrlOverride: String? = null
+
+    @Volatile
+    internal var directOptaEventsBaseUrlOverride: String? = null
+
+    @Volatile
+    internal var directEspnScoreboardBaseUrlOverride: String? = null
+
+    @Volatile
+    internal var disableDirectOptaForTest: Boolean = false
+
     private const val DISK_SCHEDULE_PREFS = "zentv_bein_epg_cache_v2"
     private const val KEY_DAY_KEY = "day_key"
     private const val KEY_LAST_FETCHED_HOUR_KEY = "last_fetched_hour_key"
     private const val KEY_FETCHED_AT_MS = "fetched_at_ms"
     private const val KEY_EXPIRATION_MS = "expiration_ms"
     private const val KEY_MATCHES_JSON = "matches_json"
+    private const val KEY_DIRECT_MATCHES_JSON = "direct_matches_json"
+    private const val KEY_DIRECT_FETCHED_AT_MS = "direct_fetched_at_ms"
+    private const val KEY_DIRECT_EXPIRATION_MS = "direct_expiration_ms"
     private const val DAILY_PURGE_HOUR_OF_DAY = 2
+    private const val DIRECT_MIN_FULL_MATCH_MINUTES = 90L
+    private const val DIRECT_MAX_FULL_MATCH_MINUTES = 420L
+    private const val EMPTY_DIRECT_CACHE_TTL_MS = 2L * 60L * 60L * 1000L
+    private const val KICKOFF_MATCH_BEFORE_MS = 20L * 60_000L
+    private const val KICKOFF_MATCH_AFTER_MS = 90L * 60_000L
+    private const val DIRECT_OPTA_BROWSER_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     internal const val CACHE_TTL_MS = 24L * 60L * 60L * 1000L
 
     private const val MIN_MATCH_SCORE = 250
@@ -88,12 +113,26 @@ object BeinArabicEpgRepository {
     private var cachedExpirationMs: Long = 0L
 
     @Volatile
+    private var cachedDirectEntries: List<DirectBeinMatchEntry> = emptyList()
+
+    @Volatile
+    private var cachedDirectExpirationMs: Long = 0L
+
+    @Volatile
+    private var cachedDirectOptaChannelIds: Map<Int, String> = emptyMap()
+
+    @Volatile
     private var cachedPreparedIndex: Pair<List<BeinChannelMatchEntry>, PreparedScheduleIndex>? = null
 
     private val inFlightFetchLock = Any()
 
     @Volatile
     private var inFlightFetchDeferred: CompletableDeferred<List<BeinChannelMatchEntry>>? = null
+
+    private val inFlightDirectLock = Any()
+
+    @Volatile
+    private var inFlightDirectDeferred: CompletableDeferred<List<DirectBeinMatchEntry>>? = null
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -256,6 +295,9 @@ object BeinArabicEpgRepository {
     fun clearCachesForTest() {
         cachedSchedule = emptyList()
         cachedExpirationMs = 0L
+        cachedDirectEntries = emptyList()
+        cachedDirectExpirationMs = 0L
+        cachedDirectOptaChannelIds = emptyMap()
         cachedPreparedIndex = null
         schedulePrefs()?.edit()?.clear()?.commit()
     }
@@ -303,10 +345,969 @@ object BeinArabicEpgRepository {
             prefs?.edit()?.clear()?.apply()
             cachedSchedule = emptyList()
             cachedExpirationMs = 0L
+            cachedDirectEntries = emptyList()
+            cachedDirectExpirationMs = 0L
             cachedPreparedIndex = null
             return true
         }
+        val directDiskExpMs = prefs?.getLong(KEY_DIRECT_EXPIRATION_MS, 0L) ?: 0L
+        val directFetchedAtMs = prefs?.getLong(KEY_DIRECT_FETCHED_AT_MS, 0L) ?: 0L
+        val directFallbackExpMs = if (directFetchedAtMs > 0L) computeDayExpirationMs(directFetchedAtMs) else 0L
+        val effectiveDirectExp = listOf(cachedDirectExpirationMs, directDiskExpMs, directFallbackExpMs)
+            .filter { it > 0L }
+            .minOrNull() ?: 0L
+        val directExpired = (effectiveDirectExp > 0L && nowMs >= effectiveDirectExp) ||
+            (directFetchedAtMs > 0L && (nowMs - directFetchedAtMs) >= CACHE_TTL_MS)
+        if (directExpired) {
+            prefs?.edit()
+                ?.remove(KEY_DIRECT_MATCHES_JSON)
+                ?.remove(KEY_DIRECT_FETCHED_AT_MS)
+                ?.remove(KEY_DIRECT_EXPIRATION_MS)
+                ?.apply()
+            cachedDirectEntries = emptyList()
+            cachedDirectExpirationMs = 0L
+            return true
+        }
         return false
+    }
+
+    /**
+     * Data entry representing a full live/scheduled football match on beIN SPORTS 1–9
+     * parsed directly from `al7omed/bein-epg`, retaining raw parenthesized country codes
+     * (e.g., `(KSA)`, `(EGY)`, `(QAT)`) so `FootballLogosCcRepository` can disambiguate crests.
+     */
+    data class DirectBeinMatchEntry(
+        val homeName: String,
+        val awayName: String,
+        val rawHomeName: String,
+        val rawAwayName: String,
+        val channelNumber: Int,
+        val startEpochMs: Long,
+        val stopEpochMs: Long,
+        val rawTitle: String = "",
+        val leagueName: String = ""
+    ) {
+        fun toSportMatch(
+            nowMs: Long,
+            homeLogo: String,
+            awayLogo: String
+        ): SportMatch {
+            val localFmt = SimpleDateFormat("HH:mm", Locale.US).apply {
+                timeZone = TimeZone.getDefault()
+            }
+            val localTime = runCatching {
+                localFmt.format(Date(startEpochMs))
+            }.getOrNull() ?: "TBD"
+            val effectiveStopMs = if (stopEpochMs > startEpochMs) stopEpochMs else startEpochMs + SportMatch.LIVE_WINDOW_MS
+            val status = when {
+                nowMs >= effectiveStopMs -> MatchStatus.FINISHED
+                nowMs >= (startEpochMs - SportMatch.EARLY_LIVE_WINDOW_MS) && nowMs < effectiveStopMs -> MatchStatus.LIVE
+                else -> MatchStatus.NOT_STARTED
+            }
+            return SportMatch(
+                id = "bein_direct_${channelNumber}_${startEpochMs}_${homeName.hashCode()}_${awayName.hashCode()}",
+                externalMatchId = "bein_ch_${channelNumber}",
+                homeName = homeName,
+                awayName = awayName,
+                homeLogo = homeLogo,
+                awayLogo = awayLogo,
+                rawTimeText = localTime,
+                startEpochMs = startEpochMs,
+                localTimeText = localTime,
+                status = status,
+                watchUrl = "bein://channel/${channelNumber}",
+                stopEpochMs = effectiveStopMs,
+                beinChannelNumber = channelNumber,
+                channelLabel = "beIN SPORTS $channelNumber",
+                leagueName = leagueName
+            )
+        }
+    }
+
+    fun isDirectBeinUpdateDue(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (purgeExpiredCacheIfAny(nowMs)) return true
+        val p = schedulePrefs() ?: return cachedDirectEntries.isEmpty()
+        val rawJson = p.getString(KEY_DIRECT_MATCHES_JSON, "").orEmpty()
+        if (cachedDirectEntries.isEmpty() && rawJson.isBlank()) return true
+        val exp = p.getLong(KEY_DIRECT_EXPIRATION_MS, 0L)
+        if (exp > 0L && nowMs >= exp) return true
+        val fetchedAt = p.getLong(KEY_DIRECT_FETCHED_AT_MS, 0L)
+        if (fetchedAt <= 0L) return true
+        if (rawJson.trim() == "[]" && (nowMs - fetchedAt) >= EMPTY_DIRECT_CACHE_TTL_MS) return true
+        return (nowMs - fetchedAt) >= CACHE_TTL_MS || nowMs >= computeDayExpirationMs(fetchedAt)
+    }
+
+    fun prefetchDirectBeinAsync() {
+        com.example.player.FastDns.prewarm("www.beinsports.com")
+        com.example.player.FastDns.prewarm("site.api.espn.com")
+        com.example.player.FastDns.prewarm("al7omed.github.io")
+        com.example.player.FastDns.prewarm("raw.githubusercontent.com")
+        FootballLogosCcRepository.prefetchAsync()
+        repositoryScope.launch {
+            runCatching { fetchDirectBeinTodayMatches() }
+        }
+    }
+
+    /**
+     * Experimental direct beIN EPG mode:
+     * Fetches today's genuinely LIVE football matches on beIN SPORTS 1–9 MENA using the official
+     * beIN Opta API (`beinsports.com/api/opta/tv-event`, the exact upstream source behind
+     * `al7omed/bein-epg`, which preserves `live` / `replay` / `sportType` flags that XMLTV drops).
+     *
+     * Cross-references ESPN's public soccer scoreboard to refine pre-match studio timestamps to
+     * exact kickoff times and drop postponed/canceled fixtures. If the Opta API is unreachable,
+     * falls back to `al7omed/bein-epg/guide.xml` strictly filtered against ESPN's real fixture
+     * calendar so replays/reruns from past days or months can never leak into Today's Matches.
+     *
+     * Resolves team crests exclusively from `julianYaman/football-logos` and hides any match
+     * whose home or away logo is missing. Never mixes in default match source (`MatchRepository`).
+     */
+    suspend fun fetchDirectBeinTodayMatches(
+        nowMs: Long = System.currentTimeMillis(),
+        forceUpdate: Boolean = false
+    ): Result<List<SportMatch>> = withContext(Dispatchers.IO) {
+        val (dayStartMs, dayEndMs) = computeLocalDayBounds(nowMs)
+        val entries = ensureDirectBeinEntries(dayStartMs, dayEndMs, nowMs, forceUpdate)
+        if (entries.isEmpty()) {
+            return@withContext Result.success(emptyList())
+        }
+        val logoIndex = FootballLogosCcRepository.ensureCatalog(nowMs = nowMs, forceRefresh = false)
+        val resolvedMatches = buildDirectSportMatches(entries, logoIndex, nowMs)
+        Result.success(resolvedMatches)
+    }
+
+    private suspend fun ensureDirectBeinEntries(
+        dayStartMs: Long,
+        dayEndMs: Long,
+        nowMs: Long,
+        forceUpdate: Boolean
+    ): List<DirectBeinMatchEntry> = withContext(Dispatchers.IO) {
+        purgeExpiredCacheIfAny(nowMs)
+        if (!forceUpdate && !isDirectBeinUpdateDue(nowMs)) {
+            if (cachedDirectEntries.isNotEmpty()) {
+                return@withContext cachedDirectEntries
+            }
+            val rawDisk = schedulePrefs()?.getString(KEY_DIRECT_MATCHES_JSON, "").orEmpty()
+            if (rawDisk.trim() == "[]") {
+                return@withContext emptyList()
+            }
+            val disk = readDirectDiskCache()
+            if (disk.isNotEmpty()) {
+                cachedDirectEntries = disk
+                cachedDirectExpirationMs = schedulePrefs()?.getLong(KEY_DIRECT_EXPIRATION_MS, 0L)
+                    ?: computeDayExpirationMs(nowMs)
+                return@withContext disk
+            }
+        }
+
+        val deferredToAwait: CompletableDeferred<List<DirectBeinMatchEntry>>
+        var shouldStart = false
+        synchronized(inFlightDirectLock) {
+            val existing = inFlightDirectDeferred
+            if (existing != null && !existing.isCompleted) {
+                deferredToAwait = existing
+            } else {
+                deferredToAwait = CompletableDeferred()
+                inFlightDirectDeferred = deferredToAwait
+                shouldStart = true
+            }
+        }
+
+        if (shouldStart) {
+            repositoryScope.launch {
+                try {
+                    val fetchResult = fetchDirectLiveEntriesWithVerification(dayStartMs, dayEndMs, nowMs)
+                    if (fetchResult != null) {
+                        val expMs = if (fetchResult.isEmpty()) {
+                            min(computeDayExpirationMs(nowMs), nowMs + EMPTY_DIRECT_CACHE_TTL_MS)
+                        } else {
+                            computeDayExpirationMs(nowMs)
+                        }
+                        cachedDirectEntries = fetchResult
+                        cachedDirectExpirationMs = expMs
+                        writeDirectDiskCache(nowMs, fetchResult, expMs)
+                        deferredToAwait.complete(fetchResult)
+                    } else {
+                        val fallback = if (!purgeExpiredCacheIfAny(nowMs)) readDirectDiskCache() else emptyList()
+                        if (fallback.isNotEmpty()) {
+                            cachedDirectEntries = fallback
+                            cachedDirectExpirationMs = schedulePrefs()?.getLong(KEY_DIRECT_EXPIRATION_MS, 0L)
+                                ?: computeDayExpirationMs(nowMs)
+                        }
+                        deferredToAwait.complete(cachedDirectEntries)
+                    }
+                } catch (_: Throwable) {
+                    val fallback = if (!purgeExpiredCacheIfAny(nowMs)) readDirectDiskCache() else emptyList()
+                    if (fallback.isNotEmpty()) {
+                        cachedDirectEntries = fallback
+                    }
+                    deferredToAwait.complete(cachedDirectEntries)
+                } finally {
+                    synchronized(inFlightDirectLock) {
+                        if (inFlightDirectDeferred === deferredToAwait) {
+                            inFlightDirectDeferred = null
+                        }
+                    }
+                }
+            }
+        }
+
+        deferredToAwait.await()
+    }
+
+    internal data class EspnFixture(
+        val homeName: String,
+        val awayName: String,
+        val kickoffMs: Long,
+        val state: String,
+        val isPostponedOrCanceled: Boolean
+    )
+
+    private suspend fun fetchDirectLiveEntriesWithVerification(
+        dayStartMs: Long,
+        dayEndMs: Long,
+        nowMs: Long
+    ): List<DirectBeinMatchEntry>? = coroutineScope {
+        val espnDeferred = async(Dispatchers.IO) {
+            runCatching { fetchEspnRealFixtures(dayStartMs, dayEndMs) }.getOrNull()
+        }
+
+        // Primary: official beIN Opta API (has explicit live/replay/sportType flags)
+        val optaLive = if (!disableDirectOptaForTest) {
+            runCatching { fetchDirectOptaLiveEntries(dayStartMs, dayEndMs, nowMs) }.getOrNull()
+        } else {
+            null
+        }
+        val espnFixtures = espnDeferred.await()
+
+        if (optaLive != null) {
+            val refined = if (!espnFixtures.isNullOrEmpty()) {
+                refineDirectEntriesWithEspn(optaLive, espnFixtures, requireEspnMatch = false, dayStartMs = dayStartMs, dayEndMs = dayEndMs, nowMs = nowMs)
+            } else {
+                optaLive
+            }
+            return@coroutineScope refined
+        }
+
+        // Fallback: XMLTV guide.xml ONLY when verified against real ESPN fixtures (zero replays!)
+        if (espnFixtures.isNullOrEmpty()) {
+            return@coroutineScope null
+        }
+        val urls = primaryEpgUrlsOverride ?: PRIMARY_EPG_URLS
+        val xmltvEntries = raceDirectXmltvUrlList(urls, dayStartMs, dayEndMs, nowMs)
+        if (xmltvEntries.isEmpty()) {
+            return@coroutineScope emptyList()
+        }
+        refineDirectEntriesWithEspn(
+            entries = xmltvEntries,
+            espnFixtures = espnFixtures,
+            requireEspnMatch = true,
+            dayStartMs = dayStartMs,
+            dayEndMs = dayEndMs,
+            nowMs = nowMs
+        )
+    }
+
+    private suspend fun fetchDirectOptaLiveEntries(
+        dayStartMs: Long,
+        dayEndMs: Long,
+        nowMs: Long
+    ): List<DirectBeinMatchEntry>? = coroutineScope {
+        val channelIds = fetchDirectOptaChannelIds()
+        if (channelIds.isEmpty()) return@coroutineScope null
+
+        val isoFmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val endAfterIso = isoFmt.format(Date(dayStartMs - 4L * 3600_000L))
+        val startBeforeIso = isoFmt.format(Date(dayEndMs + 3600_000L))
+        val baseUrl = directOptaEventsBaseUrlOverride ?: BEIN_OPTA_EVENTS_URL
+
+        val results = channelIds.entries.map { (chNum, chId) ->
+            async(Dispatchers.IO) {
+                try {
+                    val url = "$baseUrl?startBefore=$startBeforeIso&endAfter=$endAfterIso&channelIds=$chId"
+                    val req = Request.Builder()
+                        .url(url)
+                        .cacheControl(CacheControl.FORCE_NETWORK)
+                        .header("User-Agent", DIRECT_OPTA_BROWSER_UA)
+                        .header("Accept", "application/json, */*")
+                        .build()
+                    epgClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val body = resp.body?.string().orEmpty()
+                        if (body.isBlank()) return@use null
+                        parseDirectOptaEventsJson(body, chNum, dayStartMs, dayEndMs, nowMs)
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }.awaitAll()
+
+        val succeeded = results.filterNotNull()
+        val minRequired = if (channelIds.size >= 6) 6 else channelIds.size
+        if (succeeded.size < minRequired) return@coroutineScope null
+
+        deduplicateDirectEntries(succeeded.flatten())
+    }
+
+    private fun fetchDirectOptaChannelIds(): Map<Int, String> {
+        val overrideUrl = directOptaChannelsUrlOverride
+        if (overrideUrl == null && cachedDirectOptaChannelIds.size >= 9) {
+            return cachedDirectOptaChannelIds
+        }
+        val url = overrideUrl ?: BEIN_OPTA_CHANNELS_URL
+        val req = Request.Builder()
+            .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
+            .header("User-Agent", DIRECT_OPTA_BROWSER_UA)
+            .header("Accept", "application/json, */*")
+            .build()
+        val parsed = runCatching {
+            epgClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyMap<Int, String>()
+                val body = resp.body?.string().orEmpty()
+                parseDirectOptaChannelIdsJson(body)
+            }
+        }.getOrDefault(emptyMap())
+        if (overrideUrl == null && parsed.isNotEmpty()) {
+            cachedDirectOptaChannelIds = parsed
+        }
+        return parsed
+    }
+
+    internal fun parseDirectOptaChannelIdsJson(jsonText: String): Map<Int, String> {
+        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return emptyMap()
+        val rows = root.optJSONArray("rows") ?: return emptyMap()
+        val exactNameRegex = Regex("""^beIN SPORTS ([1-9])$""", RegexOption.IGNORE_CASE)
+        val out = LinkedHashMap<Int, String>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val name = row.optString("name").trim()
+            val id = row.optString("id").trim()
+            val m = exactNameRegex.matchEntire(name) ?: continue
+            val num = m.groupValues[1].toIntOrNull() ?: continue
+            if (id.isNotEmpty() && !out.containsKey(num)) {
+                out[num] = id
+            }
+        }
+        return out
+    }
+
+    internal fun parseDirectOptaEventsJson(
+        jsonText: String,
+        channelNumber: Int,
+        dayStartMs: Long,
+        dayEndMs: Long,
+        nowMs: Long
+    ): List<DirectBeinMatchEntry> {
+        if (channelNumber !in 1..9) return emptyList()
+        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return emptyList()
+        val rows = root.optJSONArray("rows") ?: return emptyList()
+        val out = ArrayList<DirectBeinMatchEntry>()
+
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val dataObj = row.optJSONObject("data")
+            val isLive = row.optBoolean("live", false) ||
+                dataObj?.optString("Live")?.equals("true", ignoreCase = true) == true
+            val isReplay = row.optBoolean("replay", false)
+            if (!isLive || isReplay) continue
+
+            val sportName = row.optJSONObject("sportType")?.optString("name").orEmpty().trim()
+            if (sportName.isNotEmpty() && !sportName.equals("Football", ignoreCase = true)) continue
+
+            val title = row.optString("title").trim()
+            val category = row.optString("category").trim()
+            if (title.isBlank()) continue
+            if (isNonFootballOrNonMatchForDirectMode(title, category, "")) continue
+
+            val startMs = parseIsoUtcMillis(row.optString("startDate"))
+            val rawStopMs = parseIsoUtcMillis(row.optString("endDate"))
+            if (startMs <= 0L) continue
+            val hasExplicitStop = rawStopMs > startMs
+            val stopMs = if (hasExplicitStop) rawStopMs else startMs + 115L * 60_000L
+            val durationMin = if (hasExplicitStop) (rawStopMs - startMs) / 60_000L else 115L
+            val inToday = startMs in dayStartMs until dayEndMs ||
+                (startMs in (dayStartMs - 4L * 3600_000L) until dayStartMs && stopMs > nowMs)
+            if (!inToday || durationMin !in DIRECT_MIN_FULL_MATCH_MINUTES..DIRECT_MAX_FULL_MATCH_MINUTES) continue
+
+            val parsed = extractDirectTeamsAndLeague(title, "", "") ?: continue
+            val effectiveLeague = parsed.league.ifBlank { category }
+            out.add(
+                DirectBeinMatchEntry(
+                    homeName = parsed.cleanHome,
+                    awayName = parsed.cleanAway,
+                    rawHomeName = parsed.rawHome,
+                    rawAwayName = parsed.rawAway,
+                    channelNumber = channelNumber,
+                    startEpochMs = startMs,
+                    stopEpochMs = stopMs,
+                    rawTitle = title,
+                    leagueName = effectiveLeague
+                )
+            )
+        }
+        return out
+    }
+
+    private suspend fun fetchEspnRealFixtures(dayStartMs: Long, dayEndMs: Long): List<EspnFixture>? = coroutineScope {
+        val utcFmt = SimpleDateFormat("yyyyMMdd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val dateKeys = linkedSetOf(
+            utcFmt.format(Date(dayStartMs - 4L * 3600_000L)),
+            utcFmt.format(Date(dayStartMs)),
+            utcFmt.format(Date(max(dayStartMs, dayEndMs - 1L)))
+        )
+        val baseUrl = directEspnScoreboardBaseUrlOverride ?: ESPN_SCOREBOARD_URL
+        val responses = dateKeys.map { dk ->
+            async(Dispatchers.IO) {
+                try {
+                    val req = Request.Builder()
+                        .url("$baseUrl?dates=$dk")
+                        .header("User-Agent", DIRECT_OPTA_BROWSER_UA)
+                        .header("Accept", "application/json, */*")
+                        .build()
+                    epgClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val body = resp.body?.string().orEmpty()
+                        if (body.isBlank()) return@use null
+                        parseEspnScoreboardJson(body)
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+        }.awaitAll()
+        val ok = responses.filterNotNull()
+        if (ok.isEmpty()) return@coroutineScope null
+        ok.flatten()
+    }
+
+    internal fun parseEspnScoreboardJson(jsonText: String): List<EspnFixture> {
+        val root = runCatching { JSONObject(jsonText) }.getOrNull() ?: return emptyList()
+        val events = root.optJSONArray("events") ?: return emptyList()
+        val out = ArrayList<EspnFixture>(events.length())
+        for (i in 0 until events.length()) {
+            val ev = events.optJSONObject(i) ?: continue
+            val kickoffMs = parseIsoUtcMillis(ev.optString("date"))
+            if (kickoffMs <= 0L) continue
+            val comps = ev.optJSONArray("competitions") ?: continue
+            val comp = comps.optJSONObject(0) ?: continue
+            val competitors = comp.optJSONArray("competitors") ?: continue
+            var home = ""
+            var away = ""
+            for (j in 0 until competitors.length()) {
+                val c = competitors.optJSONObject(j) ?: continue
+                val ha = c.optString("homeAway")
+                val teamName = c.optJSONObject("team")?.let { t ->
+                    t.optString("displayName").ifBlank { t.optString("name") }
+                }.orEmpty().trim()
+                if (ha == "home") home = teamName
+                else if (ha == "away") away = teamName
+            }
+            if (home.isBlank() || away.isBlank()) continue
+            val typeObj = ev.optJSONObject("status")?.optJSONObject("type")
+            val state = typeObj?.optString("state").orEmpty().lowercase(Locale.US)
+            val statusName = typeObj?.optString("name").orEmpty().uppercase(Locale.US)
+            val desc = typeObj?.optString("description").orEmpty().uppercase(Locale.US)
+            val postponedOrCanceled = statusName.contains("POSTPONE") || statusName.contains("CANCEL") ||
+                desc.contains("POSTPONE") || desc.contains("CANCEL")
+            out.add(
+                EspnFixture(
+                    homeName = home,
+                    awayName = away,
+                    kickoffMs = kickoffMs,
+                    state = state,
+                    isPostponedOrCanceled = postponedOrCanceled
+                )
+            )
+        }
+        return out
+    }
+
+    internal fun refineDirectEntriesWithEspn(
+        entries: List<DirectBeinMatchEntry>,
+        espnFixtures: List<EspnFixture>,
+        requireEspnMatch: Boolean,
+        dayStartMs: Long,
+        dayEndMs: Long,
+        nowMs: Long
+    ): List<DirectBeinMatchEntry> {
+        val out = ArrayList<DirectBeinMatchEntry>(entries.size)
+        for (entry in entries) {
+            val matched = espnFixtures.firstOrNull { fx ->
+                val sameTeams = (isSameTeam(entry.homeName, fx.homeName) && isSameTeam(entry.awayName, fx.awayName)) ||
+                    (isSameTeam(entry.homeName, fx.awayName) && isSameTeam(entry.awayName, fx.homeName))
+                if (!sameTeams) return@firstOrNull false
+                fx.kickoffMs in (entry.startEpochMs - KICKOFF_MATCH_BEFORE_MS)..(entry.startEpochMs + KICKOFF_MATCH_AFTER_MS)
+            }
+            if (matched != null) {
+                if (matched.isPostponedOrCanceled) continue
+                val refinedStopMs = max(entry.stopEpochMs, matched.kickoffMs + 115L * 60_000L)
+                val inToday = matched.kickoffMs in dayStartMs until dayEndMs ||
+                    (matched.kickoffMs in (dayStartMs - 4L * 3600_000L) until dayStartMs && refinedStopMs > nowMs)
+                if (!inToday) continue
+                out.add(
+                    entry.copy(
+                        startEpochMs = matched.kickoffMs,
+                        stopEpochMs = refinedStopMs
+                    )
+                )
+            } else if (!requireEspnMatch) {
+                out.add(entry)
+            }
+        }
+        return deduplicateDirectEntries(out)
+    }
+
+    private fun deduplicateDirectEntries(candidates: List<DirectBeinMatchEntry>): List<DirectBeinMatchEntry> {
+        val byPairKey = LinkedHashMap<String, DirectBeinMatchEntry>()
+        for (entry in candidates.sortedBy { it.startEpochMs }) {
+            val hKey = FootballLogosCcRepository.normalizeText(entry.homeName)
+            val aKey = FootballLogosCcRepository.normalizeText(entry.awayName)
+            val pairKey = if (hKey <= aKey) "$hKey|$aKey" else "$aKey|$hKey"
+            if (!byPairKey.containsKey(pairKey)) {
+                byPairKey[pairKey] = entry
+            }
+        }
+        return byPairKey.values.toList()
+    }
+
+    private fun parseIsoUtcMillis(raw: String): Long {
+        val s = raw.trim()
+        if (s.isEmpty()) return 0L
+        val normalized = when {
+            s.endsWith("Z", ignoreCase = true) -> s.dropLast(1) + "+0000"
+            else -> s
+        }
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
+            "yyyy-MM-dd'T'HH:mmZ"
+        )
+        for (pat in patterns) {
+            val fmt = SimpleDateFormat(pat, Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+                isLenient = false
+            }
+            val parsed = runCatching { fmt.parse(normalized)?.time }.getOrNull()
+            if (parsed != null && parsed > 0L) return parsed
+        }
+        return 0L
+    }
+
+    private fun readDirectDiskCache(): List<DirectBeinMatchEntry> {
+        val raw = schedulePrefs()?.getString(KEY_DIRECT_MATCHES_JSON, null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val out = ArrayList<DirectBeinMatchEntry>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val home = o.optString("h")
+                val away = o.optString("a")
+                val ch = o.optInt("ch")
+                if (home.isBlank() || away.isBlank() || ch !in 1..9) continue
+                out.add(
+                    DirectBeinMatchEntry(
+                        homeName = home,
+                        awayName = away,
+                        rawHomeName = o.optString("rh", home),
+                        rawAwayName = o.optString("ra", away),
+                        channelNumber = ch,
+                        startEpochMs = o.optLong("start"),
+                        stopEpochMs = o.optLong("stop"),
+                        rawTitle = o.optString("title"),
+                        leagueName = o.optString("lg")
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    private fun writeDirectDiskCache(
+        nowMs: Long,
+        entries: List<DirectBeinMatchEntry>,
+        expirationMs: Long = computeDayExpirationMs(nowMs)
+    ) {
+        runCatching {
+            val arr = JSONArray()
+            for (e in entries) {
+                arr.put(
+                    JSONObject().apply {
+                        put("h", e.homeName)
+                        put("a", e.awayName)
+                        put("rh", e.rawHomeName)
+                        put("ra", e.rawAwayName)
+                        put("ch", e.channelNumber)
+                        put("start", e.startEpochMs)
+                        put("stop", e.stopEpochMs)
+                        put("title", e.rawTitle)
+                        put("lg", e.leagueName)
+                    }
+                )
+            }
+            schedulePrefs()?.edit()
+                ?.putString(KEY_DIRECT_MATCHES_JSON, arr.toString())
+                ?.putLong(KEY_DIRECT_FETCHED_AT_MS, nowMs)
+                ?.putLong(KEY_DIRECT_EXPIRATION_MS, expirationMs)
+                ?.apply()
+        }
+    }
+
+    internal fun buildDirectSportMatches(
+        entries: List<DirectBeinMatchEntry>,
+        logoIndex: FootballLogosCcRepository.CatalogIndex?,
+        nowMs: Long
+    ): List<SportMatch> {
+        val matches = entries.mapNotNull { e ->
+            val hLogo = if (logoIndex != null) {
+                FootballLogosCcRepository.resolveLogoUrlFromIndex(logoIndex, e.rawHomeName, e.leagueName)
+            } else ""
+            val aLogo = if (logoIndex != null) {
+                FootballLogosCcRepository.resolveLogoUrlFromIndex(logoIndex, e.rawAwayName, e.leagueName)
+            } else ""
+            if (hLogo.isBlank() || aLogo.isBlank()) return@mapNotNull null
+            e.toSportMatch(nowMs, hLogo, aLogo)
+        }
+        return matches.sortedWith(
+            compareBy<SportMatch>(
+                {
+                    when {
+                        it.isLiveNow(nowMs) -> 0
+                        it.status == MatchStatus.FINISHED || (it.stopEpochMs > it.startEpochMs && nowMs >= it.stopEpochMs) -> 2
+                        else -> 1
+                    }
+                },
+                { it.startEpochMs },
+                { it.beinChannelNumber }
+            )
+        )
+    }
+
+    private suspend fun raceDirectXmltvUrlList(
+        urls: List<String>,
+        dayStartMs: Long,
+        dayEndMs: Long,
+        nowMs: Long
+    ): List<DirectBeinMatchEntry> = coroutineScope {
+        if (urls.isEmpty()) return@coroutineScope emptyList()
+        val winner = CompletableDeferred<List<DirectBeinMatchEntry>>()
+        val jobs = urls.map { url ->
+            async(Dispatchers.IO) {
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .cacheControl(CacheControl.FORCE_NETWORK)
+                        .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+                        .header("Accept", "application/xml, text/xml, application/gzip, */*")
+                        .build()
+                    val parsed = xmltvClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use emptyList()
+                        val rawStream = resp.body?.byteStream() ?: return@use emptyList()
+                        parseDirectXmltvAutoStream(rawStream, dayStartMs, dayEndMs, nowMs)
+                    }
+                    if (parsed.isNotEmpty() && !winner.isCompleted) {
+                        winner.complete(parsed)
+                    }
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val watcher = launch {
+            jobs.awaitAll()
+            if (!winner.isCompleted) winner.complete(emptyList())
+        }
+        val result = winner.await()
+        jobs.forEach { it.cancel() }
+        watcher.cancel()
+        result
+    }
+
+    private fun parseDirectXmltvAutoStream(
+        rawStream: InputStream,
+        dayStartMs: Long,
+        dayEndMs: Long,
+        nowMs: Long
+    ): List<DirectBeinMatchEntry> {
+        val buffered = BufferedInputStream(rawStream, 65536)
+        buffered.mark(4)
+        val b0 = buffered.read()
+        val b1 = buffered.read()
+        buffered.reset()
+        val stream: InputStream = if (b0 == 0x1f && b1 == 0x8b) {
+            GZIPInputStream(buffered, 65536)
+        } else {
+            buffered
+        }
+        return stream.use { s ->
+            parseDirectXmltvStreamInternal(s, dayStartMs, dayEndMs, nowMs)
+        }
+    }
+
+    internal fun parseDirectXmltvText(
+        xmlText: String,
+        dayStartMs: Long,
+        dayEndMs: Long,
+        nowMs: Long
+    ): List<DirectBeinMatchEntry> {
+        return parseDirectXmltvStreamInternal(
+            stream = java.io.ByteArrayInputStream(xmlText.toByteArray(Charsets.UTF_8)),
+            dayStartMs = dayStartMs,
+            dayEndMs = dayEndMs,
+            nowMs = nowMs
+        )
+    }
+
+    private fun parseDirectXmltvStreamInternal(
+        stream: InputStream,
+        dayStartMs: Long,
+        dayEndMs: Long,
+        nowMs: Long
+    ): List<DirectBeinMatchEntry> {
+        val factory = XmlPullParserFactory.newInstance()
+        factory.isNamespaceAware = false
+        val parser = factory.newPullParser()
+        parser.setInput(stream, "UTF-8")
+
+        val channelMap = HashMap<String, Pair<Int, String>>()
+        val candidates = ArrayList<DirectBeinMatchEntry>()
+
+        var currentChannelId = ""
+        val currentDisplayNames = ArrayList<String>()
+
+        var progChannelId = ""
+        var progStartStr = ""
+        var progStopStr = ""
+        var progTitle = ""
+        var progSubTitle = ""
+        var progDesc = ""
+        var inTitle = false
+        var inSubTitle = false
+        var inDesc = false
+        var inDisplayName = false
+
+        var eventType = parser.eventType
+        while (eventType != XmlPullParser.END_DOCUMENT) {
+            when (eventType) {
+                XmlPullParser.START_TAG -> {
+                    when (parser.name) {
+                        "channel" -> {
+                            currentChannelId = parser.getAttributeValue(null, "id").orEmpty()
+                            currentDisplayNames.clear()
+                        }
+                        "display-name" -> inDisplayName = true
+                        "programme" -> {
+                            progChannelId = parser.getAttributeValue(null, "channel").orEmpty()
+                            progStartStr = parser.getAttributeValue(null, "start").orEmpty()
+                            progStopStr = parser.getAttributeValue(null, "stop").orEmpty()
+                            progTitle = ""
+                            progSubTitle = ""
+                            progDesc = ""
+                        }
+                        "title" -> inTitle = true
+                        "sub-title" -> inSubTitle = true
+                        "desc" -> inDesc = true
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    val text = parser.text.orEmpty()
+                    when {
+                        inDisplayName -> currentDisplayNames.add(text)
+                        inTitle -> progTitle += text
+                        inSubTitle -> progSubTitle += text
+                        inDesc -> progDesc += text
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    when (parser.name) {
+                        "display-name" -> inDisplayName = false
+                        "title" -> inTitle = false
+                        "sub-title" -> inSubTitle = false
+                        "desc" -> inDesc = false
+                        "channel" -> {
+                            val resolved = resolveArabicBeinChannel1To9(currentChannelId, currentDisplayNames)
+                            if (resolved != null) {
+                                channelMap[currentChannelId] = resolved
+                            }
+                        }
+                        "programme" -> {
+                            val resolved = channelMap[progChannelId]
+                            if (resolved != null) {
+                                val (startMs, rawStopMs) = parseProgrammeTimes(progStartStr, progStopStr)
+                                val hasExplicitStop = rawStopMs > startMs && startMs > 0L
+                                val stopMs = if (hasExplicitStop) rawStopMs else if (startMs > 0L) startMs + 115L * 60_000L else 0L
+                                val durationMin = if (hasExplicitStop) (rawStopMs - startMs) / 60_000L else 115L
+                                val inToday = startMs in dayStartMs until dayEndMs ||
+                                    (startMs in (dayStartMs - 4L * 60L * 60_000L) until dayStartMs && stopMs > nowMs)
+                                if (inToday &&
+                                    durationMin in DIRECT_MIN_FULL_MATCH_MINUTES..DIRECT_MAX_FULL_MATCH_MINUTES &&
+                                    !isNonFootballOrNonMatchForDirectMode(progTitle, progSubTitle, progDesc)
+                                ) {
+                                    val parsed = extractDirectTeamsAndLeague(progTitle, progSubTitle, progDesc)
+                                    if (parsed != null) {
+                                        candidates.add(
+                                            DirectBeinMatchEntry(
+                                                homeName = parsed.cleanHome,
+                                                awayName = parsed.cleanAway,
+                                                rawHomeName = parsed.rawHome,
+                                                rawAwayName = parsed.rawAway,
+                                                channelNumber = resolved.first,
+                                                startEpochMs = startMs,
+                                                stopEpochMs = stopMs,
+                                                rawTitle = progTitle,
+                                                leagueName = parsed.league
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            eventType = parser.next()
+        }
+
+        // Deduplicate identical match airings on the same day, keeping the earliest full broadcast window
+        val byPairKey = LinkedHashMap<String, DirectBeinMatchEntry>()
+        for (entry in candidates.sortedBy { it.startEpochMs }) {
+            val hKey = FootballLogosCcRepository.normalizeText(entry.homeName)
+            val aKey = FootballLogosCcRepository.normalizeText(entry.awayName)
+            val pairKey = if (hKey <= aKey) "$hKey|$aKey" else "$aKey|$hKey"
+            if (!byPairKey.containsKey(pairKey)) {
+                byPairKey[pairKey] = entry
+            }
+        }
+        return byPairKey.values.toList()
+    }
+
+    private data class DirectParsedMatch(
+        val cleanHome: String,
+        val cleanAway: String,
+        val rawHome: String,
+        val rawAway: String,
+        val league: String
+    )
+
+    private fun isNonFootballOrNonMatchForDirectMode(title: String, subTitle: String, desc: String): Boolean {
+        if (title.contains(" / ")) return true // tennis / padel doubles
+        val combined = "$title $subTitle $desc".lowercase(Locale.US)
+        val nonFootballOrNonMatchKeywords = listOf(
+            "إعادة", "تسجيل", "مسجل", "ملخص", "replay", "rerun", "highlight", "mini match", "mini-match",
+            "magazine", "review", "preview", "stories", "netbusters", "behind the scene", "farewell",
+            "all goals", "best of", "in the footsteps", "press conference", "post-match", "pre-match",
+            "countdown", "show", "analysis",
+            // Non-football sports on beIN SPORTS 1-9
+            "nba", "nfl", "national football league", "formula 1", "grand prix", "f1 ",
+            "tennis", "wta", "atp", "roland garros", "australian open", "wimbledon", "us open",
+            "philippe-chatrier", "arthur ashe", "rod laver", "centre court", "court 1",
+            "singles final", "double final", "doubles final", "evening session", "day session",
+            "padel", "fip ", "handball", "starligue", "volleyball", "volstar",
+            "triathlon", "utmb", "athletics", "diamond league", "snooker", "golf", "rugby",
+            "cycling", "motogp", "darts", "swimming", "boxing", "ufc", "mma", "cricket",
+            "nhl", "hockey", "baseball", "mlb", "squash", "badminton", "table tennis",
+            "practice 1", "practice 2", "practice 3", "qualifying",
+            "sabalenka", "alcaraz", "djokovic", "rybakina", "zverev", "shelton", "sinner", "swiatek"
+        )
+        return nonFootballOrNonMatchKeywords.any { combined.contains(it) }
+    }
+
+    private val JAMMED_LEAGUE_SPLIT_REGEX = Regex("""\s+-(?=[A-Za-z])""")
+
+    private fun extractDirectTeamsAndLeague(title: String, subTitle: String, desc: String): DirectParsedMatch? {
+        val sources = listOf(title, subTitle).filter { it.isNotBlank() }
+        for (rawSource in sources) {
+            var cleaned = TEAM_LIVE_PREFIX_REGEX.replace(rawSource.trim(), "")
+            val prefixed = TEAM_COLON_PREFIX_REGEX.find(cleaned)
+            if (prefixed != null && PRIMARY_TEAM_SPLIT_PATTERNS.any { it.containsMatchIn(prefixed.groupValues[1]) }) {
+                cleaned = prefixed.groupValues[1].trim()
+            }
+            for (pat in PRIMARY_TEAM_SPLIT_PATTERNS) {
+                val parts = cleaned.split(pat, limit = 2)
+                if (parts.size == 2) {
+                    val rawHome = trimJammedLeagueSuffix(splitDirectTeamFromPrefix(parts[0]))
+                    val rightAndLeague = splitDirectRightAndLeague(parts[1])
+                    val rawAway = trimJammedLeagueSuffix(rightAndLeague.first)
+                    val league = rightAndLeague.second
+                    val cleanHome = PAREN_CONTENT_REGEX.replace(rawHome, " ").replace(WHITESPACE_REGEX, " ").trim()
+                    val cleanAway = PAREN_CONTENT_REGEX.replace(rawAway, " ").replace(WHITESPACE_REGEX, " ").trim()
+                    if (cleanHome.length >= 2 && cleanAway.length >= 2) {
+                        return DirectParsedMatch(
+                            cleanHome = cleanHome,
+                            cleanAway = cleanAway,
+                            rawHome = rawHome,
+                            rawAway = rawAway,
+                            league = league
+                        )
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun splitDirectTeamFromPrefix(rawLeft: String): String {
+        val beforePipe = rawLeft.substringBefore("|").trim()
+        val segments = TRAILING_COMPETITION_SPLIT_REGEX.split(beforePipe)
+        if (segments.size >= 2) {
+            val looksLikePrefixLeague = segments[0].lowercase(Locale.US).let { seg ->
+                seg.contains("league") || seg.contains("laliga") || seg.contains("cup") ||
+                    seg.contains("championship") || seg.contains("efl") || seg.contains("bundesliga") ||
+                    seg.contains("serie") || seg.contains("ligue") || seg.contains("final") ||
+                    seg.contains("202") || seg.contains("fifa") || seg.contains("uefa") ||
+                    seg.contains("caf") || seg.contains("afc")
+            }
+            if (looksLikePrefixLeague) {
+                return segments.drop(1).joinToString(" - ").trim()
+            }
+            return beforePipe
+        }
+        return beforePipe
+    }
+
+    private fun splitDirectRightAndLeague(rawRight: String): Pair<String, String> {
+        val beforePipe = rawRight.substringBefore("|")
+        // Preserve hyphenated team names like "Thể Công – Viettel - AFC Champions League Two 2026/2027"
+        val segments = TRAILING_COMPETITION_SPLIT_REGEX.split(beforePipe)
+        if (segments.size >= 2) {
+            // Find the first segment after index 0 that looks like a competition/season/round descriptor
+            val leagueIdx = (1 until segments.size).firstOrNull { idx ->
+                val seg = segments[idx].lowercase(Locale.US)
+                seg.contains("league") || seg.contains("laliga") || seg.contains("cup") ||
+                    seg.contains("championship") || seg.contains("efl") || seg.contains("bundesliga") ||
+                    seg.contains("serie") || seg.contains("ligue") || seg.contains("week") ||
+                    seg.contains("md") || seg.contains("202") || seg.contains("super") ||
+                    seg.contains("fifa") || seg.contains("uefa") || seg.contains("caf") || seg.contains("afc")
+            } ?: 1
+            val teamPart = segments.take(leagueIdx).joinToString(" - ").trim()
+            val leaguePart = segments.drop(leagueIdx).joinToString(" - ").trim()
+            return trimJammedLeagueSuffix(teamPart) to leaguePart
+        }
+        val jammedSplit = JAMMED_LEAGUE_SPLIT_REGEX.split(beforePipe, limit = 2)
+        if (jammedSplit.size == 2) {
+            return jammedSplit[0].trim() to jammedSplit[1].trim()
+        }
+        return beforePipe.trim() to ""
+    }
+
+    private fun trimJammedLeagueSuffix(chunk: String): String {
+        val split = JAMMED_LEAGUE_SPLIT_REGEX.split(chunk, limit = 2)
+        return if (split.size == 2) {
+            val tail = split[1].lowercase(Locale.US)
+            if (tail.contains("ligue") || tail.contains("league") || tail.contains("cup") ||
+                tail.contains("laliga") || tail.contains("championship") || tail.contains("efl")
+            ) {
+                split[0].trim()
+            } else {
+                chunk.trim()
+            }
+        } else {
+            chunk.trim()
+        }
     }
 
     /**
