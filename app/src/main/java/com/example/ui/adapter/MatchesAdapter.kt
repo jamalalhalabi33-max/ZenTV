@@ -15,7 +15,7 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.example.R
 import com.example.data.image.TvImageLoader
-import com.example.data.matches.MatchHtmlParser
+import com.example.data.matches.BeinArabicEpgRepository
 import com.example.data.matches.MatchStatus
 import com.example.data.matches.SportMatch
 import com.example.ui.util.FocusUtils
@@ -369,7 +369,7 @@ class MatchesAdapter(
                         lastKickoffFormatted
                     } else {
                         lastKickoffRaw = rawKickoff
-                        MatchHtmlParser.formatRawTime24Hour(rawKickoff).ifBlank { "TBD" }.also {
+                        BeinArabicEpgRepository.formatRawTime24Hour(rawKickoff).ifBlank { "TBD" }.also {
                             lastKickoffFormatted = it
                         }
                     }

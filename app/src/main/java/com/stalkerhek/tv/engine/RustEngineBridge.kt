@@ -82,7 +82,6 @@ object RustEngineBridge {
     external fun nativeResolveHostIps(hostname: String): String
     external fun nativeHttpGetJson(url: String, headersJson: String, timeoutMs: Int): String
     external fun nativeFetchTodayMatches(baseUrl: String): String
-    external fun nativeResolveMatchStreams(watchUrl: String, externalMatchId: String): String
     external fun nativeParseYallakoraMatches(html: String, nowMs: Long): String
     external fun nativeFetchAndParseBeinXmltv(urlsJson: String, dayStartMs: Long, dayEndMs: Long): String
     external fun nativeFindBeinChannelForMatch(matchJson: String, scheduleJson: String): Int
@@ -326,15 +325,6 @@ object RustEngineBridge {
         if (!isFullRustBackendActive) return null
         return try {
             nativeFetchTodayMatches(baseUrl)
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    fun safeResolveMatchStreams(watchUrl: String, externalMatchId: String): String? {
-        if (!isFullRustBackendActive) return null
-        return try {
-            nativeResolveMatchStreams(watchUrl, externalMatchId)
         } catch (_: Throwable) {
             null
         }

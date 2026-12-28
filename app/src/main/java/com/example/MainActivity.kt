@@ -64,7 +64,6 @@ import com.example.data.image.TvImageLoader
 import com.example.data.matches.BeinArabicEpgRepository
 import com.example.data.matches.BeinChannelResolver
 import com.example.data.matches.BeinChannelTarget
-import com.example.data.matches.MatchRepository
 import com.example.data.matches.SportMatch
 import com.example.data.network.NetworkClients
 import com.example.data.model.CategorySummary
@@ -8040,7 +8039,7 @@ class MainActivity : FragmentActivity() {
         matchesTickerJob = lifecycleScope.launch {
             while (isActive && currentTab == TAB_MATCHES) {
                 val nowMs = System.currentTimeMillis()
-                val delayMs = MatchRepository.computeNextMatchRefreshDelayMs(unfilteredMatches, nowMs)
+                val delayMs = BeinArabicEpgRepository.computeNextMatchRefreshDelayMs(unfilteredMatches, nowMs)
                     ?: break
                 delay(delayMs)
                 if (!isActive || currentTab != TAB_MATCHES) break

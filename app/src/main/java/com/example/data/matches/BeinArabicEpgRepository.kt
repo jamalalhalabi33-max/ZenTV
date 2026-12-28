@@ -97,6 +97,10 @@ object BeinArabicEpgRepository {
     private const val EMPTY_DIRECT_CACHE_TTL_MS = 2L * 60L * 60L * 1000L
     private const val KICKOFF_MATCH_BEFORE_MS = 20L * 60_000L
     private const val KICKOFF_MATCH_AFTER_MS = 90L * 60_000L
+    const val DEFAULT_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+    private const val PRE_KICKOFF_REFRESH_OFFSET_MS = 60_000L
+    private const val POST_KICKOFF_REFRESH_OFFSET_MS = 105L * 60_000L
     private const val DIRECT_OPTA_BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
     internal const val CACHE_TTL_MS = 24L * 60L * 60L * 1000L
@@ -1002,7 +1006,7 @@ object BeinArabicEpgRepository {
                     val req = Request.Builder()
                         .url(url)
                         .cacheControl(CacheControl.FORCE_NETWORK)
-                        .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+                        .header("User-Agent", DEFAULT_USER_AGENT)
                         .header("Accept", "application/xml, text/xml, application/gzip, */*")
                         .build()
                     val parsed = xmltvClient.newCall(req).execute().use { resp ->
@@ -2421,7 +2425,7 @@ object BeinArabicEpgRepository {
         val req = Request.Builder()
             .url(targetUrl)
             .cacheControl(CacheControl.FORCE_NETWORK)
-            .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+            .header("User-Agent", DEFAULT_USER_AGENT)
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Accept-Language", "ar,en-US;q=0.8,en;q=0.6")
             .build()
@@ -2594,7 +2598,7 @@ object BeinArabicEpgRepository {
                     val req = Request.Builder()
                         .url(url)
                         .cacheControl(CacheControl.FORCE_NETWORK)
-                        .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+                        .header("User-Agent", DEFAULT_USER_AGENT)
                         .header("Accept", "application/xml, text/xml, application/gzip, */*")
                         .build()
                     val matches = xmltvClient.newCall(req).execute().use { resp ->
@@ -2949,7 +2953,7 @@ object BeinArabicEpgRepository {
                 val html = runCatching {
                     val req = Request.Builder()
                         .url(url)
-                        .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+                        .header("User-Agent", DEFAULT_USER_AGENT)
                         .build()
                     epgClient.newCall(req).execute().use { resp ->
                         if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
@@ -3102,5 +3106,48 @@ object BeinArabicEpgRepository {
             )
         }
         return out
+    }
+
+    internal fun computeNextMatchRefreshDelayMs(
+        matches: List<SportMatch>,
+        nowMs: Long
+    ): Long? {
+        var nextWakeMs = Long.MAX_VALUE
+        for (match in matches) {
+            val kickoffMs = match.startEpochMs
+            if (kickoffMs <= 0L) continue
+            val preKickoffMs = kickoffMs - PRE_KICKOFF_REFRESH_OFFSET_MS
+            val postKickoffMs = kickoffMs + POST_KICKOFF_REFRESH_OFFSET_MS
+            val candidateMs = when {
+                preKickoffMs > nowMs -> preKickoffMs
+                postKickoffMs > nowMs -> postKickoffMs
+                else -> continue
+            }
+            if (candidateMs < nextWakeMs) {
+                nextWakeMs = candidateMs
+            }
+        }
+        if (nextWakeMs == Long.MAX_VALUE) return null
+        return ((nextWakeMs - nowMs) + 250L).coerceAtLeast(1_000L)
+    }
+
+    fun formatRawTime24Hour(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val regex = Regex("""\b(\d{1,2}):(\d{2})(?:\s*([AaPp][Mm]|[صم]))?""")
+        val m = regex.find(trimmed) ?: return trimmed
+        var hour = m.groupValues[1].toIntOrNull() ?: return trimmed
+        val minute = m.groupValues[2].toIntOrNull() ?: return trimmed
+        val ampm = m.groupValues[3].uppercase(Locale.US)
+        if (ampm == "PM" || ampm == "م") {
+            if (hour in 1..11) hour += 12
+        } else if (ampm == "AM" || ampm == "ص") {
+            if (hour == 12) hour = 0
+        }
+        return if (hour in 0..23 && minute in 0..59) {
+            String.format(Locale.US, "%02d:%02d", hour, minute)
+        } else {
+            trimmed
+        }
     }
 }

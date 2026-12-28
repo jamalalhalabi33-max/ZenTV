@@ -46,7 +46,6 @@ class OptimizationVerificationTest {
         val vod = NetworkClients.vodClient
         val portal = NetworkClients.portalClient
         val live = NetworkClients.liveBaseClient
-        val match = NetworkClients.matchClient
         val epg = NetworkClients.epgClient
         val translator = NetworkClients.translatorClient
         val probe = NetworkClients.liveProbeClient
@@ -54,7 +53,6 @@ class OptimizationVerificationTest {
         val proxyPump = NetworkClients.proxyStreamPumpClient
 
         // Background/UI clients share one evictable pool
-        assertSame(base.connectionPool, match.connectionPool)
         assertSame(base.connectionPool, epg.connectionPool)
         assertSame(base.connectionPool, translator.connectionPool)
         assertTrue(NetworkClients.isPoolInitialized())

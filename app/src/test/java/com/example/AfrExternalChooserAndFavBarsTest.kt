@@ -19,7 +19,6 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.FavoriteCategory
 import com.example.data.model.VideoPlayerApp
 import com.example.data.settings.SettingsManager as DataSettingsManager
-import com.example.player.MatchExoPlayerEngine
 import com.example.player.PlayerActivity
 import com.example.player.VodExoPlayerEngine
 import com.example.player.ZeroStreamEngine
@@ -69,14 +68,6 @@ class AfrExternalChooserAndFavBarsTest {
             assertEquals(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF, exo.videoChangeFrameRateStrategy)
         } finally {
             zeroEngine.release()
-        }
-
-        val matchEngine = MatchExoPlayerEngine(context = ctx)
-        try {
-            val exo = matchEngine.initPlayer()
-            assertEquals(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF, exo.videoChangeFrameRateStrategy)
-        } finally {
-            matchEngine.release()
         }
 
         val vodEngine = VodExoPlayerEngine(context = ctx)

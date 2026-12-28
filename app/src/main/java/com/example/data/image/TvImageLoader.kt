@@ -589,15 +589,8 @@ class TvImageLoader private constructor(context: Context) {
         return url.contains("football-logos.cc", ignoreCase = true)
     }
 
-    private fun isTvsiiirLogoUrl(url: String): Boolean {
-        return url.contains("tvsiiir.co", ignoreCase = true) ||
-            url.contains("tvsiir.co", ignoreCase = true)
-    }
-
     private fun isTransparentMatchLogoUrl(url: String): Boolean {
-        return isTransparentLogosCcUrl(url) ||
-            isTvsiiirLogoUrl(url) ||
-            url.contains("fabor-tv.to", ignoreCase = true)
+        return isTransparentLogosCcUrl(url)
     }
 
     fun getFavoriteLogoCacheDir(context: Context): File =
@@ -822,20 +815,6 @@ class TvImageLoader private constructor(context: Context) {
                     transformations(WHITE_BOX_TRANSFORMATION)
                 }
                 crossfade(false)
-                when {
-                    validUrl.contains("fabor-tv.to", ignoreCase = true) -> {
-                        addHeader("Referer", "https://fabor-tv.to/")
-                    }
-                    validUrl.contains("tvsiiir.co", ignoreCase = true) -> {
-                        addHeader("Referer", "https://tvsiiir.co/")
-                    }
-                    validUrl.contains("siretv.net", ignoreCase = true) -> {
-                        addHeader("Referer", "https://siretv.net/")
-                    }
-                    validUrl.contains("tvsiir.co", ignoreCase = true) -> {
-                        addHeader("Referer", "https://tvsiir.co/")
-                    }
-                }
                 listener(
                     onError = { _, _ ->
                         failedUrlTimestamps.put(validUrl, System.currentTimeMillis())
@@ -869,20 +848,6 @@ class TvImageLoader private constructor(context: Context) {
             .apply {
                 if (!isTransparentMatchLogoUrl(validUrl)) {
                     transformations(WHITE_BOX_TRANSFORMATION)
-                }
-                when {
-                    validUrl.contains("fabor-tv.to", ignoreCase = true) -> {
-                        addHeader("Referer", "https://fabor-tv.to/")
-                    }
-                    validUrl.contains("tvsiiir.co", ignoreCase = true) -> {
-                        addHeader("Referer", "https://tvsiiir.co/")
-                    }
-                    validUrl.contains("siretv.net", ignoreCase = true) -> {
-                        addHeader("Referer", "https://siretv.net/")
-                    }
-                    validUrl.contains("tvsiir.co", ignoreCase = true) -> {
-                        addHeader("Referer", "https://tvsiir.co/")
-                    }
                 }
             }
     }
@@ -998,14 +963,13 @@ class TvImageLoader private constructor(context: Context) {
      */
     @OptIn(coil.annotation.ExperimentalCoilApi::class)
     fun purgeMatchTeamLogosIfDue(nowMs: Long = System.currentTimeMillis()): Boolean {
-        val indexPurged = com.example.data.matches.TvsiiirLogoCache.purgeIfDue(nowMs)
-        val prefs = matchLogoPurgePrefs() ?: return indexPurged
+        val prefs = matchLogoPurgePrefs() ?: return false
         val nextPurgeMs = prefs.getLong(KEY_NEXT_MATCH_LOGO_PURGE_MS, 0L)
         if (nextPurgeMs <= 0L) {
             prefs.edit().putLong(KEY_NEXT_MATCH_LOGO_PURGE_MS, computeNextLocal02AmMs(nowMs)).apply()
-            return indexPurged
+            return false
         }
-        if (nowMs < nextPurgeMs) return indexPurged
+        if (nowMs < nextPurgeMs) return false
 
         val trackedUrls = HashSet<String>()
         prefs.getStringSet(KEY_CACHED_MATCH_LOGO_URLS, null)?.let { trackedUrls.addAll(it) }

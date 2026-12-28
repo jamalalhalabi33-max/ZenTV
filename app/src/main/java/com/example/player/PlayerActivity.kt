@@ -43,8 +43,6 @@ import androidx.media3.ui.SubtitleView
 import com.example.R
 import com.example.ai.LiveCueCaptureBuffer
 import com.example.data.db.ZenDatabaseHelper
-import com.example.data.matches.MatchRepository
-import com.example.data.matches.MatchServer
 import com.example.data.settings.SettingsManager as PlayerUiSettingsManager
 import com.example.data.stalker.StalkerPlaybackContext
 import com.example.data.stalker.StalkerPortal
@@ -69,10 +67,7 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var settings: PlayerSettings
     private var streamEngine: ZeroStreamEngine? = null
     private var vodEngine: VodExoPlayerEngine? = null
-    private var matchEngine: MatchExoPlayerEngine? = null
     private var vodUiController: VodPlayerUiController? = null
-    private var matchUiController: MatchPlayerUiController? = null
-    private var webEmbedManager: MatchWebEmbedViewManager? = null
 
     @androidx.annotation.VisibleForTesting
     internal fun getVodUiController(): VodPlayerUiController? = vodUiController
@@ -82,15 +77,6 @@ class PlayerActivity : AppCompatActivity() {
 
     @androidx.annotation.VisibleForTesting
     internal fun getStreamEngine(): ZeroStreamEngine? = streamEngine
-
-    @androidx.annotation.VisibleForTesting
-    internal fun getMatchUiController(): MatchPlayerUiController? = matchUiController
-
-    @androidx.annotation.VisibleForTesting
-    internal fun getMatchEngine(): MatchExoPlayerEngine? = matchEngine
-
-    @androidx.annotation.VisibleForTesting
-    internal fun getWebEmbedManager(): MatchWebEmbedViewManager? = webEmbedManager
 
     @androidx.annotation.VisibleForTesting
     internal fun getVodPlayerView(): PlayerView? = vodPlayerView
@@ -127,13 +113,6 @@ class PlayerActivity : AppCompatActivity() {
     private var vodRecoveryJob: Job? = null
     private var vodRecoveryAttempts: Int = 0
     private var vodCanRefreshToken: Boolean = false
-    private var activeMatchWatchUrl: String = ""
-    private var activeMatchExternalId: String = ""
-    private var activeMatchCardId: String = ""
-    private var resolvedMatchServers: List<MatchServer> = emptyList()
-    private var activeMatchServerIdx: Int = 0
-    private var matchResolveJob: Job? = null
-    private var matchHdExpandJob: Job? = null
     private var activeStalkerContext: StalkerPlaybackContext? = null
     private var activeProxySessionId: String? = null
     private var activeUpstreamUrl: String? = null
@@ -146,7 +125,6 @@ class PlayerActivity : AppCompatActivity() {
     private val sharedLiveCueBuffer = LiveCueCaptureBuffer()
 
     private var isVodPlayback = false
-    private var isMatchPlayback = false
     private var forceLiveM3u8Playback = false
     private var currentVideoWidth = 0
     private var currentVideoHeight = 0
@@ -185,9 +163,7 @@ class PlayerActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (isMatchPlayback) {
-                    closeAndFinishPlayer()
-                } else if (isVodPlayback) {
+                if (isVodPlayback) {
                     val handled = vodUiController?.handleKeyEvent(
                         KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK)
                     ) == true
@@ -226,31 +202,25 @@ class PlayerActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
         externalInspectJob?.cancel()
         externalInspectJob = null
-        matchResolveJob?.cancel()
-        matchResolveJob = null
-        matchHdExpandJob?.cancel()
-        matchHdExpandJob = null
 
-        val hasExplicitMatch = targetIntent?.hasExtra(EXTRA_IS_MATCH) == true
         val hasExplicitVod = targetIntent?.hasExtra(EXTRA_IS_VOD) == true
         val isExternalView = ExternalMediaIntentHelper.isExternalViewIntent(targetIntent) &&
-            !hasExplicitMatch && !hasExplicitVod
+            !hasExplicitVod
         val cameFromInternalHandoff = targetIntent?.getBooleanExtra(
             ExternalMediaIntentHelper.EXTRA_FROM_EXTERNAL_INTENT,
             false
         ) == true
 
-        isMatchPlayback = targetIntent?.getBooleanExtra(EXTRA_IS_MATCH, false) ?: false
-        isVodPlayback = !isMatchPlayback && (targetIntent?.getBooleanExtra(EXTRA_IS_VOD, false) ?: false)
-        forceLiveM3u8Playback = !isMatchPlayback && !isVodPlayback && (targetIntent?.getBooleanExtra(EXTRA_FORCE_M3U8, false) == true)
-        fallbackLiveTsUrl = if (!isMatchPlayback && !isVodPlayback) {
+        isVodPlayback = targetIntent?.getBooleanExtra(EXTRA_IS_VOD, false) ?: false
+        forceLiveM3u8Playback = !isVodPlayback && (targetIntent?.getBooleanExtra(EXTRA_FORCE_M3U8, false) == true)
+        fallbackLiveTsUrl = if (!isVodPlayback) {
             targetIntent?.getStringExtra(EXTRA_FALLBACK_TS_URL)?.trim()?.takeIf { it.isNotEmpty() }
         } else {
             null
         }
         hasRenderedAnyLiveFrame = false
         liveChannelOpenedSuccessfully = false
-        channelOpenDeadlineElapsedMs = if (!isMatchPlayback && !isVodPlayback) {
+        channelOpenDeadlineElapsedMs = if (!isVodPlayback) {
             val passedDeadline = targetIntent?.getLongExtra(EXTRA_CHANNEL_OPEN_DEADLINE_ELAPSED_MS, 0L) ?: 0L
             if (passedDeadline > 0L) {
                 passedDeadline
@@ -278,26 +248,6 @@ class PlayerActivity : AppCompatActivity() {
         }
         activeProxySessionId = nextProxySessionId
         activeUpstreamUrl = activeStalkerContext?.upstreamUrl
-
-        if (isMatchPlayback) {
-            val watchUrl = targetIntent?.getStringExtra(EXTRA_MATCH_WATCH_URL)?.trim().orEmpty()
-                .ifBlank { targetIntent?.dataString.orEmpty() }
-            val extId = targetIntent?.getStringExtra(EXTRA_MATCH_EXTERNAL_ID)?.trim().orEmpty()
-            val cardId = targetIntent?.getStringExtra(EXTRA_MATCH_CARD_ID)?.trim().orEmpty()
-            if (watchUrl.isBlank()) {
-                Log.e(tag, "Invalid match URL")
-                finish()
-                return
-            }
-            activeMatchWatchUrl = watchUrl
-            activeMatchExternalId = extId
-            activeMatchCardId = cardId
-            resolvedMatchServers = emptyList()
-            activeMatchServerIdx = 0
-            activeRecoveryTier = 0
-            startMatchPlayback(watchUrl, extId)
-            return
-        }
 
         val streamUri = extractStreamUri(targetIntent)
         val headers = extractHeaders(targetIntent)
@@ -385,302 +335,6 @@ class PlayerActivity : AppCompatActivity() {
                 com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_LIVE
             )
             startLiveTvPlayback(streamUri, headers)
-        }
-    }
-
-    /**
-     * Live Match mode: Uses ZenTV's built-in Obsidian Gold UI (no pause/seek controls),
-     * resolves all available match servers from watchUrl, and switches servers seamlessly in-place.
-     */
-    private fun startMatchPlayback(
-        watchUrl: String,
-        externalMatchId: String,
-        forceSoftwareVideo: Boolean = false,
-        forceSoftwareAudio: Boolean = false,
-        forceStereoPcm: Boolean = false,
-        useTextureView: Boolean = false,
-        recoveryTier: Int = 0
-    ) {
-        com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(
-            com.example.diagnostics.ZenLogRecorder.LogCategory.PLAYBACK_MATCHES
-        )
-        val container = rootContainer ?: return
-        try {
-            val prevController = matchUiController
-            releaseActiveMatchEngineOnly(container, keepUiController = prevController != null)
-            activeRecoveryTier = recoveryTier
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                runCatching {
-                    if (window.colorMode != ActivityInfo.COLOR_MODE_DEFAULT) {
-                        window.colorMode = ActivityInfo.COLOR_MODE_DEFAULT
-                    }
-                }
-            }
-
-            val resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
-            val pv = if (useTextureView) {
-                PlayerView(this).apply {
-                    id = R.id.vod_player_view
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
-                    setBackgroundColor(Color.BLACK)
-                    isFocusable = true
-                    isFocusableInTouchMode = true
-                    keepScreenOn = true
-                    useController = false
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                    setKeepContentOnPlayerReset(true)
-                    setShutterBackgroundColor(Color.TRANSPARENT)
-                    setResizeMode(resizeMode)
-                }
-            } else {
-                (layoutInflater.inflate(R.layout.view_vod_player_surface, container, false) as PlayerView).apply {
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
-                    setKeepContentOnPlayerReset(true)
-                    setShutterBackgroundColor(Color.TRANSPARENT)
-                    setResizeMode(resizeMode)
-                }
-            }
-            vodPlayerView = pv
-            container.addView(pv, 0)
-
-            val controller = prevController ?: run {
-                val hudView = layoutInflater.inflate(R.layout.view_match_controller, container, false)
-                container.addView(hudView)
-                MatchPlayerUiController(
-                    activity = this,
-                    playerView = pv,
-                    controllerRoot = hudView,
-                    onServerSelected = { index, server ->
-                        activeMatchServerIdx = index
-                        matchEngine?.playServer(server)
-                    },
-                    onClosePlayer = { closeAndFinishPlayer() }
-                ).also { matchUiController = it }
-            }
-            controller.onEmbedFocusReturnRequested = {
-                webEmbedManager?.getFocusableView()?.requestFocus()
-            }
-            // Start hidden (Zero-UI) until server pills are resolved for direct-HLS matches
-            controller.setEmbedMode(true)
-            controller.updatePlayerView(pv)
-
-            fun attachExoPlayerAndPlay(serversToPlay: List<com.example.data.matches.MatchServer>, indexToPlay: Int) {
-                if (pv.parent == null) {
-                    container.addView(pv, 0)
-                }
-                vodPlayerView = pv
-                controller.updatePlayerView(pv)
-
-                val engine = matchEngine ?: MatchExoPlayerEngine(
-                    context = this,
-                    forceSoftwareVideo = forceSoftwareVideo,
-                    forceSoftwareAudio = forceSoftwareAudio,
-                    forceStereoPcm = forceStereoPcm,
-                    recoveryTier = recoveryTier,
-                    onStateUpdate = { isBuffering ->
-                        runOnUiThread {
-                            if (!isFinishing && !isDestroyed) {
-                                controller.setConnecting(isBuffering)
-                            }
-                        }
-                    },
-                    onCodecRecoveryNeeded = { swVideo, swAudio, stereoPcm ->
-                        if (!isFinishing && !isDestroyed && recoveryTier < 2) {
-                            startMatchPlayback(
-                                watchUrl = watchUrl,
-                                externalMatchId = externalMatchId,
-                                forceSoftwareVideo = swVideo,
-                                forceSoftwareAudio = swAudio,
-                                forceStereoPcm = stereoPcm,
-                                useTextureView = recoveryTier >= 1,
-                                recoveryTier = recoveryTier + 1
-                            )
-                        }
-                    },
-                    onPlaybackError = { msg ->
-                        Log.w(tag, "Match playback error: $msg")
-                        if (!isFinishing && !isDestroyed) {
-                            controller.setConnecting(false)
-                            com.example.ui.util.ZenToast.show(
-                                this,
-                                msg.ifBlank { "Unable to play this match server." },
-                                com.example.ui.util.ZenToast.LENGTH_LONG
-                            )
-                        }
-                    }
-                ).also { createdEngine ->
-                    matchEngine = createdEngine
-                    val exo = createdEngine.initPlayer()
-                    pv.player = exo
-                    exo.addListener(object : Player.Listener {
-                        override fun onVideoSizeChanged(videoSize: VideoSize) {
-                            if (videoSize.width > 0 && videoSize.height > 0) {
-                                currentVideoWidth = videoSize.width
-                                currentVideoHeight = videoSize.height
-                                currentPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
-                                if (!MobileScreenHelper.isTelevisionDevice(this@PlayerActivity)) {
-                                    vodPlayerView?.apply {
-                                        setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
-                                        requestLayout()
-                                    }
-                                }
-                            }
-                        }
-                    })
-                }
-                controller.setEmbedMode(false)
-                controller.setServers(serversToPlay, indexToPlay)
-                engine.playServer(serversToPlay[indexToPlay])
-            }
-
-            if (resolvedMatchServers.isNotEmpty()) {
-                val idx = activeMatchServerIdx.coerceIn(0, resolvedMatchServers.lastIndex)
-                attachExoPlayerAndPlay(resolvedMatchServers, idx)
-                return
-            }
-
-            controller.setConnecting(true)
-            matchResolveJob?.cancel()
-            matchResolveJob = lifecycleScope.launch {
-                try {
-                    val result = MatchRepository.resolveMatchStreams(
-                        watchUrl = watchUrl,
-                        externalMatchId = externalMatchId,
-                        matchCardId = activeMatchCardId
-                    )
-                    if (isFinishing || isDestroyed) return@launch
-                    if (result.servers.isEmpty()) {
-                        val embedUrl = result.embedUrl?.takeIf { it.isNotBlank() }
-                        if (embedUrl != null) {
-                            startMatchWebEmbed(
-                                embedUrl = embedUrl,
-                                referer = result.embedReferer.ifBlank { result.watchUrl }
-                            )
-                            return@launch
-                        }
-                        val reason = result.errorMessage?.takeIf { it.isNotBlank() }
-                            ?: "No playable stream servers found for this match."
-                        Log.w(tag, "Match resolve returned 0 servers for $watchUrl: $reason")
-                        controller.setConnecting(false)
-                        com.example.ui.util.ZenToast.show(
-                            this@PlayerActivity,
-                            reason,
-                            com.example.ui.util.ZenToast.LENGTH_LONG
-                        )
-                    } else {
-                        resolvedMatchServers = result.servers
-                        activeMatchServerIdx = 0
-                        attachExoPlayerAndPlay(result.servers, 0)
-                        // Probe HLS master playlists in the background (max 64KB each) to add "Server X HD" pills
-                        // without delaying initial playback on low-end Android TV devices.
-                        matchHdExpandJob?.cancel()
-                        matchHdExpandJob = lifecycleScope.launch {
-                            val expanded = MatchRepository.expandServersWithHdVariants(result.servers)
-                            if (isFinishing || isDestroyed || expanded.size <= result.servers.size) return@launch
-                            val activeUrl = resolvedMatchServers.getOrNull(activeMatchServerIdx)?.streamUrl.orEmpty()
-                            resolvedMatchServers = expanded
-                            val newActiveIdx = expanded.indexOfFirst { it.streamUrl == activeUrl }
-                                .takeIf { it >= 0 } ?: 0
-                            activeMatchServerIdx = newActiveIdx
-                            matchUiController?.updateServersPreservingState(expanded, activeUrl)
-                        }
-                    }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (t: Throwable) {
-                    Log.w(tag, "Match resolve failed for $watchUrl", t)
-                    if (!isFinishing && !isDestroyed) {
-                        controller.setConnecting(false)
-                        com.example.ui.util.ZenToast.show(
-                            this@PlayerActivity,
-                            t.localizedMessage?.takeIf { it.isNotBlank() }
-                                ?: "Failed to load match streams.",
-                            com.example.ui.util.ZenToast.LENGTH_LONG
-                        )
-                    }
-                }
-            }
-        } catch (_: Throwable) {
-            matchUiController?.setConnecting(false)
-        }
-    }
-
-    private fun startMatchWebEmbed(embedUrl: String, referer: String) {
-        val container = rootContainer ?: return
-        val controller = matchUiController ?: return
-        matchHdExpandJob?.cancel()
-        matchHdExpandJob = null
-
-        // Release ExoPlayer & PlayerView BEFORE attaching WebView so low-end TVs never contend for hardware codecs
-        vodPlayerView?.let { oldPv ->
-            oldPv.player = null
-            container.removeView(oldPv)
-        }
-        vodPlayerView = null
-        matchEngine?.release()
-        matchEngine = null
-
-        controller.setEmbedMode(true)
-        controller.setConnecting(true)
-
-        val manager = webEmbedManager ?: MatchWebEmbedViewManager(
-            context = this,
-            container = container,
-            onPageReady = {
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        matchUiController?.setConnecting(false)
-                    }
-                }
-            },
-            onRendererDied = {
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) {
-                        closeAndFinishPlayer()
-                    }
-                }
-            }
-        ).also { webEmbedManager = it }
-        manager.attachAndLoad(embedUrl = embedUrl, referer = referer)
-    }
-
-    private fun releaseActiveMatchEngineOnly(container: FrameLayout, keepUiController: Boolean) {
-        webEmbedManager?.release()
-        webEmbedManager = null
-        if (!keepUiController) {
-            matchUiController?.release()
-            matchUiController = null
-        }
-        vodUiController?.release()
-        vodUiController = null
-        aiSubtitleView = null
-
-        vodPlayerView?.let { oldPv ->
-            oldPv.player = null
-            if (keepUiController) {
-                container.removeView(oldPv)
-            }
-        }
-        vodPlayerView = null
-        vodEngine?.release()
-        vodEngine = null
-        matchEngine?.release()
-        matchEngine = null
-        streamEngine?.let { prior ->
-            runCatching { prior.player?.stop() }
-            rawSurfaceView?.let { runCatching { prior.player?.clearVideoSurfaceView(it) } }
-            rawTextureView?.let { runCatching { prior.player?.clearVideoTextureView(it) } }
-            prior.release()
-        }
-        streamEngine = null
-        rawSurfaceView = null
-        rawTextureView = null
-        if (!keepUiController) {
-            container.removeAllViews()
         }
     }
 
@@ -1357,7 +1011,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun scheduleLiveChannelOpenTimeout() {
         mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
-        if (isMatchPlayback || isVodPlayback || liveChannelOpenedSuccessfully) return
+        if (isVodPlayback || liveChannelOpenedSuccessfully) return
         val deadline = channelOpenDeadlineElapsedMs.takeIf { it > 0L }
             ?: (android.os.SystemClock.elapsedRealtime() + CHANNEL_OPEN_TIMEOUT_MS).also {
                 channelOpenDeadlineElapsedMs = it
@@ -1376,7 +1030,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun onChannelOpenTimeoutReached() {
-        if (isMatchPlayback || isVodPlayback || liveChannelOpenedSuccessfully || isFinishing || isDestroyed) {
+        if (isVodPlayback || liveChannelOpenedSuccessfully || isFinishing || isDestroyed) {
             return
         }
         Log.w(tag, "Live channel failed to open within ${CHANNEL_OPEN_TIMEOUT_MS}ms — cancelling stream & proxy")
@@ -1408,16 +1062,6 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun releaseActiveEngines(container: FrameLayout) {
-        matchResolveJob?.cancel()
-        matchResolveJob = null
-        matchHdExpandJob?.cancel()
-        matchHdExpandJob = null
-        webEmbedManager?.release()
-        webEmbedManager = null
-        matchUiController?.release()
-        matchUiController = null
-        matchEngine?.release()
-        matchEngine = null
         vodUiController?.release()
         vodUiController = null
         vodEngine?.release()
@@ -1730,12 +1374,6 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val mController = matchUiController
-        if (isMatchPlayback && mController != null) {
-            if (mController.handleKeyEvent(event)) {
-                return true
-            }
-        }
         val controller = vodUiController
         if (isVodPlayback && controller != null) {
             if (controller.handleKeyEvent(event)) {
@@ -1746,7 +1384,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (isVodPlayback || isMatchPlayback) {
+        if (isVodPlayback) {
             return super.onKeyDown(keyCode, event)
         }
 
@@ -1782,10 +1420,10 @@ class PlayerActivity : AppCompatActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        val activePlayer = when {
-            isMatchPlayback -> matchEngine?.player
-            isVodPlayback -> vodEngine?.player
-            else -> streamEngine?.player
+        val activePlayer = if (isVodPlayback) {
+            vodEngine?.player
+        } else {
+            streamEngine?.player
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) &&
@@ -1824,21 +1462,6 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    override fun onResume() {
-        super.onResume()
-        if (isMatchPlayback) {
-            webEmbedManager?.onResume()
-        }
-    }
-
-    override fun onPause() {
-        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
-        if (!inPip && isMatchPlayback) {
-            webEmbedManager?.onPause()
-        }
-        super.onPause()
-    }
-
     override fun onStop() {
         super.onStop()
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
@@ -1847,11 +1470,8 @@ class PlayerActivity : AppCompatActivity() {
             vodTokenKeepAliveJob = null
             vodBufferingStallJob?.cancel()
             vodBufferingStallJob = null
-            if (isFinishing || isMatchPlayback) {
+            if (isFinishing) {
                 releaseAllPlayers()
-                if (isMatchPlayback && !isFinishing) {
-                    finish()
-                }
             } else {
                 vodEngine?.player?.pause()
                 streamEngine?.player?.pause()
@@ -1874,19 +1494,9 @@ class PlayerActivity : AppCompatActivity() {
         vodBufferingStallJob = null
         vodRecoveryJob?.cancel()
         vodRecoveryJob = null
-        matchResolveJob?.cancel()
-        matchResolveJob = null
-        matchHdExpandJob?.cancel()
-        matchHdExpandJob = null
         activeStalkerContext = null
         runCatching { fallbackErrorDialog?.dismiss() }
         fallbackErrorDialog = null
-        webEmbedManager?.release()
-        webEmbedManager = null
-        matchUiController?.release()
-        matchUiController = null
-        matchEngine?.release()
-        matchEngine = null
         vodUiController?.release()
         vodUiController = null
         vodEngine?.release()
@@ -1933,10 +1543,6 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_STALKER_CONTEXT = "extra_stalker_context"
         const val EXTRA_FORCE_M3U8 = "extra_force_m3u8"
         const val EXTRA_FALLBACK_TS_URL = "extra_fallback_ts_url"
-        const val EXTRA_IS_MATCH = "extra_is_match"
-        const val EXTRA_MATCH_WATCH_URL = "extra_match_watch_url"
-        const val EXTRA_MATCH_EXTERNAL_ID = "extra_match_external_id"
-        const val EXTRA_MATCH_CARD_ID = "extra_match_card_id"
 
         private val URL_EXTRACT_REGEX =
             Regex("""(https?|rtmps?|rtsp|mms|mmsh|udp|rtp|content|file)://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
@@ -1961,28 +1567,6 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 for ((key, value) in headers) {
                     putExtra("header_$key", value)
-                }
-            }
-            context.startActivity(intent)
-        }
-
-        fun launchMatch(
-            context: Context,
-            watchUrl: String,
-            externalMatchId: String,
-            title: String,
-            matchCardId: String = ""
-        ) {
-            val intent = Intent(context, PlayerActivity::class.java).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                putExtra(EXTRA_IS_MATCH, true)
-                putExtra(EXTRA_MATCH_WATCH_URL, watchUrl)
-                putExtra(EXTRA_MATCH_EXTERNAL_ID, externalMatchId)
-                if (matchCardId.isNotBlank()) {
-                    putExtra(EXTRA_MATCH_CARD_ID, matchCardId)
-                }
-                if (title.isNotBlank()) {
-                    putExtra(EXTRA_TITLE, title)
                 }
             }
             context.startActivity(intent)

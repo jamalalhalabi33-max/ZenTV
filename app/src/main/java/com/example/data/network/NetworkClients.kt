@@ -205,13 +205,6 @@ object NetworkClients {
             .build()
     }
 
-    val matchClient: OkHttpClient by lazy {
-        baseClient.newBuilder()
-            .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
-            .writeTimeout(8, TimeUnit.SECONDS)
-            .build()
-    }
 
     val epgClient: OkHttpClient by lazy {
         baseClient.newBuilder()

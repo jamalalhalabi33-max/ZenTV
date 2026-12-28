@@ -253,7 +253,7 @@ object FootballLogosCcRepository {
                         val fetched = runCatching {
                             val req = Request.Builder()
                                 .url(url)
-                                .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+                                .header("User-Agent", BeinArabicEpgRepository.DEFAULT_USER_AGENT)
                                 .header("Accept", "application/json, */*")
                                 .build()
                             client.newCall(req).execute().use { resp ->

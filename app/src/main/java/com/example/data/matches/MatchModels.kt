@@ -1,7 +1,5 @@
 package com.example.data.matches
 
-import java.io.Serializable
-
 enum class MatchStatus {
     LIVE,
     COMING_SOON,
@@ -70,32 +68,3 @@ data class SportMatch(
         const val LIVE_WINDOW_MS = 130L * 60_000L
     }
 }
-
-data class MatchServer(
-    val name: String,
-    val streamUrl: String,
-    val fallbackUrls: List<String> = emptyList(),
-    val referer: String,
-    val origin: String,
-    val isHls: Boolean = true
-) : Serializable {
-    fun allCandidateUrls(): List<String> {
-        if (fallbackUrls.isEmpty()) return listOf(streamUrl)
-        val out = ArrayList<String>(1 + fallbackUrls.size)
-        out.add(streamUrl)
-        for (url in fallbackUrls) {
-            if (url.isNotBlank() && url != streamUrl && !out.contains(url)) {
-                out.add(url)
-            }
-        }
-        return out
-    }
-}
-
-data class MatchStreamResult(
-    val servers: List<MatchServer>,
-    val watchUrl: String,
-    val errorMessage: String? = null,
-    val embedUrl: String? = null,
-    val embedReferer: String = ""
-)

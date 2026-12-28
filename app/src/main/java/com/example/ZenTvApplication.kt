@@ -8,7 +8,6 @@ import com.example.data.image.TvImageLoader
 import com.example.data.matches.BeinArabicEpgRepository
 import com.example.data.matches.FootballLogosCcRepository
 import com.example.data.matches.FootballTeamLogoResolver
-import com.example.data.matches.TvsiiirLogoCache
 
 class ZenTvApplication : Application() {
 
@@ -31,7 +30,6 @@ class ZenTvApplication : Application() {
         FootballTeamLogoResolver.init(this)
         BeinArabicEpgRepository.init(this)
         FootballLogosCcRepository.init(this)
-        TvsiiirLogoCache.init(this)
         Thread {
             runCatching { TvImageLoader.get(applicationContext).purgeMatchTeamLogosIfDue() }
             runCatching { com.example.player.StalkerHlsProxyManager.ensureInitialized(applicationContext) }

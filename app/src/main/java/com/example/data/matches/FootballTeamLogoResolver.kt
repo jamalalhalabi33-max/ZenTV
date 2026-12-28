@@ -1280,7 +1280,7 @@ object FootballTeamLogoResolver {
 
     private fun fetchJsonSafe(client: OkHttpClient, url: String, wikimedia: Boolean = false): String? {
         return runCatching {
-            val ua = if (wikimedia) WIKIMEDIA_USER_AGENT else MatchRepository.DEFAULT_USER_AGENT
+            val ua = if (wikimedia) WIKIMEDIA_USER_AGENT else BeinArabicEpgRepository.DEFAULT_USER_AGENT
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "application/json")
@@ -1903,7 +1903,7 @@ object FootballTeamLogoResolver {
         return runCatching {
             val baseReq = Request.Builder()
                 .url(url)
-                .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+                .header("User-Agent", BeinArabicEpgRepository.DEFAULT_USER_AGENT)
                 .header("Accept", "image/png,image/webp,*/*;q=0.8")
                 .build()
             val parsedUrl = baseReq.url
@@ -1993,7 +1993,7 @@ object FootballTeamLogoResolver {
                 .url(url)
                 .header("Accept", accept)
                 .header("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
-                .header("User-Agent", MatchRepository.DEFAULT_USER_AGENT)
+                .header("User-Agent", BeinArabicEpgRepository.DEFAULT_USER_AGENT)
             if (!referer.isNullOrBlank()) {
                 builder.header("Referer", referer)
             }
