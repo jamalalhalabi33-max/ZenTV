@@ -45,6 +45,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.ViewFlipper
+import androidx.activity.BackEventCompat
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.core.app.ActivityCompat
@@ -260,6 +261,14 @@ class MainActivity : FragmentActivity() {
 
     private var awaitingPlayerReturn = false
     private var backKeyDownInWindow = false
+    private var hasPendingBackExit = false
+    private var lastBackExitPressMs = 0L
+    private var predictiveBackTarget: View? = null
+    private var predictiveBackHeader: View? = null
+    private var predictiveBackLayerAcquired = false
+    private var predictiveBackStartY = 0f
+    private var predictiveBackOrigPivotX = 0f
+    private var predictiveBackOrigPivotY = 0f
     private var isRestoringUi = false
     private var startupFocusGuardPending = false
     private var contentFocusLockActive = false
@@ -1244,6 +1253,7 @@ class MainActivity : FragmentActivity() {
     override fun onPause() {
         super.onPause()
         resetHeldDpadPacing()
+        resetPredictiveBackState(immediate = true)
         cancelMatchesWork()
         if (awaitingPlayerReturn) {
             if (::rootMainContainer.isInitialized) {
@@ -1256,6 +1266,7 @@ class MainActivity : FragmentActivity() {
     override fun onDestroy() {
         cleanupSplashOverlayImmediately()
         resetHeldDpadPacing()
+        resetPredictiveBackState(immediate = true)
         cancelMatchesWork()
         appUpdateCheckJob?.cancel()
         appUpdateCheckJob = null
@@ -1337,6 +1348,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        resetPredictiveBackState(immediate = true)
         if (!MobileScreenHelper.isTelevisionDevice(this)) {
             val activeTabBeforeRotate = if (currentTab >= 0) currentTab else TAB_FAVORITES
             val prevFocus = currentFocus
@@ -1554,6 +1566,7 @@ class MainActivity : FragmentActivity() {
         private const val KEY_STORAGE_PROMPTED = "storage_prompted_once"
         private const val SEARCH_COUNT_CAP = 10000
         private const val PLAYER_RETURN_BACK_GUARD_MS = 850L
+        private const val DOUBLE_BACK_EXIT_WINDOW_MS = 2000L
         private const val HELD_DPAD_MIN_INTERVAL_MS = 32L
         private const val HELD_DPAD_FRAME_TIMEOUT_MS = 84L
     }
@@ -3990,8 +4003,17 @@ class MainActivity : FragmentActivity() {
                 settingsManager.setStalkerhekEnabled(enabled)
                 lastRenderedSettingsKey = buildCurrentSettingsKey()
             },
+            onPredictiveBackToggle = { enabled ->
+                settingsManager.setPredictiveBackEnabled(enabled)
+                if (!enabled) {
+                    resetPredictiveBackState(immediate = true)
+                }
+                lastRenderedSettingsKey = buildCurrentSettingsKey()
+            },
             onLoggingClick = { toggleDiagnosticLogging() },
-            onUpdateClick = { info -> showAppUpdateDialog(info) }
+            onUpdateClick = { info -> showAppUpdateDialog(info) },
+            showPredictiveBackRow = !MobileScreenHelper.isTelevisionDevice(this) &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
         )
         rvPlayers.adapter = playerAdapter
     }
@@ -4602,13 +4624,151 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun resetPendingBackExit() {
+        hasPendingBackExit = false
+        lastBackExitPressMs = 0L
+    }
+
+    private fun activePredictiveBackTarget(): View? {
+        if (MobileScreenHelper.isTelevisionDevice(this)) return null
+        if (!settingsManager.isPredictiveBackEnabled()) return null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return null
+        if (etSearchQuery.isCursorVisible) return null
+        if (currentSearchQuery.isNotEmpty()) return null
+        if (isMobileSearchExpanded &&
+            MobileScreenHelper.isPortrait(this, latestConfig ?: resources.configuration)
+        ) return null
+        return when {
+            currentTab == TAB_HOME && homeMode == HomeMode.STALKER && stalkerController.level > 0 -> rvStalker
+            currentTab == TAB_HOME && homeMode == HomeMode.M3U && browseLevel == 2 -> rvChannels
+            currentTab == TAB_HOME && homeMode == HomeMode.M3U && browseLevel == 1 -> rvCategories
+            else -> null
+        }
+    }
+
+    private fun resetPredictiveBackState(immediate: Boolean) {
+        val target = predictiveBackTarget
+        val header = predictiveBackHeader
+        val hadLayer = predictiveBackLayerAcquired
+        val origPivotX = predictiveBackOrigPivotX
+        val origPivotY = predictiveBackOrigPivotY
+        predictiveBackTarget = null
+        predictiveBackHeader = null
+        predictiveBackLayerAcquired = false
+
+        if (target == null) return
+        target.animate().cancel()
+        header?.animate()?.cancel()
+
+        val finalizeTarget = {
+            target.translationX = 0f
+            target.translationY = 0f
+            target.scaleX = 1f
+            target.scaleY = 1f
+            target.alpha = 1f
+            target.pivotX = origPivotX
+            target.pivotY = origPivotY
+            if (hadLayer && target.layerType != View.LAYER_TYPE_NONE) {
+                target.setLayerType(View.LAYER_TYPE_NONE, null)
+            }
+        }
+        val finalizeHeader = {
+            if (header != null) {
+                header.translationX = 0f
+                header.alpha = 1f
+            }
+        }
+
+        if (immediate || !android.animation.ValueAnimator.areAnimatorsEnabled()) {
+            finalizeTarget()
+            finalizeHeader()
+            return
+        }
+
+        target.animate()
+            .translationX(0f)
+            .translationY(0f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .alpha(1f)
+            .setDuration(220L)
+            .setInterpolator(ZenMotion.SPRING_APPLE_GLIDE_INTERPOLATOR)
+            .withEndAction { finalizeTarget() }
+            .start()
+        header?.animate()
+            ?.translationX(0f)
+            ?.alpha(1f)
+            ?.setDuration(200L)
+            ?.setInterpolator(ZenMotion.SPRING_APPLE_GLIDE_INTERPOLATOR)
+            ?.withEndAction { finalizeHeader() }
+            ?.start()
+    }
+
     private fun setupBackHandler() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackStarted(backEvent: BackEventCompat) {
+                resetPredictiveBackState(immediate = true)
+                val target = activePredictiveBackTarget() ?: return
+                ZenMotion.cancelPendingPreDrawAnim(target)
+                ZenMotion.cancelViewZeroScale(target)
+                target.animate().cancel()
+                val header = if (::llMainTitleGroup.isInitialized) llMainTitleGroup else null
+                header?.let {
+                    ZenMotion.cancelViewZeroScale(it)
+                    it.animate().cancel()
+                }
+                predictiveBackTarget = target
+                predictiveBackHeader = header
+                predictiveBackStartY = backEvent.touchY
+                predictiveBackOrigPivotX = target.pivotX
+                predictiveBackOrigPivotY = target.pivotY
+                if (!isLowRamDevice && target.isAttachedToWindow && target.isHardwareAccelerated &&
+                    target.layerType != View.LAYER_TYPE_HARDWARE
+                ) {
+                    target.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    predictiveBackLayerAcquired = true
+                }
+            }
+
+            override fun handleOnBackProgressed(backEvent: BackEventCompat) {
+                val target = predictiveBackTarget ?: return
+                val rawProgress = backEvent.progress.coerceIn(0f, 1f)
+                // Gentle ease-out resistance so initial drag tracks 1:1 and resists softly near commit.
+                val p = 1f - (1f - rawProgress) * (1f - rawProgress) * 0.35f
+                val density = target.resources.displayMetrics.density
+                val edgeSign = if (backEvent.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+                val maxShiftPx = (target.width * 0.14f).coerceIn(28f * density, 64f * density)
+                val w = target.width.toFloat()
+                val h = target.height.toFloat()
+                if (w > 0f && h > 0f) {
+                    target.pivotX = if (edgeSign > 0f) w * 0.85f else w * 0.15f
+                    target.pivotY = h * 0.5f
+                }
+                target.translationX = edgeSign * p * maxShiftPx
+                val deltaY = if (h > 0f) ((backEvent.touchY - predictiveBackStartY) / h).coerceIn(-1f, 1f) else 0f
+                target.translationY = deltaY * 18f * density * p
+                val s = 1f - 0.045f * p
+                target.scaleX = s
+                target.scaleY = s
+                target.alpha = 1f - 0.18f * p
+
+                predictiveBackHeader?.let { header ->
+                    header.translationX = edgeSign * 12f * density * p
+                    header.alpha = 1f - 0.25f * p
+                }
+            }
+
+            override fun handleOnBackCancelled() {
+                resetPredictiveBackState(immediate = false)
+            }
+
             override fun handleOnBackPressed() {
+                resetPredictiveBackState(immediate = true)
                 if (SystemClock.elapsedRealtime() - returnedFromPlayerElapsedMs < PLAYER_RETURN_BACK_GUARD_MS) {
                     return
                 }
                 if (etSearchQuery.isCursorVisible) {
+                    resetPendingBackExit()
                     deactivateSearchCursor()
                     if (isMobileSearchExpanded &&
                         !MobileScreenHelper.isTelevisionDevice(this@MainActivity) &&
@@ -4624,6 +4784,7 @@ class MainActivity : FragmentActivity() {
                 }
 
                 if (currentSearchQuery.isNotEmpty()) {
+                    resetPendingBackExit()
                     searchJob?.cancel()
                     isRestoringUi = true
                     etSearchQuery.setText("")
@@ -4643,6 +4804,7 @@ class MainActivity : FragmentActivity() {
                     !MobileScreenHelper.isTelevisionDevice(this@MainActivity) &&
                     MobileScreenHelper.isPortrait(this@MainActivity, latestConfig ?: resources.configuration)
                 ) {
+                    resetPendingBackExit()
                     isMobileSearchExpanded = false
                     if (etSearchQuery.hasFocus()) etSearchQuery.clearFocus()
                     updateMobileChromeForTab(if (currentTab >= 0) currentTab else TAB_FAVORITES, animate = true)
@@ -4650,35 +4812,30 @@ class MainActivity : FragmentActivity() {
                 }
 
                 if (currentTab == TAB_HOME && homeMode == HomeMode.STALKER && stalkerController.handleBack()) {
+                    resetPendingBackExit()
                     return
                 }
 
                 if (currentTab == TAB_HOME && homeMode == HomeMode.M3U && browseLevel > 0) {
+                    resetPendingBackExit()
                     handleBackInsidePlaylists()
                     return
                 }
 
-                val focused = currentFocus
-                val inSidebar = focused == navTabHome ||
-                    focused == navTabFavorites ||
-                    focused == navTabMatches ||
-                    focused == navTabSettings ||
-                    focused == etSearchQuery ||
-                    focused == btnClearSearch
-
-                if (!inSidebar) {
-                    activeSidebarTabView().requestFocus()
+                // Root tab (main Home, Favorites, Matches, or Settings): require double-back to exit/kill the app.
+                val now = SystemClock.elapsedRealtime()
+                if (hasPendingBackExit && (now - lastBackExitPressMs) in 0L until DOUBLE_BACK_EXIT_WINDOW_MS) {
+                    resetPendingBackExit()
+                    finishAndRemoveTask()
                     return
                 }
-
-                if (currentTab != TAB_FAVORITES) {
-                    selectTab(TAB_FAVORITES, focusTarget = false)
-                    navTabFavorites.requestFocus()
-                    return
-                }
-
-                isEnabled = false
-                onBackPressedDispatcher.onBackPressed()
+                hasPendingBackExit = true
+                lastBackExitPressMs = now
+                com.example.ui.util.ZenToast.show(
+                    this@MainActivity,
+                    getString(R.string.back_press_again_to_exit),
+                    com.example.ui.util.ZenToast.LENGTH_SHORT
+                )
             }
         })
     }
@@ -5550,6 +5707,8 @@ class MainActivity : FragmentActivity() {
         animateTabSlide: Boolean = true,
         skipDispatchLoad: Boolean = false
     ) {
+        resetPendingBackExit()
+        resetPredictiveBackState(immediate = true)
         if (currentTab == index) {
             if (index == TAB_HOME && (isViewingFavoriteSession() || homeMode != HomeMode.ROOT || browseLevel > 0 || stalkerController.level > 0)) {
                 exitToHomeRoot(focusGrid = focusTarget)
@@ -8748,10 +8907,11 @@ class MainActivity : FragmentActivity() {
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
+        val predictiveBackEnabled = settingsManager.isPredictiveBackEnabled()
         val isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false
         val updateTag = (cachedAvailableUpdate ?: com.example.data.update.GitHubReleaseUpdater.getCachedUpdate())?.tagName.orEmpty()
         val query = currentSearchQuery.trim()
-        return "$currentPref|${starterTab.name}|$beinCatIds|$beinCatName|$fullHlsEnabled|$stalkerhekEnabled|$isLogging|$updateTag|$query|${players.size}"
+        return "$currentPref|${starterTab.name}|$beinCatIds|$beinCatName|$fullHlsEnabled|$stalkerhekEnabled|$predictiveBackEnabled|$isLogging|$updateTag|$query|${players.size}"
     }
 
     private fun restoreSettingsRowFocus(tag: String) {
@@ -8793,6 +8953,7 @@ class MainActivity : FragmentActivity() {
         val beinCatName = settingsManager.getBeinFavoriteCategoryName()
         val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
+        val predictiveBackEnabled = settingsManager.isPredictiveBackEnabled()
         val query = currentSearchQuery.trim()
         val availableUpdate = cachedAvailableUpdate ?: com.example.data.update.GitHubReleaseUpdater.getCachedUpdate()
         val settingsKey = buildCurrentSettingsKey(players)
@@ -8806,6 +8967,7 @@ class MainActivity : FragmentActivity() {
                 beinCategoryName = beinCatName,
                 fullHlsModeEnabled = fullHlsEnabled,
                 stalkerhekEnabled = stalkerhekEnabled,
+                predictiveBackEnabled = predictiveBackEnabled,
                 isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false,
                 availableUpdate = availableUpdate,
                 query = query

@@ -12,6 +12,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.os.Build
 import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.DiffUtil
@@ -64,6 +65,11 @@ sealed class PlayerListRow {
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.BOTTOM
     ) : PlayerListRow()
 
+    data class PredictiveBackSetting(
+        val enabled: Boolean,
+        val groupPos: SettingsGroupPosition = SettingsGroupPosition.BOTTOM
+    ) : PlayerListRow()
+
     data class LoggingSetting(
         val isLogging: Boolean,
         val groupPos: SettingsGroupPosition = SettingsGroupPosition.BOTTOM
@@ -81,9 +87,11 @@ class PlayerAdapter(
     private val onMatchSourceClick: () -> Unit = {},
     private val onFullHlsModeToggle: (Boolean) -> Unit = {},
     private val onStalkerhekToggle: (Boolean) -> Unit = {},
+    private val onPredictiveBackToggle: (Boolean) -> Unit = {},
     private val onLoggingClick: () -> Unit = {},
     private val onUpdateClick: (AppUpdateInfo) -> Unit = {},
-    private val showLoggingRow: Boolean = BuildConfig.LOG_EDITION
+    private val showLoggingRow: Boolean = BuildConfig.LOG_EDITION,
+    private val showPredictiveBackRow: Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private val items = mutableListOf<PlayerListRow>()
@@ -94,6 +102,7 @@ class PlayerAdapter(
     private var beinCategoryName: String = ""
     private var fullHlsModeEnabled: Boolean = false
     private var stalkerhekEnabled: Boolean = true
+    private var predictiveBackEnabled: Boolean = false
     private var isLoggingActive: Boolean = false
     private var availableUpdate: AppUpdateInfo? = null
     private var searchQuery: String = ""
@@ -114,6 +123,7 @@ class PlayerAdapter(
         internal const val VIEW_TYPE_SETTING_STALKERHEK = 9
         internal const val VIEW_TYPE_SETTING_LOGGING = 10
         internal const val VIEW_TYPE_SETTING_UPDATE = 11
+        internal const val VIEW_TYPE_SETTING_PREDICTIVE_BACK = 12
         private const val ROW_CLICK_DEBOUNCE_MS = 220L
         private const val PAYLOAD_TOGGLE_STATE = "toggle_state"
 
@@ -123,6 +133,7 @@ class PlayerAdapter(
         const val TAG_MATCH_SOURCE = "setting_matches_source"
         const val TAG_FULL_HLS_MODE = "setting_full_hls_mode"
         const val TAG_STALKERHEK = "setting_stalkerhek"
+        const val TAG_PREDICTIVE_BACK = "setting_predictive_back"
         const val TAG_LOGGING = "setting_logging"
         const val TAG_APP_UPDATE = "setting_app_update"
 
@@ -143,6 +154,7 @@ class PlayerAdapter(
             is PlayerListRow.StalkerhekSetting -> 10L shl 32
             is PlayerListRow.LoggingSetting -> 11L shl 32
             is PlayerListRow.UpdateAvailableSetting -> 12L shl 32
+            is PlayerListRow.PredictiveBackSetting -> 13L shl 32
         }
     }
 
@@ -174,6 +186,7 @@ class PlayerAdapter(
             is PlayerListRow.MatchSourceSetting -> TAG_MATCH_SOURCE
             is PlayerListRow.FullHlsModeSetting -> TAG_FULL_HLS_MODE
             is PlayerListRow.StalkerhekSetting -> TAG_STALKERHEK
+            is PlayerListRow.PredictiveBackSetting -> TAG_PREDICTIVE_BACK
             is PlayerListRow.LoggingSetting -> TAG_LOGGING
             is PlayerListRow.UpdateAvailableSetting -> TAG_APP_UPDATE
             is PlayerListRow.SectionHeader, is PlayerListRow.SectionFooter -> null
@@ -200,6 +213,7 @@ class PlayerAdapter(
         beinCategoryName: String = "",
         fullHlsModeEnabled: Boolean = false,
         stalkerhekEnabled: Boolean = true,
+        predictiveBackEnabled: Boolean = this.predictiveBackEnabled,
         isLogging: Boolean = isLoggingActive,
         availableUpdate: AppUpdateInfo? = this.availableUpdate,
         query: String = searchQuery
@@ -211,6 +225,7 @@ class PlayerAdapter(
         this.beinCategoryName = beinCategoryName
         this.fullHlsModeEnabled = fullHlsModeEnabled
         this.stalkerhekEnabled = stalkerhekEnabled
+        this.predictiveBackEnabled = predictiveBackEnabled
         this.isLoggingActive = isLogging
         this.availableUpdate = availableUpdate
         this.searchQuery = query.trim()
@@ -313,6 +328,14 @@ class PlayerAdapter(
             prepared.matches(
                 "${context.getString(R.string.setting_stalkerhek_title)} stalkerhek hls proxy"
             )
+        val canShowPredictiveBack = showPredictiveBackRow &&
+            (context == null || !MobileScreenHelper.isTelevisionDevice(context))
+        val showPredictiveBack = canShowPredictiveBack && (
+            prepared == null || context == null ||
+                prepared.matches(
+                    "${context.getString(R.string.setting_predictive_back_title)} back gesture swipe navigation"
+                )
+            )
         val showLogging = showLoggingRow && (
             prepared == null || context == null ||
                 prepared.matches(
@@ -323,6 +346,7 @@ class PlayerAdapter(
             (if (showMatchSource) 1 else 0) +
             (if (showFullHls) 1 else 0) +
             (if (showStalkerhek) 1 else 0) +
+            (if (showPredictiveBack) 1 else 0) +
             (if (showLogging) 1 else 0)
         if (generalCount > 0) {
             out.add(PlayerListRow.SectionHeader(R.string.settings_section_general))
@@ -356,6 +380,14 @@ class PlayerAdapter(
                 out.add(
                     PlayerListRow.StalkerhekSetting(
                         enabled = stalkerhekEnabled,
+                        groupPos = groupPositionFor(idx++, generalCount)
+                    )
+                )
+            }
+            if (showPredictiveBack) {
+                out.add(
+                    PlayerListRow.PredictiveBackSetting(
+                        enabled = predictiveBackEnabled,
                         groupPos = groupPositionFor(idx++, generalCount)
                     )
                 )
@@ -428,6 +460,18 @@ class PlayerAdapter(
         }
     }
 
+    fun updatePredictiveBack(enabled: Boolean) {
+        this.predictiveBackEnabled = enabled
+        val idx = items.indexOfFirst { it is PlayerListRow.PredictiveBackSetting }
+        if (idx >= 0) {
+            val prev = items[idx] as PlayerListRow.PredictiveBackSetting
+            items[idx] = prev.copy(enabled = enabled)
+            notifyItemChanged(idx, PAYLOAD_TOGGLE_STATE)
+        } else if (showPredictiveBackRow) {
+            dispatchDiffRebuild(boundContext)
+        }
+    }
+
     fun updateLoggingState(isLogging: Boolean) {
         this.isLoggingActive = isLogging
         val idx = items.indexOfFirst { it is PlayerListRow.LoggingSetting }
@@ -455,6 +499,7 @@ class PlayerAdapter(
             is PlayerListRow.MatchSourceSetting -> VIEW_TYPE_SETTING_MATCH_SOURCE
             is PlayerListRow.FullHlsModeSetting -> VIEW_TYPE_SETTING_FULL_HLS
             is PlayerListRow.StalkerhekSetting -> VIEW_TYPE_SETTING_STALKERHEK
+            is PlayerListRow.PredictiveBackSetting -> VIEW_TYPE_SETTING_PREDICTIVE_BACK
             is PlayerListRow.LoggingSetting -> VIEW_TYPE_SETTING_LOGGING
             is PlayerListRow.UpdateAvailableSetting -> VIEW_TYPE_SETTING_UPDATE
         }
@@ -482,6 +527,9 @@ class PlayerAdapter(
             VIEW_TYPE_SETTING_STALKERHEK -> StalkerhekViewHolder(
                 inflater.inflate(R.layout.item_player_toggle_row, parent, false)
             )
+            VIEW_TYPE_SETTING_PREDICTIVE_BACK -> PredictiveBackViewHolder(
+                inflater.inflate(R.layout.item_player_toggle_row, parent, false)
+            )
             VIEW_TYPE_SETTING_LOGGING -> LoggingViewHolder(
                 inflater.inflate(R.layout.item_player_row, parent, false)
             )
@@ -503,6 +551,7 @@ class PlayerAdapter(
             is PlayerListRow.MatchSourceSetting -> (holder as MatchSourceViewHolder).bind(row)
             is PlayerListRow.FullHlsModeSetting -> (holder as FullHlsModeViewHolder).bind(row)
             is PlayerListRow.StalkerhekSetting -> (holder as StalkerhekViewHolder).bind(row)
+            is PlayerListRow.PredictiveBackSetting -> (holder as PredictiveBackViewHolder).bind(row)
             is PlayerListRow.LoggingSetting -> (holder as LoggingViewHolder).bind(row)
             is PlayerListRow.UpdateAvailableSetting -> (holder as UpdateViewHolder).bind(row)
         }
@@ -523,6 +572,10 @@ class PlayerAdapter(
                     (holder as StalkerhekViewHolder).bind(row, animateToggle = true)
                     return
                 }
+                is PlayerListRow.PredictiveBackSetting -> {
+                    (holder as PredictiveBackViewHolder).bind(row, animateToggle = true)
+                    return
+                }
                 else -> Unit
             }
         }
@@ -533,6 +586,7 @@ class PlayerAdapter(
         when (holder) {
             is FullHlsModeViewHolder -> holder.pauseSwitch()
             is StalkerhekViewHolder -> holder.pauseSwitch()
+            is PredictiveBackViewHolder -> holder.pauseSwitch()
         }
         super.onViewRecycled(holder)
     }
@@ -965,6 +1019,78 @@ class PlayerAdapter(
         }
 
         fun bind(row: PlayerListRow.StalkerhekSetting, animateToggle: Boolean = false) {
+            boundEnabled = row.enabled
+            lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
+            val prev = lastBoundEnabled
+            if (prev != row.enabled) {
+                lastBoundEnabled = row.enabled
+                swToggle.setChecked(row.enabled, animate = animateToggle && prev != null)
+            }
+        }
+
+        fun pauseSwitch() {
+            swToggle.pauseIfRunning()
+        }
+    }
+
+    inner class PredictiveBackViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
+        private val ivIcon: ImageView = itemView.findViewById(R.id.iv_player_icon)
+        private val tvName: TextView = itemView.findViewById(R.id.tv_player_name)
+        private val tvValue: TextView = itemView.findViewById(R.id.tv_player_selected)
+        private val ivCheck: ImageView = itemView.findViewById(R.id.iv_setting_check)
+        private val ivChevron: ImageView = itemView.findViewById(R.id.iv_setting_chevron)
+        private val swToggle: ZenRiveSwitchView = itemView.findViewById(R.id.sw_setting_toggle)
+        private val vDivider: View = itemView.findViewById(R.id.v_settings_divider)
+        private val goldColor = ContextCompat.getColor(itemView.context, R.color.zen_gold)
+        private val isTvDevice = MobileScreenHelper.isTelevisionDevice(itemView.context)
+
+        private var boundEnabled: Boolean = false
+        private var lastBoundEnabled: Boolean? = null
+        private var lastGroupPos: SettingsGroupPosition? = null
+
+        init {
+            installRowFeedback(itemView)
+            ivIcon.setImageResource(R.drawable.ic_back)
+            ivIcon.setColorFilter(goldColor)
+            tvName.setText(R.string.setting_predictive_back_title)
+            itemView.tag = TAG_PREDICTIVE_BACK
+            ivCheck.visibility = View.GONE
+            ivChevron.visibility = View.GONE
+            tvValue.visibility = View.GONE
+            tvValue.text = ""
+            swToggle.visibility = View.VISIBLE
+            swToggle.isFocusable = false
+            swToggle.isFocusableInTouchMode = false
+
+            val performToggle = {
+                val next = !boundEnabled
+                boundEnabled = next
+                lastBoundEnabled = next
+                swToggle.triggerClickPulse()
+                swToggle.setChecked(next, animate = true)
+                updatePredictiveBack(next)
+                onPredictiveBackToggle(next)
+            }
+
+            if (isTvDevice) {
+                swToggle.setOnClickListener(null)
+                swToggle.isClickable = false
+                itemView.setOnClickListener {
+                    performToggle()
+                }
+            } else {
+                swToggle.isClickable = true
+                installSwitchTouchDelegate(swToggle)
+                itemView.setOnClickListener {
+                    // Pressing the bar itself on mobile must not toggle the switch.
+                }
+                swToggle.setOnClickListener {
+                    performToggle()
+                }
+            }
+        }
+
+        fun bind(row: PlayerListRow.PredictiveBackSetting, animateToggle: Boolean = false) {
             boundEnabled = row.enabled
             lastGroupPos = applyGroupChrome(itemView, vDivider, row.groupPos, lastGroupPos)
             val prev = lastBoundEnabled
