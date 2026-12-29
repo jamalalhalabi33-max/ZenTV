@@ -569,17 +569,17 @@ class FavoritesAdapter(
     inner class FavStalkerPosterViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val cardRoot: View = itemView.findViewById(R.id.stalker_media_card_root)
         private val ivPoster: ImageView = itemView.findViewById(R.id.iv_media_poster)
-        private val tvBadge: TextView = itemView.findViewById(R.id.tv_media_badge)
         private val tvTitle: TextView = itemView.findViewById(R.id.tv_media_title)
         private val ivFavStar: ImageView = itemView.findViewById(R.id.iv_media_fav_star)
         private var boundStalkerFav: StalkerFavorite? = null
-        private var lastBadgeText: String? = null
         private var lastBoundName: String? = null
         private var lastBoundLogoUrl: String? = null
         private var lastBoundHeaders: Map<String, String>? = null
         private var chromeInitialized = false
 
         init {
+            cardRoot.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            cardRoot.clipToOutline = true
             val isTv = MobileScreenHelper.isTelevisionDevice(cardRoot.context)
             FocusUtils.applyFocusHighlight(
                 cardRoot,
@@ -636,26 +636,25 @@ class FavoritesAdapter(
                 lastBoundName = fav.name
                 ArabicTypography.setText(tvTitle, fav.name, bold = true)
             }
-            val badgeText = when (fav.itemKind) {
-                StalkerItemKind.SHOW -> "SHOW"
-                StalkerItemKind.MOVIE -> "MOVIE"
-                StalkerItemKind.EPISODE -> "EP ${fav.seriesNumber.coerceAtLeast(1)}"
-                else -> fav.mediaType.label.uppercase()
-            }
-            if (lastBadgeText != badgeText) {
-                lastBadgeText = badgeText
-                tvBadge.text = badgeText
-            }
             if (!chromeInitialized) {
                 chromeInitialized = true
-                tvBadge.visibility = View.VISIBLE
                 cardRoot.setBackgroundResource(R.drawable.bg_card_channel_fav)
+                cardRoot.foreground = androidx.core.content.ContextCompat.getDrawable(
+                    cardRoot.context,
+                    R.drawable.bg_card_channel_fav_border
+                )
                 ivFavStar.visibility = View.GONE
             }
             if (lastBoundLogoUrl != fav.logoUrl || lastBoundHeaders != item.headers) {
                 lastBoundLogoUrl = fav.logoUrl
                 lastBoundHeaders = item.headers
-                TvImageLoader.get(itemView.context).loadPoster(ivPoster, fav.logoUrl, item.headers, persistInStorage = true)
+                TvImageLoader.get(itemView.context).loadPoster(
+                    ivPoster,
+                    fav.logoUrl,
+                    item.headers,
+                    persistInStorage = true,
+                    fullBleedCrop = true
+                )
             }
         }
 

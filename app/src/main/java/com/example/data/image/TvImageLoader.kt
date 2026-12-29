@@ -1242,12 +1242,14 @@ class TvImageLoader private constructor(context: Context) {
         imageView: ImageView,
         url: String?,
         headers: Map<String, String> = emptyMap(),
-        persistInStorage: Boolean = false
+        persistInStorage: Boolean = false,
+        fullBleedCrop: Boolean = false
     ) {
         val cleanUrl = normalizeImageUrl(url)
         if (!isSupportedImageUrl(cleanUrl)) {
             imageView.setTag(R.id.iv_channel_logo, null)
             imageView.dispose()
+            if (fullBleedCrop) imageView.scaleType = ImageView.ScaleType.CENTER
             imageView.setImageResource(R.drawable.ic_tv_placeholder)
             return
         }
@@ -1256,12 +1258,16 @@ class TvImageLoader private constructor(context: Context) {
         val permFile = if (persistInStorage) getExistingPermanentLogoFile(appContext, validUrl) else null
         val currentTag = imageView.getTag(R.id.iv_channel_logo) as? String
         if (currentTag == validUrl && imageView.drawable != null) {
+            if (fullBleedCrop && imageView.drawable is android.graphics.drawable.BitmapDrawable) {
+                imageView.scaleType = ImageView.ScaleType.CENTER_CROP
+            }
             return
         }
 
         if (permFile == null && isRecentlyFailed(validUrl)) {
             imageView.setTag(R.id.iv_channel_logo, null)
             imageView.dispose()
+            if (fullBleedCrop) imageView.scaleType = ImageView.ScaleType.CENTER
             imageView.setImageResource(R.drawable.ic_tv_placeholder)
             return
         }
@@ -1291,18 +1297,30 @@ class TvImageLoader private constructor(context: Context) {
                     headers(builtHeaders)
                 }
                 listener(
+                    onStart = {
+                        if (fullBleedCrop) {
+                            imageView.scaleType = ImageView.ScaleType.CENTER
+                        }
+                    },
                     onError = { _, _ ->
+                        if (fullBleedCrop) {
+                            imageView.scaleType = ImageView.ScaleType.CENTER
+                        }
                         if (permFile == null) {
                             failedUrlTimestamps.put(validUrl, System.currentTimeMillis())
                         }
                     },
                     onSuccess = { _, _ ->
+                        if (fullBleedCrop) {
+                            imageView.scaleType = ImageView.ScaleType.CENTER_CROP
+                        }
                         failedUrlTimestamps.remove(validUrl)
                     }
                 )
             }
         } catch (_: Throwable) {
             failedUrlTimestamps.put(validUrl, System.currentTimeMillis())
+            if (fullBleedCrop) imageView.scaleType = ImageView.ScaleType.CENTER
             imageView.setImageResource(R.drawable.ic_tv_placeholder)
         }
     }

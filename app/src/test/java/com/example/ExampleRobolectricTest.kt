@@ -970,11 +970,42 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `movies and shows card uses fitCenter for uncut posters`() {
+    fun `movies and shows card uses full-bleed centerCrop poster with scrim and no indicator badge`() {
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
-        val card = android.view.LayoutInflater.from(context).inflate(R.layout.item_stalker_media_card, null)
+        val parent = android.widget.FrameLayout(context)
+        val card = android.view.LayoutInflater.from(context).inflate(R.layout.item_stalker_media_card, parent, false)
+        val root = card.findViewById<android.widget.FrameLayout>(R.id.stalker_media_card_root)
         val poster = card.findViewById<android.widget.ImageView>(R.id.iv_media_poster)
-        assertEquals(android.widget.ImageView.ScaleType.FIT_CENTER, poster.scaleType)
+        val scrim = card.findViewById<android.view.View>(R.id.v_media_bottom_scrim)
+        val title = card.findViewById<android.widget.TextView>(R.id.tv_media_title)
+        val badge = card.findViewById<android.view.View?>(context.resources.getIdentifier("tv_media_badge", "id", context.packageName))
+        val density = context.resources.displayMetrics.density
+
+        assertEquals(Math.round(248f * density), root.layoutParams.height)
+        assertEquals(0, root.paddingLeft)
+        assertEquals(0, root.paddingTop)
+        assertEquals(0, root.paddingRight)
+        assertEquals(0, root.paddingBottom)
+        assertNotNull(root.foreground)
+        assertEquals(android.widget.ImageView.ScaleType.CENTER_CROP, poster.scaleType)
+        assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, poster.layoutParams.width)
+        assertEquals(android.view.ViewGroup.LayoutParams.MATCH_PARENT, poster.layoutParams.height)
+        assertNull(poster.drawable)
+        assertNotNull(scrim)
+        assertEquals(android.view.Gravity.BOTTOM, (scrim.layoutParams as android.widget.FrameLayout.LayoutParams).gravity)
+        assertNull(badge)
+        assertEquals(13f, title.textSize / context.resources.displayMetrics.scaledDensity, 0.1f)
+        assertEquals(android.graphics.Typeface.BOLD, title.typeface.style)
+        val titleLp = title.layoutParams as android.widget.FrameLayout.LayoutParams
+        assertEquals(android.view.Gravity.BOTTOM, titleLp.gravity)
+        assertEquals(Math.round(8f * density), titleLp.marginStart)
+        assertEquals(Math.round(8f * density), titleLp.marginEnd)
+        assertEquals(Math.round(10f * density), titleLp.bottomMargin)
+
+        // Verify missing poster URL keeps the 24dp placeholder centered instead of stretched by centerCrop.
+        com.example.data.image.TvImageLoader.get(context).loadPoster(poster, null, fullBleedCrop = true)
+        assertEquals(android.widget.ImageView.ScaleType.CENTER, poster.scaleType)
+        assertNotNull(poster.drawable)
     }
 
     @Test

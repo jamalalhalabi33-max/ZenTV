@@ -774,16 +774,16 @@ class StalkerBrowseAdapter(
     inner class MediaPosterViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val cardRoot: View = itemView.findViewById(R.id.stalker_media_card_root)
         private val ivPoster: ImageView = itemView.findViewById(R.id.iv_media_poster)
-        private val tvBadge: TextView = itemView.findViewById(R.id.tv_media_badge)
         private val tvTitle: TextView = itemView.findViewById(R.id.tv_media_title)
         private val ivFavStar: ImageView = itemView.findViewById(R.id.iv_media_fav_star)
         private var boundItem: StalkerMediaItem? = null
         private var lastBoundName: String? = null
         private var lastBoundFav: Boolean? = null
         private var lastBoundHideStars: Boolean? = null
-        private var lastBadgeText: String? = null
 
         init {
+            cardRoot.outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            cardRoot.clipToOutline = true
             FocusUtils.applyFocusHighlight(cardRoot, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(cardRoot)
             val prevFocusListener = cardRoot.onFocusChangeListener
@@ -839,35 +839,12 @@ class StalkerBrowseAdapter(
                 ArabicTypography.setText(tvTitle, item.name, bold = true)
             }
 
-            val badgeText = when (item.kind) {
-                StalkerItemKind.FOLDER -> "FOLDER"
-                StalkerItemKind.SHOW -> "SHOW"
-                StalkerItemKind.EPISODE -> "EP ${item.seriesNumber.coerceAtLeast(1)}"
-                else -> {
-                    if (item.year.isNotBlank() && item.rating.isNotBlank()) {
-                        "${item.year} • ${item.rating}"
-                    } else if (item.year.isNotBlank()) {
-                        item.year
-                    } else {
-                        item.rating
-                    }
-                }
-            }
-            if (lastBadgeText != badgeText) {
-                lastBadgeText = badgeText
-                if (badgeText.isNotBlank()) {
-                    tvBadge.text = badgeText
-                    tvBadge.visibility = View.VISIBLE
-                } else {
-                    tvBadge.visibility = View.GONE
-                }
-            }
-
             TvImageLoader.get(itemView.context).loadPoster(
                 ivPoster,
                 item.logoUrl,
                 imageHeaders,
-                persistInStorage = item.isFavorite
+                persistInStorage = item.isFavorite,
+                fullBleedCrop = true
             )
             bindFavorite(item, animate = false)
         }
@@ -880,6 +857,10 @@ class StalkerBrowseAdapter(
             lastBoundHideStars = hideStars
             if (item.isFavorite) {
                 cardRoot.setBackgroundResource(R.drawable.bg_card_channel_fav)
+                cardRoot.foreground = androidx.core.content.ContextCompat.getDrawable(
+                    cardRoot.context,
+                    R.drawable.bg_card_channel_fav_border
+                )
                 if (!hideStars) {
                     ivFavStar.setImageResource(R.drawable.ic_star_filled)
                     ivFavStar.visibility = View.VISIBLE
@@ -889,6 +870,10 @@ class StalkerBrowseAdapter(
                 }
             } else {
                 cardRoot.setBackgroundResource(R.drawable.bg_card_channel)
+                cardRoot.foreground = androidx.core.content.ContextCompat.getDrawable(
+                    cardRoot.context,
+                    R.drawable.bg_card_channel_border
+                )
                 ivFavStar.setImageResource(R.drawable.ic_star_outline)
                 ivFavStar.visibility = View.GONE
             }
