@@ -203,6 +203,21 @@ class SettingsManager(private val context: Context) {
             .apply()
     }
 
+    fun getSavedMatchServerKey(channelNumber: Int): String? {
+        if (channelNumber !in 1..9) return null
+        return prefs.getString("bein_saved_server_ch_$channelNumber", null)?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun setSavedMatchServerKey(channelNumber: Int, stableKey: String) {
+        if (channelNumber !in 1..9) return
+        val clean = stableKey.trim()
+        if (clean.isEmpty()) {
+            prefs.edit().remove("bein_saved_server_ch_$channelNumber").apply()
+        } else {
+            prefs.edit().putString("bein_saved_server_ch_$channelNumber", clean).apply()
+        }
+    }
+
     fun isFullHlsModeEnabled(): Boolean = prefs.getBoolean(KEY_FULL_HLS_MODE, true)
 
     fun setFullHlsModeEnabled(enabled: Boolean) {
@@ -405,7 +420,10 @@ class SettingsManager(private val context: Context) {
         stalkerContextJson: String? = null,
         forceLiveM3u8: Boolean = false,
         fallbackTsUrl: String? = null,
-        channelOpenDeadlineElapsedMs: Long = 0L
+        channelOpenDeadlineElapsedMs: Long = 0L,
+        matchChannelNumber: Int = 0,
+        matchServersJson: String? = null,
+        activeMatchServerKey: String? = null
     ): Intent? {
         val cleanUrl = streamUrl.replace("\r", "").replace("\n", "").trim().replace(" ", "%20")
         if (cleanUrl.isEmpty()) return null
@@ -463,6 +481,13 @@ class SettingsManager(private val context: Context) {
                 }
                 if (!cleanFallbackTs.isNullOrBlank()) {
                     putExtra(com.example.player.PlayerActivity.EXTRA_FALLBACK_TS_URL, cleanFallbackTs)
+                }
+                if (!isVod && matchChannelNumber in 1..9 && !matchServersJson.isNullOrBlank()) {
+                    putExtra(com.example.player.PlayerActivity.EXTRA_MATCH_CHANNEL_NUMBER, matchChannelNumber)
+                    putExtra(com.example.player.PlayerActivity.EXTRA_MATCH_SERVERS_JSON, matchServersJson)
+                    if (!activeMatchServerKey.isNullOrBlank()) {
+                        putExtra(com.example.player.PlayerActivity.EXTRA_ACTIVE_MATCH_SERVER_KEY, activeMatchServerKey)
+                    }
                 }
                 for ((key, value) in cleanHeaders) {
                     putExtra("header_$key", value)

@@ -22,6 +22,7 @@ import android.view.PixelCopy
 import android.view.SurfaceView
 import android.view.TextureView
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -92,6 +93,15 @@ class PlayerActivity : AppCompatActivity() {
         adjustAspectRatio(width, height, pixelRatio)
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun getMatchServerOverlayForTest(): MatchServerOverlayController? = matchServerOverlay
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getMatchServersForTest(): List<MatchServerSpec> = matchServers
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getActiveMatchServerKeyForTest(): String? = activeMatchServerKey
+
     private var rawSurfaceView: SurfaceView? = null
     private var rawTextureView: TextureView? = null
     private var freezeFrameOverlay: ImageView? = null
@@ -132,6 +142,18 @@ class PlayerActivity : AppCompatActivity() {
     private var previousUncaughtHandler: Thread.UncaughtExceptionHandler? = null
     private var activeRecoveryTier = 0
 
+    // Live match server selector state (only populated when launched from Matches)
+    private var matchServerOverlay: MatchServerOverlayController? = null
+    private var matchChannelNumber: Int = 0
+    private var matchServers: List<MatchServerSpec> = emptyList()
+    private var activeMatchServerKey: String? = null
+    private var matchServerSwitchJob: Job? = null
+    private var touchDownX = 0f
+    private var touchDownY = 0f
+    private var touchDownInsideServerOverlay = false
+    private var touchMovedBeyondSlop = false
+    private val touchSlopPx by lazy { ViewConfiguration.get(this).scaledTouchSlop }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setupCleanEdgeToEdge()
@@ -169,6 +191,9 @@ class PlayerActivity : AppCompatActivity() {
                     ) == true
                     if (!handled) closeAndFinishPlayer()
                 } else {
+                    if (matchServerOverlay?.onBackPressed() == true) {
+                        return
+                    }
                     closeAndFinishPlayer()
                 }
             }
@@ -202,6 +227,8 @@ class PlayerActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
         externalInspectJob?.cancel()
         externalInspectJob = null
+        matchServerSwitchJob?.cancel()
+        matchServerSwitchJob = null
 
         val hasExplicitVod = targetIntent?.hasExtra(EXTRA_IS_VOD) == true
         val isExternalView = ExternalMediaIntentHelper.isExternalViewIntent(targetIntent) &&
@@ -218,6 +245,18 @@ class PlayerActivity : AppCompatActivity() {
         } else {
             null
         }
+        if (!isVodPlayback) {
+            matchChannelNumber = targetIntent?.getIntExtra(EXTRA_MATCH_CHANNEL_NUMBER, 0) ?: 0
+            matchServers = MatchServerSpec.fromJson(targetIntent?.getStringExtra(EXTRA_MATCH_SERVERS_JSON))
+            activeMatchServerKey = targetIntent?.getStringExtra(EXTRA_ACTIVE_MATCH_SERVER_KEY)
+                ?.trim()?.takeIf { it.isNotEmpty() }
+                ?: matchServers.firstOrNull()?.stableKey
+        } else {
+            matchChannelNumber = 0
+            matchServers = emptyList()
+            activeMatchServerKey = null
+        }
+        syncMatchServerOverlay()
         hasRenderedAnyLiveFrame = false
         liveChannelOpenedSuccessfully = false
         channelOpenDeadlineElapsedMs = if (!isVodPlayback) {
@@ -972,6 +1011,7 @@ class PlayerActivity : AppCompatActivity() {
             }
             freezeFrameOverlay = overlay
             container.addView(overlay)
+            matchServerOverlay?.bringToFront()
 
             exoPlayer.addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
@@ -1082,6 +1122,198 @@ class PlayerActivity : AppCompatActivity() {
         clearFreezeFrameOverlay()
         freezeFrameOverlay = null
         container.removeAllViews()
+        if (!isVodPlayback) {
+            matchServerOverlay?.attachTo(container)
+        }
+    }
+
+    private fun syncMatchServerOverlay() {
+        val container = rootContainer ?: return
+        if (isVodPlayback || matchChannelNumber !in 1..9 || matchServers.isEmpty()) {
+            matchServerOverlay?.destroy()
+            matchServerOverlay = null
+            return
+        }
+        val existing = matchServerOverlay
+        if (existing != null) {
+            existing.updateServers(matchChannelNumber, matchServers, activeMatchServerKey)
+            existing.attachTo(container)
+        } else {
+            val isTv = MobileScreenHelper.isTelevisionDevice(this)
+            matchServerOverlay = MatchServerOverlayController(
+                context = this,
+                isTv = isTv,
+                channelNumber = matchChannelNumber,
+                servers = matchServers,
+                initialActiveKey = activeMatchServerKey,
+                onServerSelected = { spec -> switchToMatchServer(spec) }
+            ).also { it.attachTo(container) }
+        }
+    }
+
+    private fun switchToMatchServer(spec: MatchServerSpec) {
+        if (isVodPlayback || isFinishing || isDestroyed) return
+        val chNum = matchChannelNumber
+        if (chNum in 1..9) {
+            PlayerUiSettingsManager(applicationContext).setSavedMatchServerKey(chNum, spec.stableKey)
+        }
+        activeMatchServerKey = spec.stableKey
+        matchServerOverlay?.updateActiveServer(spec.stableKey)
+
+        matchServerSwitchJob?.cancel()
+        mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
+
+        val deadline = android.os.SystemClock.elapsedRealtime() + CHANNEL_OPEN_TIMEOUT_MS
+        matchServerSwitchJob = lifecycleScope.launch {
+            try {
+                if (spec.isM3u) {
+                    val rawUrl = spec.streamUrl.trim()
+                    if (rawUrl.isEmpty()) {
+                        showServerFailedToast()
+                        return@launch
+                    }
+                    val alreadyHls = LiveHlsUrlResolver.isProbablyHlsUrl(rawUrl)
+                    val resolved = if (alreadyHls) {
+                        LiveHlsUrlResolver.ResolvedLiveTarget(
+                            url = rawUrl,
+                            isHls = true,
+                            usedFallbackTs = false,
+                            originalUrl = rawUrl
+                        )
+                    } else {
+                        val probeBudget = (deadline - android.os.SystemClock.elapsedRealtime() - 1_500L)
+                            .coerceIn(300L, 2_000L)
+                        withContext(Dispatchers.IO) {
+                            LiveHlsUrlResolver.resolveWithTsFallback(
+                                originalUrl = rawUrl,
+                                fullHlsEnabled = true,
+                                totalBudgetMs = probeBudget
+                            )
+                        }
+                    }
+                    if (isFinishing || isDestroyed) return@launch
+                    activeProxySessionId?.let { StalkerHlsProxyManager.stopSession(it) }
+                    activeProxySessionId = null
+                    activeUpstreamUrl = null
+                    activeStalkerContext = null
+                    activeTitle = spec.displayName
+                    forceLiveM3u8Playback = true
+                    fallbackLiveTsUrl = resolved.originalUrl.takeIf { it != resolved.url }
+                    hasRenderedAnyLiveFrame = false
+                    liveChannelOpenedSuccessfully = false
+                    channelOpenDeadlineElapsedMs = deadline
+                    startLiveTvPlayback(Uri.parse(resolved.url), emptyMap())
+                } else {
+                    val uiMgr = PlayerUiSettingsManager(applicationContext)
+                    val tokenHandlingEnabled = uiMgr.isTokenHandlingEnabled()
+                    val fullHlsEnabled = uiMgr.isFullHlsModeEnabled()
+                    val db = ZenDatabaseHelper.getInstance(applicationContext)
+                    val portal = withContext(Dispatchers.IO) {
+                        db.getStalkerPortalById(spec.portalId)
+                    } ?: run {
+                        showServerFailedToast()
+                        return@launch
+                    }
+                    val item = spec.toStalkerMediaItem()
+                    val portalCancel = StalkerPortalClient.CancellationHandle()
+                    val prepared = withContext(Dispatchers.IO) {
+                        StalkerPortalClient.withCancellationHandle(portalCancel) {
+                            val (updatedPortal, streamUrl) = stalkerPortalClient.resolvePlaybackUrl(
+                                portal = portal,
+                                item = item,
+                                preferLiveM3u8 = fullHlsEnabled
+                            ) { hs ->
+                                db.updateStalkerPortalSession(portal.id, hs.endpointUrl, hs.token, hs.stbModel)
+                            }
+                            if (streamUrl.isNullOrBlank() || !StalkerPortalClient.isValidPlayableUrl(streamUrl)) {
+                                null
+                            } else {
+                                val seedHeaders = StalkerPortalClient.buildStreamPlaybackHeaders(
+                                    updatedPortal,
+                                    streamUrl,
+                                    includeLiveSessionAuth = tokenHandlingEnabled
+                                )
+                                val finalUrl = if (!fullHlsEnabled || LiveHlsUrlResolver.isProbablyHlsUrl(streamUrl)) {
+                                    streamUrl
+                                } else {
+                                    val probeBudget = (deadline - android.os.SystemClock.elapsedRealtime() - 1_500L)
+                                        .coerceIn(300L, 2_000L)
+                                    LiveHlsUrlResolver.resolveWithTsFallback(
+                                        originalUrl = streamUrl,
+                                        headers = seedHeaders,
+                                        fullHlsEnabled = true,
+                                        totalBudgetMs = probeBudget
+                                    ).url
+                                }
+                                val headers = StalkerPortalClient.buildStreamPlaybackHeaders(
+                                    updatedPortal,
+                                    finalUrl,
+                                    includeLiveSessionAuth = tokenHandlingEnabled
+                                )
+                                val proxied = if (tokenHandlingEnabled) {
+                                    StalkerHlsProxyManager.prepareLiveStream(
+                                        context = applicationContext,
+                                        portal = updatedPortal,
+                                        item = item,
+                                        resolvedUrl = finalUrl,
+                                        headers = headers
+                                    )
+                                } else {
+                                    null
+                                }
+                                Triple(updatedPortal, finalUrl, Pair(headers, proxied))
+                            }
+                        }
+                    }
+                    if (isFinishing || isDestroyed) {
+                        prepared?.third?.second?.sessionId?.let { StalkerHlsProxyManager.stopSession(it) }
+                        return@launch
+                    }
+                    if (prepared == null) {
+                        showServerFailedToast()
+                        return@launch
+                    }
+                    val (updatedPortal, finalUrl, headersAndProxy) = prepared
+                    val (headers, proxied) = headersAndProxy
+                    val oldProxySid = activeProxySessionId
+                    activeProxySessionId = proxied?.sessionId
+                    if (oldProxySid != null && oldProxySid != activeProxySessionId) {
+                        StalkerHlsProxyManager.stopSession(oldProxySid)
+                    }
+                    activeUpstreamUrl = finalUrl
+                    activeStalkerContext = StalkerPlaybackContext.from(
+                        portal = updatedPortal,
+                        item = item,
+                        watchdogTimeoutSec = StalkerPortalClient.getWatchdogTimeoutSec(updatedPortal.id),
+                        proxySessionId = proxied?.sessionId,
+                        upstreamUrl = finalUrl
+                    )
+                    activeTitle = spec.displayName
+                    forceLiveM3u8Playback = fullHlsEnabled
+                    fallbackLiveTsUrl = null
+                    hasRenderedAnyLiveFrame = false
+                    liveChannelOpenedSuccessfully = false
+                    channelOpenDeadlineElapsedMs = deadline
+                    val launchUrl = proxied?.proxyUrl ?: finalUrl
+                    val launchHeaders = if (proxied != null) emptyMap() else headers
+                    startLiveTvPlayback(Uri.parse(launchUrl), launchHeaders)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                if (!isFinishing && !isDestroyed) {
+                    showServerFailedToast()
+                }
+            }
+        }
+    }
+
+    private fun showServerFailedToast() {
+        com.example.ui.util.ZenToast.show(
+            this,
+            R.string.player_server_failed_toast,
+            com.example.ui.util.ZenToast.LENGTH_SHORT
+        )
     }
 
     private fun captureAndHoldLastLiveFrame(proceed: () -> Unit) {
@@ -1251,6 +1483,7 @@ class PlayerActivity : AppCompatActivity() {
             setupCleanEdgeToEdge()
             applyMobileContainScalingNow()
             vodUiController?.refreshSubtitleAppearance()
+            matchServerOverlay?.updateOrientation()
         }
     }
 
@@ -1370,6 +1603,33 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        val overlay = matchServerOverlay
+        if (!isVodPlayback && overlay != null && !MobileScreenHelper.isTelevisionDevice(this)) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    touchDownX = ev.rawX
+                    touchDownY = ev.rawY
+                    touchMovedBeyondSlop = false
+                    touchDownInsideServerOverlay = overlay.isPointInsideMorphRect(ev.rawX, ev.rawY)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = ev.rawX - touchDownX
+                    val dy = ev.rawY - touchDownY
+                    if (dx * dx + dy * dy > touchSlopPx * touchSlopPx) {
+                        touchMovedBeyondSlop = true
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!touchMovedBeyondSlop &&
+                        !touchDownInsideServerOverlay &&
+                        !overlay.isPointInsideMorphRect(ev.rawX, ev.rawY)
+                    ) {
+                        overlay.handleOutsideTap()
+                        return true
+                    }
+                }
+            }
+        }
         return super.dispatchTouchEvent(ev)
     }
 
@@ -1379,6 +1639,14 @@ class PlayerActivity : AppCompatActivity() {
             if (controller.handleKeyEvent(event)) {
                 return true
             }
+        } else if (!isVodPlayback && event.action == KeyEvent.ACTION_DOWN) {
+            val overlay = matchServerOverlay
+            if (overlay != null && overlay.isExpanded() &&
+                (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE)
+            ) {
+                overlay.onBackPressed()
+                return true
+            }
         }
         return super.dispatchKeyEvent(event)
     }
@@ -1386,6 +1654,11 @@ class PlayerActivity : AppCompatActivity() {
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (isVodPlayback) {
             return super.onKeyDown(keyCode, event)
+        }
+
+        val overlay = matchServerOverlay
+        if (overlay != null && overlay.handleKeyDown(keyCode)) {
+            return true
         }
 
         when (keyCode) {
@@ -1488,6 +1761,8 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun releaseAllPlayers() {
         mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
+        matchServerSwitchJob?.cancel()
+        matchServerSwitchJob = null
         vodTokenKeepAliveJob?.cancel()
         vodTokenKeepAliveJob = null
         vodBufferingStallJob?.cancel()
@@ -1523,6 +1798,10 @@ class PlayerActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(channelOpenTimeoutRunnable)
         externalInspectJob?.cancel()
         externalInspectJob = null
+        matchServerSwitchJob?.cancel()
+        matchServerSwitchJob = null
+        matchServerOverlay?.destroy()
+        matchServerOverlay = null
         releaseAllPlayers()
         com.example.diagnostics.ZenLogRecorder.setActivePlaybackCategory(null)
         previousUncaughtHandler?.let { Thread.setDefaultUncaughtExceptionHandler(it) }
@@ -1543,6 +1822,9 @@ class PlayerActivity : AppCompatActivity() {
         const val EXTRA_STALKER_CONTEXT = "extra_stalker_context"
         const val EXTRA_FORCE_M3U8 = "extra_force_m3u8"
         const val EXTRA_FALLBACK_TS_URL = "extra_fallback_ts_url"
+        const val EXTRA_MATCH_CHANNEL_NUMBER = "extra_match_channel_number"
+        const val EXTRA_MATCH_SERVERS_JSON = "extra_match_servers_json"
+        const val EXTRA_ACTIVE_MATCH_SERVER_KEY = "extra_active_match_server_key"
 
         private val URL_EXTRACT_REGEX =
             Regex("""(https?|rtmps?|rtsp|mms|mmsh|udp|rtp|content|file)://[^\s"'<>]+""", RegexOption.IGNORE_CASE)

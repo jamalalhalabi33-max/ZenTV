@@ -60,7 +60,10 @@ object BeinChannelResolver {
         RegexOption.IGNORE_CASE
     )
     private val EXPLICIT_NUMBER_REGEX = Regex("""(?<!\d)([1-9][0-9]?)(?!\d)""")
-    private val EXCLUDED_LANG_WORD_REGEX = Regex("""\b(?:en|fr|tr)\b""")
+    private val EXCLUDED_LANG_WORD_REGEX = Regex(
+        """(?:^|[^a-zA-Z])(?:en|eng|english|fr|fra|fre|france|french|tr|turk|turkish)\d*(?:$|[^a-zA-Z])""",
+        RegexOption.IGNORE_CASE
+    )
 
     private class CachedCategoryServers(
         val signature: String,
@@ -145,6 +148,9 @@ object BeinChannelResolver {
 
         for (list in perCategoryLists) {
             for (srv in list) {
+                if (isExcludedLanguage(srv.displayName) || isExcludedLanguage(srv.categoryTitle)) {
+                    continue
+                }
                 if (anyExplicitAcrossAll && extractExplicitChannelNumber(srv.displayName) != channelNumber) {
                     continue
                 }
@@ -185,10 +191,13 @@ object BeinChannelResolver {
                     val catFilter = if (favCat.isAllChannels) null else favCat.categoryName
                     channels = db.getChannels(favCat.playlistId, catFilter, null)
                 }
-                val sig = "m3u_v2:$catTitle:${buildListSignature(channels) { "${it.id}:${it.name}" }}"
+                val sig = "m3u_v3:$catTitle:${buildListSignature(channels) { "${it.id}:${it.name}" }}"
                 val cached = categoryServersCache[selectedCategoryId]
                 val resolvedMap = if (cached != null && cached.signature == sig) {
                     cached.byChannelNumber
+                } else if (isExcludedLanguage(catTitle)) {
+                    categoryServersCache[selectedCategoryId] = CachedCategoryServers(sig, emptyMap())
+                    emptyMap()
                 } else {
                     val built = HashMap<Int, List<ResolvedBeinServer>>(9)
                     for (n in 1..9) {
@@ -240,10 +249,13 @@ object BeinChannelResolver {
                     val fetched = fetchAndCacheStalkerCategory(db, defaultPortal, stalkerFav)
                     items = fetched.filter { it.kind == StalkerItemKind.CHANNEL }
                 }
-                val sig = "stk_v2:$catTitle:${buildListSignature(items) { "${it.id}:${it.name}" }}"
+                val sig = "stk_v3:$catTitle:${buildListSignature(items) { "${it.id}:${it.name}" }}"
                 val cached = categoryServersCache[selectedCategoryId]
                 val resolvedMap = if (cached != null && cached.signature == sig) {
                     cached.byChannelNumber
+                } else if (isExcludedLanguage(catTitle)) {
+                    categoryServersCache[selectedCategoryId] = CachedCategoryServers(sig, emptyMap())
+                    emptyMap()
                 } else {
                     val built = HashMap<Int, List<ResolvedBeinServer>>(9)
                     for (n in 1..9) {
@@ -364,32 +376,25 @@ object BeinChannelResolver {
 
         val explicitMatches = items.filter { item ->
             val rawName = nameProvider(item)
-            !isVariantOrNonMatch(rawName.lowercase(), includeLangCheck = false) &&
+            !isVariantOrNonMatch(rawName.lowercase(), includeLangCheck = true) &&
                 extractExplicitChannelNumber(rawName) == channelNumber
         }
         if (explicitMatches.isNotEmpty()) {
             val tier1 = explicitMatches.filter { item ->
-                val lower = nameProvider(item).lowercase()
-                isBeinBrand(lower) && !isVariantOrNonMatch(lower, includeLangCheck = true)
-            }
-            if (tier1.isNotEmpty()) return tier1
-
-            val tier2 = explicitMatches.filter { item ->
                 isBeinBrand(nameProvider(item).lowercase())
             }
-            if (tier2.isNotEmpty()) return tier2
-
+            if (tier1.isNotEmpty()) return tier1
             return explicitMatches
         }
 
         // Only allow positional fallback when NO channel in the category has an explicit number
-        // matching `channelNumber` (and never pick a NEWS/GLOBAL/MAX/XTRA channel positionally).
+        // matching `channelNumber` (and never pick a variant or EN/FR/TR channel positionally).
         val targetIdx = channelNumber - 1
         if (targetIdx in items.indices) {
             val positional = items[targetIdx]
             val rawName = nameProvider(positional)
             val explicit = extractExplicitChannelNumber(rawName)
-            if (explicit == null && !isVariantOrNonMatch(rawName.lowercase(), includeLangCheck = false)) {
+            if (explicit == null && !isVariantOrNonMatch(rawName.lowercase(), includeLangCheck = true)) {
                 return listOf(positional)
             }
         }
@@ -406,6 +411,16 @@ object BeinChannelResolver {
         return lower.contains("bein") || lower.contains("بي ان") || lower.contains("بين")
     }
 
+    internal fun isExcludedLanguage(text: String): Boolean {
+        if (text.isBlank()) return false
+        val lower = text.lowercase()
+        return lower.contains("english") ||
+            lower.contains("french") ||
+            lower.contains("france") ||
+            lower.contains("turk") ||
+            EXCLUDED_LANG_WORD_REGEX.containsMatchIn(lower)
+    }
+
     internal fun isVariantOrNonMatch(lower: String, includeLangCheck: Boolean): Boolean {
         if (lower.contains("max") || lower.contains("xtra") || lower.contains("extra") ||
             lower.contains("news") || lower.contains("global") || lower.contains("afc") ||
@@ -413,12 +428,8 @@ object BeinChannelResolver {
         ) {
             return true
         }
-        if (includeLangCheck) {
-            if (lower.contains("english") || lower.contains("french") || lower.contains("turk") ||
-                EXCLUDED_LANG_WORD_REGEX.containsMatchIn(lower)
-            ) {
-                return true
-            }
+        if (includeLangCheck && isExcludedLanguage(lower)) {
+            return true
         }
         return false
     }

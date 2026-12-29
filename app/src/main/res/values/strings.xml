@@ -171,4 +171,7 @@
     <string name="update_dialog_failed">Download failed</string>
     <string name="update_dialog_allow_install_toast">Allow ZenTV to install updates</string>
     <string name="update_dialog_no_browser_toast">Couldn\'t start update installer</string>
+    <string name="player_server_button_label">Server</string>
+    <string name="player_server_menu_title">beIN SPORTS %1$d</string>
+    <string name="player_server_failed_toast">Server didn\'t respond</string>
 </resources>

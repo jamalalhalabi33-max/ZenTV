@@ -8627,37 +8627,39 @@ class MainActivity : FragmentActivity() {
 
                 if (isFinishing || isDestroyed) return@launch
 
-                when {
-                    servers.isEmpty() -> {
+                if (servers.isEmpty()) {
+                    progressLoading.visibility = View.GONE
+                    com.example.ui.util.ZenToast.show(
+                        this@MainActivity,
+                        getString(R.string.experimental_bein_channel_missing_toast, chNum),
+                        com.example.ui.util.ZenToast.LENGTH_SHORT
+                    )
+                } else {
+                    val savedKey = settingsManager.getSavedMatchServerKey(chNum)
+                    val initial = com.example.player.MatchServerSpec.selectInitialServer(
+                        servers = servers,
+                        savedStableKey = savedKey,
+                        keyProvider = { it.stableKey }
+                    )
+                    if (initial == null) {
                         progressLoading.visibility = View.GONE
                         com.example.ui.util.ZenToast.show(
                             this@MainActivity,
                             getString(R.string.experimental_bein_channel_missing_toast, chNum),
                             com.example.ui.util.ZenToast.LENGTH_SHORT
                         )
-                    }
-                    servers.size == 1 -> {
-                        launchResolvedBeinServer(servers.first().target, position)
-                    }
-                    else -> {
-                        progressLoading.visibility = View.GONE
-                        val picker = com.example.ui.dialog.MatchServerPickerDialog(
-                            context = this@MainActivity,
-                            channelNumber = chNum,
-                            servers = servers,
-                            onServerPicked = { picked ->
-                                activeSettingsDialog = null
-                                progressLoading.visibility = View.VISIBLE
-                                lifecycleScope.launch {
-                                    launchResolvedBeinServer(picked.target, position)
-                                }
-                            },
-                            onCancelled = {
-                                activeSettingsDialog = null
-                            }
+                    } else {
+                        if (initial.shouldPersist) {
+                            settingsManager.setSavedMatchServerKey(chNum, initial.item.stableKey)
+                        }
+                        val serversJson = com.example.player.MatchServerSpec.toJson(servers)
+                        launchResolvedBeinServer(
+                            target = initial.item.target,
+                            position = position,
+                            matchChannelNumber = chNum,
+                            matchServersJson = serversJson,
+                            activeMatchServerKey = initial.item.stableKey
                         )
-                        activeSettingsDialog = picker.getDialogForTest()
-                        picker.show()
                     }
                 }
             } catch (ce: CancellationException) {
@@ -8675,7 +8677,13 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private suspend fun launchResolvedBeinServer(target: BeinChannelTarget, position: Int) {
+    private suspend fun launchResolvedBeinServer(
+        target: BeinChannelTarget,
+        position: Int,
+        matchChannelNumber: Int = 0,
+        matchServersJson: String? = null,
+        activeMatchServerKey: String? = null
+    ) {
         try {
             val openDeadlineElapsedMs =
                 SystemClock.elapsedRealtime() + com.example.player.PlayerActivity.CHANNEL_OPEN_TIMEOUT_MS
@@ -8722,7 +8730,10 @@ class MainActivity : FragmentActivity() {
                         streamTitle = ch.name,
                         forceLiveM3u8 = true,
                         fallbackTsUrl = resolved.originalUrl,
-                        channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
+                        channelOpenDeadlineElapsedMs = openDeadlineElapsedMs,
+                        matchChannelNumber = matchChannelNumber,
+                        matchServersJson = matchServersJson,
+                        activeMatchServerKey = activeMatchServerKey
                     )
                     if (intent != null) {
                         lastPlayedInMatches = true
@@ -8852,7 +8863,10 @@ class MainActivity : FragmentActivity() {
                             streamTitle = target.item.name,
                             stalkerContextJson = playbackCtx.toJsonString(),
                             forceLiveM3u8 = fullHlsEnabled,
-                            channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
+                            channelOpenDeadlineElapsedMs = openDeadlineElapsedMs,
+                            matchChannelNumber = matchChannelNumber,
+                            matchServersJson = matchServersJson,
+                            activeMatchServerKey = activeMatchServerKey
                         )
                         if (intent != null) {
                             launched = true
