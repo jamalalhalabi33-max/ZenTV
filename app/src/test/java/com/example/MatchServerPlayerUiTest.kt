@@ -1,10 +1,17 @@
 package com.example
 
 import android.content.Context
+import android.content.Intent
+import android.content.res.Configuration
+import android.net.Uri
 import android.os.Looper
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.appcompat.view.ContextThemeWrapper
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.db.ZenDatabaseHelper
@@ -14,6 +21,8 @@ import com.example.data.model.Playlist
 import com.example.data.settings.SettingsManager
 import com.example.player.MatchServerOverlayController
 import com.example.player.MatchServerSpec
+import com.example.player.PlayerActivity
+import com.example.ui.util.ArabicTypography
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +35,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.Locale
+import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 @RunWith(RobolectricTestRunner::class)
@@ -125,22 +136,18 @@ class MatchServerPlayerUiTest {
         val restored = MatchServerSpec.fromJson(MatchServerSpec.specsToJson(specs))
         assertEquals(specs, restored)
 
-        // First open with no saved key -> random pick & shouldPersist = true
         val first = MatchServerSpec.selectInitialServer(specs, null, { it.stableKey }, Random(42))
         assertNotNull(first)
         assertTrue(first!!.shouldPersist)
 
-        // Subsequent open with saved key -> deterministic reuse & shouldPersist = false
         val second = MatchServerSpec.selectInitialServer(specs, "stk:p1:9:ffmpeg cmd", { it.stableKey }, Random(1))
         assertEquals("stk:p1:9:ffmpeg cmd", second!!.item.stableKey)
         assertFalse(second.shouldPersist)
 
-        // Saved key missing -> falls back to random pick & shouldPersist = true
         val fallback = MatchServerSpec.selectInitialServer(specs, "m3u:deleted", { it.stableKey }, Random(7))
         assertNotNull(fallback)
         assertTrue(fallback!!.shouldPersist)
 
-        // SettingsManager persists independently per channel number
         val settings = SettingsManager(context)
         assertNull(settings.getSavedMatchServerKey(1))
         settings.setSavedMatchServerKey(1, "m3u:1")
@@ -151,7 +158,100 @@ class MatchServerPlayerUiTest {
     }
 
     @Test
-    fun `mobile overlay toggles on outside tap morphs shape and collapses before exit`() {
+    fun `collapsed overlay is pure circle with only server icon and clean headerless dot rows`() {
+        val servers = (1..10).map { i ->
+            MatchServerSpec("m3u:$i", "AR| BEIN SPORTS 1 4K S$i", "beIN 4K", isM3u = true, streamUrl = "http://s/$i.m3u8")
+        }
+        val controller = MatchServerOverlayController(
+            context = context,
+            isTv = true,
+            channelNumber = 1,
+            servers = servers,
+            initialActiveKey = "m3u:1",
+            onServerSelected = {}
+        )
+        val host = FrameLayout(context)
+        controller.attachTo(host)
+
+        val card = controller.getMorphCardForTest()
+        assertEquals(0f, card.elevation, 0.01f)
+
+        // Collapsed state is strictly a square circle containing only the server icon
+        val circleGroup = controller.getCircleContentForTest() as ViewGroup
+        assertEquals(1, circleGroup.childCount)
+        assertEquals(controller.getCircleIconForTest(), circleGroup.getChildAt(0))
+        assertEquals(View.GONE, controller.getMenuContentForTest().visibility)
+
+        val w = controller.getMorphWidthPxForTest()
+        val h = controller.getMorphHeightPxForTest()
+        val r = controller.getMorphCornerRadiusPxForTest()
+        assertEquals(w, h, 1f)
+        assertEquals(w * 0.5f, r, 1f)
+
+        // Expand and bind rows cleanly -> no header, no category subtitle, tiny dot + channel name, unselected bg == null
+        controller.expandMenu(focusActiveRow = false)
+        shadowOf(Looper.getMainLooper()).idleFor(600L, TimeUnit.MILLISECONDS)
+        assertEquals(View.VISIBLE, controller.getMenuContentForTest().visibility)
+
+        val rv = controller.getRecyclerViewForTest()
+        rv.measure(
+            View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY)
+        )
+        rv.layout(0, 0, 300, 300)
+        assertTrue(rv.childCount >= 3)
+
+        val row0 = rv.getChildAt(0) as LinearLayout
+        val row1 = rv.getChildAt(1) as LinearLayout
+        assertEquals(2, row0.childCount) // dot + single title TextView
+        assertEquals("AR| BEIN SPORTS 1 4K S1", (row0.getChildAt(1) as TextView).text.toString())
+        assertNotNull("Active row uses subtle tinted background", row0.background)
+        assertNull("Unselected row must have null background to prevent hairline line artifacts", row1.background)
+    }
+
+    @Test
+    fun `arabic locale keeps overlay anchored LTR bottom-left and formats numbers as Western Latin digits`() {
+        val prevLocale = Locale.getDefault()
+        try {
+            val arLocale = Locale("ar", "EG")
+            Locale.setDefault(arLocale)
+            val arConfig = Configuration(context.resources.configuration).apply {
+                setLocale(arLocale)
+                setLayoutDirection(arLocale)
+            }
+            val arContext = context.createConfigurationContext(arConfig)
+
+            val formatted = ArabicTypography.formatLatin(arContext, R.string.player_server_menu_title, 1)
+            assertEquals("beIN SPORTS 1", formatted)
+
+            val servers = listOf(
+                MatchServerSpec("m3u:1", "AR| BEIN SPORTS 1 S1", "CAT", isM3u = true, streamUrl = "http://s/1.m3u8")
+            )
+            val controller = MatchServerOverlayController(
+                context = arContext,
+                isTv = true,
+                channelNumber = 1,
+                servers = servers,
+                initialActiveKey = "m3u:1",
+                onServerSelected = {}
+            )
+            val host = FrameLayout(arContext).apply {
+                layoutDirection = View.LAYOUT_DIRECTION_RTL
+            }
+            controller.attachTo(host)
+
+            assertEquals(View.LAYOUT_DIRECTION_LTR, controller.rootOverlay.layoutDirection)
+            assertEquals(View.LAYOUT_DIRECTION_LTR, controller.getMorphCardForTest().layoutDirection)
+            val cardLp = controller.getMorphCardForTest().layoutParams as FrameLayout.LayoutParams
+            assertEquals(Gravity.BOTTOM or Gravity.LEFT, cardLp.gravity)
+            assertTrue(cardLp.leftMargin > 0)
+        } finally {
+            Locale.setDefault(prevLocale)
+        }
+    }
+
+    @Test
+    fun `mobile overlay toggles on outside tap morphs shape and shifts right for cutout`() {
         val servers = (1..12).map { i ->
             MatchServerSpec("m3u:$i", "AR| BEIN SPORTS 1 4K S$i", "beIN 4K", isM3u = true, streamUrl = "http://s/$i.m3u8")
         }
@@ -168,41 +268,35 @@ class MatchServerPlayerUiTest {
         controller.attachTo(host)
 
         val cardLp = controller.getMorphCardForTest().layoutParams as FrameLayout.LayoutParams
-        assertEquals(Gravity.BOTTOM or Gravity.START, cardLp.gravity)
+        val baseLeft = cardLp.leftMargin
+        assertTrue(baseLeft >= (28f * context.resources.displayMetrics.density).toInt() - 1)
+        assertEquals(Gravity.BOTTOM or Gravity.LEFT, cardLp.gravity)
         assertFalse(controller.isVisible())
         assertFalse(controller.isExpanded())
 
-        // Tap anywhere outside -> shows button
         controller.handleOutsideTap()
         assertTrue(controller.isVisible())
         val collapsedW = controller.getMorphWidthPxForTest()
         val collapsedH = controller.getMorphHeightPxForTest()
         val collapsedR = controller.getMorphCornerRadiusPxForTest()
 
-        // Expand morphs into compact scrollable menu (not as tall as 12 * 48dp = 576dp)
         controller.expandMenu(focusActiveRow = false)
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(controller.isExpanded())
         val maxReasonablePx = (context.resources.displayMetrics.heightPixels * 0.65f).toInt()
         assertTrue("Menu must be capped & scrollable", controller.getExpandedHeightCapPxForTest() <= maxReasonablePx)
-        // Drive animation frame to settled state (Robolectric clock)
-        controller.getMorphCardForTest().let {
-            shadowOf(Looper.getMainLooper()).runToEndOfTasks()
-        }
-        assertTrue(controller.getMorphWidthPxForTest() >= collapsedW)
-        assertTrue(controller.getMorphHeightPxForTest() >= collapsedH)
+        shadowOf(Looper.getMainLooper()).idleFor(600L, TimeUnit.MILLISECONDS)
+        assertTrue(controller.getMorphWidthPxForTest() > collapsedW)
+        assertTrue(controller.getMorphHeightPxForTest() > collapsedH)
         assertTrue(collapsedR >= controller.getMorphCornerRadiusPxForTest())
 
-        // Outside tap while expanded collapses menu first, keeps button visible
         controller.handleOutsideTap()
         assertFalse(controller.isExpanded())
         assertTrue(controller.isVisible())
 
-        // Outside tap while collapsed hides button
         controller.handleOutsideTap()
         assertFalse(controller.isVisible())
 
-        // Back closes expanded menu before closing player
         controller.expandMenu(focusActiveRow = false)
         assertTrue(controller.onBackPressed())
         assertFalse(controller.isExpanded())
@@ -211,7 +305,7 @@ class MatchServerPlayerUiTest {
     }
 
     @Test
-    fun `tv overlay reveals on any dpad press and focuses server button`() {
+    fun `tv overlay auto-hides after 2500ms closing menu to circle before shrinking away`() {
         val servers = listOf(
             MatchServerSpec("m3u:1", "AR| BEIN SPORTS 1 4K S1", "beIN 4K", isM3u = true, streamUrl = "http://s/1.m3u8"),
             MatchServerSpec("m3u:2", "AR| BEIN SPORTS 1 8K S2", "beIN 8K", isM3u = true, streamUrl = "http://s/2.m3u8")
@@ -227,15 +321,60 @@ class MatchServerPlayerUiTest {
         val host = FrameLayout(context)
         controller.attachTo(host)
 
-        assertFalse(controller.isVisible())
+        assertEquals(2_500L, controller.getAutoHideDelayMsForTest())
+
         assertTrue(controller.handleKeyDown(KeyEvent.KEYCODE_DPAD_RIGHT))
         assertTrue(controller.isVisible())
 
         assertTrue(controller.handleKeyDown(KeyEvent.KEYCODE_DPAD_CENTER))
         assertTrue(controller.isExpanded())
 
-        assertTrue(controller.handleKeyDown(KeyEvent.KEYCODE_BACK))
-        assertFalse(controller.isExpanded())
+        // Interacting at 1.5s keeps it alive past 2.5s from initial open
+        shadowOf(Looper.getMainLooper()).idleFor(1_500L, TimeUnit.MILLISECONDS)
+        controller.noteUserInteraction()
+        shadowOf(Looper.getMainLooper()).idleFor(1_500L, TimeUnit.MILLISECONDS)
+        assertTrue(controller.isExpanded())
         assertTrue(controller.isVisible())
+
+        // Idle for full 2.5s -> collapses expanded menu back to circle first, then shrinks circle away
+        shadowOf(Looper.getMainLooper()).idleFor(2_600L, TimeUnit.MILLISECONDS)
+        shadowOf(Looper.getMainLooper()).runToEndOfTasks()
+        assertFalse(controller.isExpanded())
+        assertFalse(controller.isVisible())
+    }
+
+    @Test
+    fun `warmup helper exercises opening and closing morph cleanly`() {
+        MatchServerOverlayController.warmUp(context)
+    }
+
+    @Test
+    fun `mobile live PlayerActivity holds black startup shutter and lays out 16_9 surface immediately without stretch`() {
+        val intent = Intent(context, PlayerActivity::class.java).apply {
+            data = Uri.parse("http://127.0.0.1:9/live.m3u8")
+            putExtra(PlayerActivity.EXTRA_IS_VOD, false)
+        }
+        val actController = org.robolectric.Robolectric.buildActivity(PlayerActivity::class.java, intent).setup()
+        val activity = actController.get()
+        try {
+            val container = activity.getRootContainer()!!
+            container.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(2400, View.MeasureSpec.EXACTLY)
+            )
+            container.layout(0, 0, 1080, 2400)
+
+            val shutter = activity.getLiveStartupShutterForTest()
+            assertNotNull("Live startup shutter must cover surface until scaled first frame", shutter)
+            assertEquals(View.VISIBLE, shutter!!.visibility)
+
+            activity.triggerTestVideoSize(1280, 720, 1f)
+            val surface = activity.getRawSurfaceView()!!
+            assertEquals(1080, surface.width)
+            assertEquals(607, surface.height)
+        } finally {
+            actController.pause().stop().destroy()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
     }
 }

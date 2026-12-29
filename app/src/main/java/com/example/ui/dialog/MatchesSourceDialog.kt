@@ -238,7 +238,7 @@ class MatchesSourceDialog(
         val count = selectedIds.size
         if (count > 0) {
             tvSelectedCount.visibility = View.VISIBLE
-            tvSelectedCount.text = context.getString(R.string.bein_categories_selected_count, count)
+            tvSelectedCount.text = ArabicTypography.formatLatin(context, R.string.bein_categories_selected_count, count)
         } else {
             tvSelectedCount.visibility = View.GONE
         }

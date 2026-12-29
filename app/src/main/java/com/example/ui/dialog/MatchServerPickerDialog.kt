@@ -55,8 +55,8 @@ class MatchServerPickerDialog(
         btnSave = view.findViewById(R.id.btn_matches_source_save)
         btnSave.visibility = View.GONE
 
-        tvTitle.text = context.getString(R.string.match_server_picker_title, channelNumber)
-        tvHeader.text = context.getString(R.string.match_server_picker_subtitle, servers.size)
+        tvTitle.text = ArabicTypography.formatLatin(context, R.string.match_server_picker_title, channelNumber)
+        tvHeader.text = ArabicTypography.formatLatin(context, R.string.match_server_picker_subtitle, servers.size)
 
         applySpec(null)
 

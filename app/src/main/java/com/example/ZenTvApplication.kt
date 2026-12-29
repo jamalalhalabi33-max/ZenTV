@@ -3,7 +3,9 @@ package com.example
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.database.sqlite.SQLiteDatabase
+import android.os.Build
 import android.os.Looper
+import java.util.Locale
 import com.example.data.image.TvImageLoader
 import com.example.data.matches.BeinArabicEpgRepository
 import com.example.data.matches.FootballLogosCcRepository
@@ -13,6 +15,11 @@ class ZenTvApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            Locale.setDefault(Locale.Category.FORMAT, Locale.US)
+        } else {
+            Locale.setDefault(Locale.US)
+        }
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             com.example.diagnostics.ZenLogRecorder.error(

@@ -3,9 +3,11 @@ package com.example.ui.util
 import android.content.Context
 import android.graphics.Typeface
 import android.widget.TextView
+import androidx.annotation.StringRes
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.data.model.FavoriteCategorySort
+import java.util.Locale
 
 /**
  * Automatically switches TextViews containing Arabic text to the high-legibility Cairo font
@@ -61,5 +63,13 @@ object ArabicTypography {
         } else if (tv.typeface !== orig) {
             tv.typeface = orig
         }
+    }
+
+    /**
+     * Formats string resources with [Locale.US] so numeric `%d` placeholders always render as
+     * Western Latin digits (0-9) even when the device OS locale is Arabic.
+     */
+    fun formatLatin(context: Context, @StringRes resId: Int, vararg args: Any): String {
+        return String.format(Locale.US, context.getString(resId), *args)
     }
 }

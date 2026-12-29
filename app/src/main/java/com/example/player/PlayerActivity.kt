@@ -104,6 +104,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private var rawSurfaceView: SurfaceView? = null
     private var rawTextureView: TextureView? = null
+    private var liveStartupShutter: View? = null
     private var freezeFrameOverlay: ImageView? = null
     private var freezeFrameBitmap: Bitmap? = null
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
@@ -394,7 +395,7 @@ class PlayerActivity : AppCompatActivity() {
             val pv = (layoutInflater.inflate(R.layout.view_vod_player_surface, container, false) as PlayerView).apply {
                 setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                 setKeepContentOnPlayerReset(true)
-                setShutterBackgroundColor(Color.TRANSPARENT)
+                setShutterBackgroundColor(if (prevController == null) Color.BLACK else Color.TRANSPARENT)
                 setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
             }
             vodPlayerView = pv
@@ -970,7 +971,12 @@ class PlayerActivity : AppCompatActivity() {
             streamEngine = engine
             val exoPlayer = engine.initPlayer()
 
-            var firstLiveFrameRendered = false
+            if (freezeFrameOverlay?.visibility != View.VISIBLE) {
+                currentVideoWidth = 0
+                currentVideoHeight = 0
+                currentPixelWidthHeightRatio = 1f
+            }
+
             if (settings.useSurfaceView) {
                 val surfaceView = SurfaceView(this).apply {
                     layoutParams = FrameLayout.LayoutParams(
@@ -998,6 +1004,19 @@ class PlayerActivity : AppCompatActivity() {
                 container.addView(textureView)
                 exoPlayer.setVideoTextureView(textureView)
             }
+            val shutterView = View(this).apply {
+                setBackgroundColor(Color.BLACK)
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT
+                )
+                isClickable = false
+                isFocusable = false
+                visibility = View.VISIBLE
+            }
+            liveStartupShutter = shutterView
+            container.addView(shutterView)
+
             val overlay = ImageView(this).apply {
                 layoutParams = FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
@@ -1021,10 +1040,10 @@ class PlayerActivity : AppCompatActivity() {
                 }
 
                 override fun onRenderedFirstFrame() {
-                    firstLiveFrameRendered = true
                     hasRenderedAnyLiveFrame = true
                     markLiveChannelOpened()
                     clearFreezeFrameOverlay()
+                    maybeRevealLiveVideoSurface(forceFallbackDelay = true)
                 }
 
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -1037,6 +1056,7 @@ class PlayerActivity : AppCompatActivity() {
                             videoSize.height,
                             videoSize.pixelWidthHeightRatio
                         )
+                        maybeRevealLiveVideoSurface(forceFallbackDelay = false)
                     }
                 }
             })
@@ -1119,6 +1139,8 @@ class PlayerActivity : AppCompatActivity() {
         streamEngine = null
         rawSurfaceView = null
         rawTextureView = null
+        mainHandler.removeCallbacks(liveShutterFallbackRunnable)
+        liveStartupShutter = null
         clearFreezeFrameOverlay()
         freezeFrameOverlay = null
         container.removeAllViews()
@@ -1520,6 +1542,51 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private val liveShutterFallbackRunnable = Runnable {
+        liveStartupShutter?.let { shutter ->
+            if (shutter.visibility == View.VISIBLE) {
+                shutter.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun maybeRevealLiveVideoSurface(forceFallbackDelay: Boolean) {
+        val shutter = liveStartupShutter ?: return
+        if (shutter.visibility != View.VISIBLE) return
+        if (!hasRenderedAnyLiveFrame) return
+
+        val videoView: View? = rawSurfaceView ?: rawTextureView
+        if (currentVideoWidth > 0 && currentVideoHeight > 0 && videoView != null) {
+            val lp = videoView.layoutParams as? FrameLayout.LayoutParams
+            val targetW = lp?.width ?: 0
+            val targetH = lp?.height ?: 0
+            val boundsMatch = targetW > 0 && targetH > 0 &&
+                kotlin.math.abs(videoView.width - targetW) <= 1 &&
+                kotlin.math.abs(videoView.height - targetH) <= 1
+            mainHandler.removeCallbacks(liveShutterFallbackRunnable)
+            if (boundsMatch) {
+                shutter.visibility = View.GONE
+            } else {
+                // Wait one vsync frame after SurfaceView/TextureView immediate layout so SurfaceFlinger
+                // commits the properly scaled buffer before revealing it.
+                videoView.postOnAnimation {
+                    if (!isFinishing && !isDestroyed && liveStartupShutter === shutter) {
+                        shutter.visibility = View.GONE
+                    }
+                }
+            }
+            return
+        }
+
+        if (forceFallbackDelay) {
+            mainHandler.removeCallbacks(liveShutterFallbackRunnable)
+            mainHandler.postDelayed(liveShutterFallbackRunnable, 180L)
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun getLiveStartupShutterForTest(): View? = liveStartupShutter
+
     private fun adjustAspectRatio(videoWidth: Int, videoHeight: Int, pixelWidthHeightRatio: Float) {
         if (videoWidth <= 0 || videoHeight <= 0) return
         currentVideoWidth = videoWidth
@@ -1530,7 +1597,7 @@ class PlayerActivity : AppCompatActivity() {
         val containerWidth = container.width
         val containerHeight = container.height
         if (containerWidth > 0 && containerHeight > 0) {
-            applyLiveAspectRatioForBounds(containerWidth, containerHeight, immediateLayout = false)
+            applyLiveAspectRatioForBounds(containerWidth, containerHeight, immediateLayout = true)
             return
         }
 
@@ -1539,7 +1606,8 @@ class PlayerActivity : AppCompatActivity() {
             val cw = rootContainer?.width ?: 0
             val ch = rootContainer?.height ?: 0
             if (cw > 0 && ch > 0) {
-                applyLiveAspectRatioForBounds(cw, ch, immediateLayout = false)
+                applyLiveAspectRatioForBounds(cw, ch, immediateLayout = true)
+                maybeRevealLiveVideoSurface(forceFallbackDelay = false)
             }
         }
     }
@@ -1611,12 +1679,18 @@ class PlayerActivity : AppCompatActivity() {
                     touchDownY = ev.rawY
                     touchMovedBeyondSlop = false
                     touchDownInsideServerOverlay = overlay.isPointInsideMorphRect(ev.rawX, ev.rawY)
+                    if (touchDownInsideServerOverlay) {
+                        overlay.noteUserInteraction()
+                    }
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.rawX - touchDownX
                     val dy = ev.rawY - touchDownY
                     if (dx * dx + dy * dy > touchSlopPx * touchSlopPx) {
                         touchMovedBeyondSlop = true
+                    }
+                    if (touchDownInsideServerOverlay) {
+                        overlay.noteUserInteraction()
                     }
                 }
                 MotionEvent.ACTION_UP -> {
@@ -1626,6 +1700,9 @@ class PlayerActivity : AppCompatActivity() {
                     ) {
                         overlay.handleOutsideTap()
                         return true
+                    }
+                    if (touchDownInsideServerOverlay) {
+                        overlay.noteUserInteraction()
                     }
                 }
             }
@@ -1641,11 +1718,16 @@ class PlayerActivity : AppCompatActivity() {
             }
         } else if (!isVodPlayback && event.action == KeyEvent.ACTION_DOWN) {
             val overlay = matchServerOverlay
-            if (overlay != null && overlay.isExpanded() &&
-                (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE)
-            ) {
-                overlay.onBackPressed()
-                return true
+            if (overlay != null) {
+                if (overlay.isVisible()) {
+                    overlay.noteUserInteraction()
+                }
+                if (overlay.isExpanded() &&
+                    (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_ESCAPE)
+                ) {
+                    overlay.onBackPressed()
+                    return true
+                }
             }
         }
         return super.dispatchKeyEvent(event)

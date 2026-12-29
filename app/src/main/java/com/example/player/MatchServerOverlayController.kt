@@ -8,9 +8,11 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Outline
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -29,25 +31,32 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.example.R
+import com.example.ui.util.ArabicTypography
 import com.example.ui.util.ZenMotion
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * Single-element iOS 26-style liquid-morph server selector anchored at the bottom-left of live
- * match playback. Zero blur, zero glass shader, zero saveLayer: uses a single mutable
- * [GradientDrawable] plus hardware-accelerated [ViewOutlineProvider] rounded-rect clipping and
- * velocity-preserving damped spring math ([ZenMotion.evalDampedSpring]) so the button itself
- * smoothly morphs into a compact scrollable server list and reverses symmetrically on close.
+ * match playback.
+ *
+ * - Collapsed form is strictly a compact 48dp circle with only the server icon inside (no text,
+ *   no arrow/chevron on TV or mobile).
+ * - Morphs smoothly between the circle and a clean, compact scrollable list of server names with
+ *   tiny dot indicators (zero header clutter, zero subtitles, zero blur/glass/shadow overhead).
+ * - Forces explicit LTR bottom-left coordinates so Arabic OS locales never mirror or clip the UI.
+ * - Auto-hides after 2.5s of inactivity: if currently expanded in the menu, first liquid-morphs
+ *   back to the circle, then shrinks the circle away cleanly.
  */
 class MatchServerOverlayController(
     private val context: Context,
     private val isTv: Boolean,
-    private val channelNumber: Int,
+    @Suppress("UNUSED_PARAMETER") channelNumber: Int,
     servers: List<MatchServerSpec>,
     initialActiveKey: String?,
     private val onServerSelected: (MatchServerSpec) -> Unit
 ) {
-    private val density = context.resources.displayMetrics.density
+    private val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
 
     private fun dp(value: Float): Float = value * density
     private fun dpInt(value: Float): Int = (value * density).roundToInt()
@@ -58,28 +67,33 @@ class MatchServerOverlayController(
     private var isOverlayVisible = false
     private var isMenuExpanded = false
     private var isDestroyed = false
+    private var pendingHideAfterCollapse = false
 
-    // Morph spring state (0f = collapsed pill button, 1f = expanded scrollable menu)
+    // Morph spring state (0f = collapsed circle button, 1f = expanded scrollable menu)
     private var morphProgress = 0f
     private var morphVelocity = 0f
     private var morphAnimator: ValueAnimator? = null
     private val springOut = FloatArray(2)
     private var visibilityAnimator: ValueAnimator? = null
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val autoHideRunnable = Runnable { onAutoHideTimeout() }
+
     // Live pixel dimensions computed dynamically from available space & orientation
-    private var pillWidthPx = dpInt(136f)
-    private var pillHeightPx = dpInt(if (isTv) 48f else 44f)
-    private var expandedWidthPx = dpInt(268f)
-    private var expandedHeightPx = dpInt(220f)
-    private val pillCornerPx = dp(24f)
-    private val menuCornerPx = dp(20f)
-    private var baseMarginStartPx = dpInt(if (isTv) 28f else 20f)
-    private var baseMarginBottomPx = dpInt(if (isTv) 26f else 20f)
-    private var insetStartPx = 0
+    private var circleSizePx = dpInt(48f)
+    private var expandedWidthPx = dpInt(228f)
+    private var expandedHeightPx = dpInt(180f)
+    private val circleCornerPx = dp(24f)
+    private val menuCornerPx = dp(18f)
+    private var baseMarginLeftPx = dpInt(if (isTv) 32f else 28f)
+    private var baseMarginBottomPx = dpInt(if (isTv) 28f else 22f)
+    private var insetLeftPx = 0
     private var insetBottomPx = 0
 
-    // Root transparent overlay hosted on top of the live SurfaceView / TextureView
+    // Root transparent overlay hosted on top of the live SurfaceView / TextureView.
+    // Always forced LTR so Arabic OS locales never place the overlay on the bottom-right.
     val rootOverlay: FrameLayout = FrameLayout(context).apply {
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
         layoutParams = FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT,
             FrameLayout.LayoutParams.MATCH_PARENT
@@ -94,6 +108,7 @@ class MatchServerOverlayController(
     }
 
     private val morphCard = LiquidMorphCard(context).apply {
+        layoutDirection = View.LAYOUT_DIRECTION_LTR
         clipChildren = true
         clipToPadding = false
         isFocusable = true
@@ -101,186 +116,114 @@ class MatchServerOverlayController(
         isClickable = true
         outlineProvider = MorphOutlineProvider(this)
         clipToOutline = true
-        elevation = dp(10f)
+        elevation = 0f // Zero dynamic outline shadow tessellation on low-end TV GPUs
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            defaultFocusHighlightEnabled = false
+        }
         tag = "match_server_morph_card"
         contentDescription = context.getString(R.string.player_server_button_label)
     }
 
-    private val pillContent: LinearLayout
-    private val pillLabelView: TextView
-    private val pillChevronView: ImageView
-    private val menuContent: LinearLayout
-    private val menuHeaderTitle: TextView
-    private val menuHeaderCount: TextView
-    private val menuHeaderChevron: ImageView
+    private val circleContent: FrameLayout
+    private val circleIconView: ImageView
+    private val menuContent: FrameLayout
     private val serverRecyclerView: RecyclerView
     private val serverAdapter: ServerRowAdapter
 
     init {
-        val pillIcon = ImageView(context).apply {
+        circleIconView = ImageView(context).apply {
             setImageResource(R.drawable.ic_lan)
             imageTintList = ColorStateList.valueOf(COLOR_GOLD)
-            layoutParams = LinearLayout.LayoutParams(dpInt(16f), dpInt(16f)).apply {
-                marginEnd = dpInt(8f)
-            }
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        pillLabelView = TextView(context).apply {
-            setTextColor(COLOR_CREAM)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            paint.isFakeBoldText = true
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            includeFontPadding = false
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
+            layoutParams = FrameLayout.LayoutParams(
+                dpInt(19f),
+                dpInt(19f),
+                Gravity.CENTER
             )
-            tag = "match_server_pill_label"
-        }
-        pillChevronView = ImageView(context).apply {
-            setImageResource(R.drawable.ic_chevron_right)
-            rotation = -90f
-            imageTintList = ColorStateList.valueOf(COLOR_CREAM_SOFT)
-            layoutParams = LinearLayout.LayoutParams(dpInt(14f), dpInt(14f)).apply {
-                marginStart = dpInt(6f)
-            }
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            tag = "match_server_circle_icon"
         }
-        pillContent = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpInt(14f), 0, dpInt(12f), 0)
+        circleContent = FrameLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             isClickable = false
             isFocusable = false
-            addView(pillIcon)
-            addView(pillLabelView)
-            addView(pillChevronView)
+            addView(circleIconView)
             layoutParams = FrameLayout.LayoutParams(
-                pillWidthPx,
-                pillHeightPx,
-                Gravity.BOTTOM or Gravity.START
+                circleSizePx,
+                circleSizePx,
+                Gravity.BOTTOM or Gravity.LEFT
             )
-        }
-
-        // Expanded menu header (tap to collapse)
-        menuHeaderTitle = TextView(context).apply {
-            text = context.getString(R.string.player_server_menu_title, channelNumber)
-            setTextColor(COLOR_CREAM)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-            paint.isFakeBoldText = true
-            maxLines = 1
-            ellipsize = TextUtils.TruncateAt.END
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        menuHeaderCount = TextView(context).apply {
-            setTextColor(COLOR_GOLD)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            paint.isFakeBoldText = true
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10f)
-                setColor(COLOR_GOLD_BADGE_BG)
-                setStroke(dpInt(1f).coerceAtLeast(1), COLOR_GOLD_BADGE_STROKE)
-            }
-            setPadding(dpInt(8f), dpInt(2f), dpInt(8f), dpInt(2f))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dpInt(8f)
-            }
-        }
-        menuHeaderChevron = ImageView(context).apply {
-            setImageResource(R.drawable.ic_chevron_right)
-            rotation = 90f
-            imageTintList = ColorStateList.valueOf(COLOR_GOLD)
-            layoutParams = LinearLayout.LayoutParams(dpInt(16f), dpInt(16f))
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }
-        val headerRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dpInt(42f)
-            setPadding(dpInt(14f), dpInt(6f), dpInt(12f), dpInt(6f))
-            isClickable = true
-            isFocusable = false
-            setOnClickListener { collapseMenu(requestButtonFocus = isTv) }
-            addView(menuHeaderTitle)
-            addView(menuHeaderCount)
-            addView(menuHeaderChevron)
-        }
-
-        val divider = View(context).apply {
-            setBackgroundColor(COLOR_HAIRLINE)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dpInt(1f).coerceAtLeast(1)
-            ).apply {
-                marginStart = dpInt(12f)
-                marginEnd = dpInt(12f)
-            }
+            tag = "match_server_circle_content"
         }
 
         serverAdapter = ServerRowAdapter(
             onRowClicked = { spec -> handleServerPicked(spec) },
             onRowKey = { keyCode, event ->
-                if (event.action == KeyEvent.ACTION_DOWN &&
-                    (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE)
-                ) {
-                    collapseMenu(requestButtonFocus = true)
-                    true
-                } else {
-                    false
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    noteUserInteraction()
+                    if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
+                        collapseMenu(requestButtonFocus = true)
+                        return@ServerRowAdapter true
+                    }
                 }
+                false
             }
         )
         serverRecyclerView = RecyclerView(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             layoutManager = LinearLayoutManager(context)
             adapter = serverAdapter
             overScrollMode = View.OVER_SCROLL_NEVER
-            isVerticalScrollBarEnabled = true
+            isVerticalScrollBarEnabled = !isTv
             clipToPadding = false
-            setPadding(dpInt(6f), dpInt(4f), dpInt(6f), dpInt(6f))
+            setPadding(dpInt(7f), dpInt(7f), dpInt(7f), dpInt(7f))
             itemAnimator = null
             tag = "match_server_recycler"
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
             )
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    if (newState != RecyclerView.SCROLL_STATE_IDLE) {
+                        noteUserInteraction()
+                    }
+                }
+            })
         }
-        ZenMotion.attachSmoothScrollPhysics(serverRecyclerView)
+        if (!isTv) {
+            ZenMotion.attachSmoothScrollPhysics(serverRecyclerView)
+        }
 
-        menuContent = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
+        menuContent = FrameLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             alpha = 0f
-            visibility = View.INVISIBLE
+            visibility = View.GONE
             isClickable = false
             isFocusable = false
-            addView(headerRow)
-            addView(divider)
             addView(serverRecyclerView)
             layoutParams = FrameLayout.LayoutParams(
                 expandedWidthPx,
                 expandedHeightPx,
-                Gravity.BOTTOM or Gravity.START
+                Gravity.BOTTOM or Gravity.LEFT
             )
+            tag = "match_server_menu_content"
         }
 
         morphCard.addView(menuContent)
-        morphCard.addView(pillContent)
+        morphCard.addView(circleContent)
         morphCard.setOnClickListener {
+            noteUserInteraction()
             if (!isMenuExpanded) {
                 expandMenu(focusActiveRow = isTv)
             }
         }
         morphCard.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) noteUserInteraction()
             morphCard.updateStrokeState(focused = hasFocus || isMenuExpanded)
         }
         morphCard.setOnKeyListener { _, keyCode, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            noteUserInteraction()
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                     if (!isMenuExpanded) {
@@ -299,29 +242,39 @@ class MatchServerOverlayController(
         rootOverlay.addView(morphCard)
 
         ViewCompat.setOnApplyWindowInsetsListener(rootOverlay) { _, insets ->
-            val safe = insets.getInsets(
-                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
-            )
-            insetStartPx = safe.left
-            insetBottomPx = safe.bottom
-            applyCardLayoutParams()
+            applyWindowInsets(insets)
             insets
         }
 
-        updateActiveServerLabel()
         serverAdapter.submit(serverList, activeServerKey)
-        menuHeaderCount.text = serverList.size.toString()
         recomputeMetrics()
         applyMorphFrame(0f)
     }
 
+    private fun applyWindowInsets(insets: WindowInsetsCompat?) {
+        if (insets == null) return
+        val barsAndCutout = insets.getInsets(
+            WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        )
+        val cutoutLeft = insets.displayCutout?.safeInsetLeft ?: 0
+        val newLeft = maxOf(barsAndCutout.left, cutoutLeft)
+        val newBottom = barsAndCutout.bottom
+        if (newLeft != insetLeftPx || newBottom != insetBottomPx) {
+            insetLeftPx = newLeft
+            insetBottomPx = newBottom
+            recomputeMetrics()
+        }
+    }
+
     fun attachTo(container: FrameLayout) {
         if (rootOverlay.parent === container) {
+            ViewCompat.getRootWindowInsets(rootOverlay)?.let { applyWindowInsets(it) }
             rootOverlay.bringToFront()
             return
         }
         (rootOverlay.parent as? ViewGroup)?.removeView(rootOverlay)
         container.addView(rootOverlay)
+        ViewCompat.getRootWindowInsets(container)?.let { applyWindowInsets(it) }
         ViewCompat.requestApplyInsets(rootOverlay)
     }
 
@@ -329,12 +282,13 @@ class MatchServerOverlayController(
         rootOverlay.bringToFront()
     }
 
-    fun updateServers(newChannelNumber: Int, servers: List<MatchServerSpec>, activeKey: String?) {
+    fun updateServers(
+        @Suppress("UNUSED_PARAMETER") newChannelNumber: Int,
+        servers: List<MatchServerSpec>,
+        activeKey: String?
+    ) {
         serverList = servers
         activeServerKey = activeKey ?: servers.firstOrNull()?.stableKey
-        menuHeaderTitle.text = context.getString(R.string.player_server_menu_title, newChannelNumber)
-        menuHeaderCount.text = servers.size.toString()
-        updateActiveServerLabel()
         serverAdapter.submit(serverList, activeServerKey)
         recomputeMetrics()
         applyMorphFrame(morphProgress)
@@ -342,13 +296,13 @@ class MatchServerOverlayController(
 
     fun updateActiveServer(stableKey: String) {
         activeServerKey = stableKey
-        updateActiveServerLabel()
         serverAdapter.updateActiveKey(stableKey)
         recomputeMetrics()
         applyMorphFrame(morphProgress)
     }
 
     fun updateOrientation() {
+        ViewCompat.getRootWindowInsets(rootOverlay)?.let { applyWindowInsets(it) }
         recomputeMetrics()
         applyMorphFrame(morphProgress)
     }
@@ -357,11 +311,54 @@ class MatchServerOverlayController(
     fun isExpanded(): Boolean = isMenuExpanded
 
     /**
+     * Resets the 2.5s inactivity auto-hide timer whenever the user interacts with the overlay or
+     * navigates inside the server list.
+     */
+    fun noteUserInteraction() {
+        if (isDestroyed) return
+        pendingHideAfterCollapse = false
+        if (isOverlayVisible) {
+            resetAutoHideTimer()
+        }
+    }
+
+    private fun resetAutoHideTimer() {
+        mainHandler.removeCallbacks(autoHideRunnable)
+        if (!isDestroyed && isOverlayVisible) {
+            mainHandler.postDelayed(autoHideRunnable, AUTO_HIDE_DELAY_MS)
+        }
+    }
+
+    private fun cancelAutoHideTimer() {
+        mainHandler.removeCallbacks(autoHideRunnable)
+    }
+
+    private fun onAutoHideTimeout() {
+        if (isDestroyed || !isOverlayVisible) return
+        if (isMenuExpanded) {
+            // Two-stage auto-hide: first liquid-morph menu back to circle, then shrink circle away.
+            pendingHideAfterCollapse = true
+            isMenuExpanded = false
+            morphCard.isFocusable = true
+            morphCard.updateStrokeState(focused = false)
+            animateMorphTo(target = 0f) {
+                if (pendingHideAfterCollapse && isOverlayVisible && !isMenuExpanded && !isDestroyed) {
+                    pendingHideAfterCollapse = false
+                    setOverlayVisible(false, focusOnShow = false)
+                }
+            }
+        } else {
+            setOverlayVisible(false, focusOnShow = false)
+        }
+    }
+
+    /**
      * Handles mobile taps anywhere on the player screen.
      * Returns true if the controller consumed the tap (e.g. toggling overlay or collapsing menu).
      */
     fun handleOutsideTap(): Boolean {
         if (isDestroyed) return false
+        pendingHideAfterCollapse = false
         return if (isMenuExpanded) {
             collapseMenu(requestButtonFocus = false)
             true
@@ -388,9 +385,9 @@ class MatchServerOverlayController(
 
     /**
      * TV remote handler:
-     * - When hidden, ANY D-pad key reveals the overlay and places focus directly on the server button.
+     * - When hidden, ANY D-pad key reveals the circle and places focus directly on it.
      * - When visible and collapsed, center/enter expands the menu; directional keys keep focus on it.
-     * - When expanded, back/escape collapses the menu first.
+     * - When expanded, back/escape collapses the menu first, and any D-pad key resets the 2.5s timer.
      */
     fun handleKeyDown(keyCode: Int): Boolean {
         if (isDestroyed) return false
@@ -401,6 +398,7 @@ class MatchServerOverlayController(
         val isConfirm = keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER
 
         if (isMenuExpanded) {
+            noteUserInteraction()
             if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
                 collapseMenu(requestButtonFocus = true)
                 return true
@@ -417,6 +415,7 @@ class MatchServerOverlayController(
         }
 
         if (isTv && (isDpadDirectional || isConfirm)) {
+            noteUserInteraction()
             if (!morphCard.hasFocus()) {
                 morphCard.requestFocus()
             }
@@ -430,6 +429,7 @@ class MatchServerOverlayController(
 
     fun onBackPressed(): Boolean {
         if (isMenuExpanded) {
+            pendingHideAfterCollapse = false
             collapseMenu(requestButtonFocus = isTv)
             return true
         }
@@ -438,8 +438,12 @@ class MatchServerOverlayController(
 
     fun setOverlayVisible(visible: Boolean, focusOnShow: Boolean = isTv) {
         if (isDestroyed) return
+        pendingHideAfterCollapse = false
         if (visible == isOverlayVisible) {
-            if (visible && focusOnShow) morphCard.requestFocus()
+            if (visible) {
+                resetAutoHideTimer()
+                if (focusOnShow) morphCard.requestFocus()
+            }
             return
         }
         isOverlayVisible = visible
@@ -455,33 +459,53 @@ class MatchServerOverlayController(
             applyMorphFrame(0f)
         }
 
-        val startAlpha = rootOverlay.alpha
+        val startAlpha = if (rootOverlay.visibility == View.VISIBLE) rootOverlay.alpha else 0f
         val targetAlpha = if (visible) 1f else 0f
-        val startTransY = if (rootOverlay.visibility == View.VISIBLE) rootOverlay.translationY else dp(12f)
-        val targetTransY = if (visible) 0f else dp(10f)
+        val startScale = if (rootOverlay.visibility == View.VISIBLE) morphCard.scaleX else 0.54f
+        val targetScale = if (visible) 1f else 0.54f
+
+        // Pin scale pivot cleanly to the center of the collapsed bottom-left circle
+        morphCard.pivotX = circleSizePx * 0.5f
+        morphCard.pivotY = expandedHeightPx - circleSizePx * 0.5f
+
         if (visible) {
             rootOverlay.visibility = View.VISIBLE
             rootOverlay.bringToFront()
+            resetAutoHideTimer()
             if (focusOnShow) {
                 morphCard.post { if (isOverlayVisible) morphCard.requestFocus() }
             }
+        } else {
+            cancelAutoHideTimer()
         }
 
         if (!ValueAnimator.areAnimatorsEnabled()) {
             rootOverlay.alpha = targetAlpha
-            rootOverlay.translationY = targetTransY
-            if (!visible) rootOverlay.visibility = View.GONE
+            morphCard.scaleX = targetScale
+            morphCard.scaleY = targetScale
+            if (!visible) {
+                rootOverlay.visibility = View.GONE
+                morphCard.scaleX = 1f
+                morphCard.scaleY = 1f
+            }
             return
         }
 
-        val dur = ZenMotion.effectiveDurationMs(context, if (visible) 210L else 170L, isTv)
+        val dur = ZenMotion.effectiveDurationMs(context, if (visible) 230L else 190L, isTv)
         visibilityAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = dur
-            interpolator = if (visible) ZenMotion.EASE_OUT_INTERPOLATOR else ZenMotion.DECELERATE_INTERPOLATOR
+            interpolator = if (visible) {
+                ZenMotion.SPRING_APPLE_PILL_INTERPOLATOR
+            } else {
+                ZenMotion.DECELERATE_INTERPOLATOR
+            }
             addUpdateListener { va ->
                 val f = va.animatedValue as Float
-                rootOverlay.alpha = startAlpha + (targetAlpha - startAlpha) * f
-                rootOverlay.translationY = startTransY + (targetTransY - startTransY) * f
+                val clampedAlpha = (startAlpha + (targetAlpha - startAlpha) * f).coerceIn(0f, 1f)
+                val scale = startScale + (targetScale - startScale) * f
+                rootOverlay.alpha = clampedAlpha
+                morphCard.scaleX = scale
+                morphCard.scaleY = scale
             }
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
@@ -492,6 +516,8 @@ class MatchServerOverlayController(
                     visibilityAnimator = null
                     if (!cancelled && !isOverlayVisible) {
                         rootOverlay.visibility = View.GONE
+                        morphCard.scaleX = 1f
+                        morphCard.scaleY = 1f
                     }
                 }
             })
@@ -501,8 +527,11 @@ class MatchServerOverlayController(
 
     fun expandMenu(focusActiveRow: Boolean = isTv) {
         if (isDestroyed || serverList.isEmpty()) return
+        pendingHideAfterCollapse = false
         if (!isOverlayVisible) {
             setOverlayVisible(true, focusOnShow = false)
+        } else {
+            resetAutoHideTimer()
         }
         isMenuExpanded = true
         recomputeMetrics()
@@ -517,9 +546,13 @@ class MatchServerOverlayController(
 
     fun collapseMenu(requestButtonFocus: Boolean = isTv) {
         if (isDestroyed) return
+        pendingHideAfterCollapse = false
         isMenuExpanded = false
         morphCard.isFocusable = true
         morphCard.updateStrokeState(focused = requestButtonFocus || morphCard.hasFocus())
+        if (isOverlayVisible) {
+            resetAutoHideTimer()
+        }
         animateMorphTo(target = 0f) {
             if (requestButtonFocus && isOverlayVisible) {
                 morphCard.requestFocus()
@@ -530,7 +563,6 @@ class MatchServerOverlayController(
     private fun handleServerPicked(spec: MatchServerSpec) {
         val changed = spec.stableKey != activeServerKey
         activeServerKey = spec.stableKey
-        updateActiveServerLabel()
         serverAdapter.updateActiveKey(spec.stableKey)
         collapseMenu(requestButtonFocus = isTv)
         if (changed) {
@@ -567,17 +599,15 @@ class MatchServerOverlayController(
         val x0 = morphProgress
         val v0 = morphVelocity.coerceIn(-8f, 8f)
         val opening = target > x0
-        // Apple iOS 26 fluid menu spring: responsive ~0.39s with subtle organic bounce on open,
-        // firmer & snappier cohesive retract on close.
         val angularFreq = if (opening) 15.8f else 19.5f
         val dampingRatio = if (opening) 0.74f else 0.85f
-        val baseDurationMs = if (opening) 420L else 300L
+        val baseDurationMs = if (opening) 400L else 290L
         val settleSpanSec = baseDurationMs / 1000f
         val effectiveDur = ZenMotion.effectiveDurationMs(context, baseDurationMs, isTv)
 
         morphAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = effectiveDur
-            interpolator = null // linear normalized progress fed directly into exact damped spring
+            interpolator = null
             addUpdateListener { va ->
                 val rawFrac = (va.animatedValue as Float).coerceIn(0f, 1f)
                 val elapsedSec = rawFrac * settleSpanSec
@@ -615,47 +645,24 @@ class MatchServerOverlayController(
 
     private fun applyMorphFrame(progress: Float) {
         val clampedForAlpha = progress.coerceIn(0f, 1f)
-        // Slight overshoot allowed for shape morph (liquid spring feel) while clamping floor >= 80% of pill.
         val shapeT = progress.coerceIn(-0.03f, 1.05f)
-        val w = (pillWidthPx + (expandedWidthPx - pillWidthPx) * shapeT)
-            .coerceAtLeast(pillWidthPx * 0.94f)
-        val h = (pillHeightPx + (expandedHeightPx - pillHeightPx) * shapeT)
-            .coerceAtLeast(pillHeightPx * 0.94f)
-        val r = (pillCornerPx + (menuCornerPx - pillCornerPx) * clampedForAlpha)
+        val w = (circleSizePx + (expandedWidthPx - circleSizePx) * shapeT)
+            .coerceAtLeast(circleSizePx * 0.94f)
+        val h = (circleSizePx + (expandedHeightPx - circleSizePx) * shapeT)
+            .coerceAtLeast(circleSizePx * 0.94f)
+        val r = (circleCornerPx + (menuCornerPx - circleCornerPx) * clampedForAlpha)
             .coerceAtLeast(dp(14f))
 
         morphCard.setMorphBounds(w, h, r)
 
-        // Subtle anchor-pinned volume squash/stretch impulse right at the morph transition midpoint.
-        val midPulse = 4f * clampedForAlpha * (1f - clampedForAlpha)
-        morphCard.pivotX = 0f
-        morphCard.pivotY = expandedHeightPx.toFloat()
-        morphCard.scaleX = 1f + 0.012f * midPulse
-        morphCard.scaleY = 1f - 0.008f * midPulse
-
-        // Crossfade pill ↔ menu cleanly inside the single clipping container
-        val pillAlpha = (1f - clampedForAlpha / 0.28f).coerceIn(0f, 1f)
-        pillContent.alpha = pillAlpha
-        pillContent.visibility = if (pillAlpha > 0.01f) View.VISIBLE else View.INVISIBLE
-        pillContent.translationY = -dp(6f) * clampedForAlpha
-        pillChevronView.rotation = -90f + 180f * clampedForAlpha
+        // Crossfade circle icon ↔ server list cleanly inside the single clipping outline
+        val circleAlpha = (1f - clampedForAlpha / 0.25f).coerceIn(0f, 1f)
+        circleContent.alpha = circleAlpha
+        circleContent.visibility = if (circleAlpha > 0.01f) View.VISIBLE else View.GONE
 
         val menuAlpha = ((clampedForAlpha - 0.16f) / 0.56f).coerceIn(0f, 1f)
         menuContent.alpha = menuAlpha
-        menuContent.visibility = if (menuAlpha > 0.01f) View.VISIBLE else View.INVISIBLE
-        val menuScale = 0.94f + 0.06f * menuAlpha
-        menuContent.pivotX = 0f
-        menuContent.pivotY = expandedHeightPx.toFloat()
-        menuContent.scaleX = menuScale
-        menuContent.scaleY = menuScale
-        menuHeaderChevron.rotation = -90f + 180f * clampedForAlpha
-    }
-
-    private fun updateActiveServerLabel() {
-        val idx = serverList.indexOfFirst { it.stableKey == activeServerKey }.takeIf { it >= 0 } ?: 0
-        val active = serverList.getOrNull(idx)
-        pillLabelView.text = active?.compactLabel(idx + 1)
-            ?: context.getString(R.string.player_server_button_label)
+        menuContent.visibility = if (menuAlpha > 0.01f) View.VISIBLE else View.GONE
     }
 
     private fun recomputeMetrics() {
@@ -665,39 +672,33 @@ class MatchServerOverlayController(
         val screenH = dm.heightPixels.coerceAtLeast(dpInt(320f))
         val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE || screenW > screenH
 
-        val horizAvail = (screenW - baseMarginStartPx * 2 - insetStartPx).coerceAtLeast(dpInt(180f))
-        pillHeightPx = dpInt(if (isTv) 48f else 44f)
+        val horizAvail = (screenW - baseMarginLeftPx - insetLeftPx - dpInt(20f)).coerceAtLeast(dpInt(180f))
+        circleSizePx = dpInt(48f)
 
-        // Measure collapsed pill cleanly to fit icon + compact server label + chevron
-        pillContent.measure(
-            View.MeasureSpec.makeMeasureSpec(horizAvail, View.MeasureSpec.AT_MOST),
-            View.MeasureSpec.makeMeasureSpec(pillHeightPx, View.MeasureSpec.EXACTLY)
-        )
-        pillWidthPx = pillContent.measuredWidth.coerceIn(dpInt(108f), minOf(dpInt(220f), horizAvail))
+        val desiredMenuW = dpInt(if (isTv) 248f else if (isLandscape) 236f else 224f)
+        expandedWidthPx = desiredMenuW.coerceIn(circleSizePx + dpInt(120f), horizAvail)
 
-        val desiredMenuW = dpInt(if (isTv) 304f else if (isLandscape) 288f else 272f)
-        expandedWidthPx = desiredMenuW.coerceIn(pillWidthPx, horizAvail)
-
-        val rowHeightPx = dpInt(48f)
-        val headerAndChromePx = dpInt(42f + 1f + 10f) // header + divider + RV vertical padding
-        val contentMenuH = headerAndChromePx + serverList.size * rowHeightPx
+        val rowHeightPx = dpInt(if (isTv) 46f else 44f)
+        val rvPaddingPx = dpInt(14f) // 7dp top + 7dp bottom
+        val contentMenuH = rvPaddingPx + serverList.size.coerceAtLeast(1) * rowHeightPx
         val maxMenuH = if (isLandscape || isTv) {
-            minOf(dpInt(236f), (screenH * 0.60f).roundToInt())
+            minOf(dpInt(220f), (screenH * 0.56f).roundToInt())
         } else {
-            minOf(dpInt(304f), (screenH * 0.50f).roundToInt())
+            minOf(dpInt(272f), (screenH * 0.46f).roundToInt())
         }
-        expandedHeightPx = contentMenuH.coerceIn(pillHeightPx + rowHeightPx, maxMenuH.coerceAtLeast(pillHeightPx + rowHeightPx))
+        val minMenuH = (circleSizePx + rowHeightPx).coerceAtLeast(dpInt(64f))
+        expandedHeightPx = contentMenuH.coerceIn(minMenuH, maxMenuH.coerceAtLeast(minMenuH))
 
-        (pillContent.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
-            lp.width = pillWidthPx
-            lp.height = pillHeightPx
-            lp.gravity = Gravity.BOTTOM or Gravity.START
-            pillContent.layoutParams = lp
+        (circleContent.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
+            lp.width = circleSizePx
+            lp.height = circleSizePx
+            lp.gravity = Gravity.BOTTOM or Gravity.LEFT
+            circleContent.layoutParams = lp
         }
         (menuContent.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             lp.width = expandedWidthPx
             lp.height = expandedHeightPx
-            lp.gravity = Gravity.BOTTOM or Gravity.START
+            lp.gravity = Gravity.BOTTOM or Gravity.LEFT
             menuContent.layoutParams = lp
         }
         applyCardLayoutParams()
@@ -705,16 +706,17 @@ class MatchServerOverlayController(
 
     private fun applyCardLayoutParams() {
         val lp = (morphCard.layoutParams as? FrameLayout.LayoutParams)
-            ?: FrameLayout.LayoutParams(expandedWidthPx, expandedHeightPx, Gravity.BOTTOM or Gravity.START)
+            ?: FrameLayout.LayoutParams(expandedWidthPx, expandedHeightPx, Gravity.BOTTOM or Gravity.LEFT)
         lp.width = expandedWidthPx
         lp.height = expandedHeightPx
-        lp.gravity = Gravity.BOTTOM or Gravity.START
-        lp.marginStart = baseMarginStartPx + insetStartPx
-        lp.bottomMargin = baseMarginBottomPx + insetBottomPx
+        lp.gravity = Gravity.BOTTOM or Gravity.LEFT
+        lp.setMargins(baseMarginLeftPx + insetLeftPx, 0, 0, baseMarginBottomPx + insetBottomPx)
         morphCard.layoutParams = lp
     }
 
     fun hideImmediate() {
+        cancelAutoHideTimer()
+        pendingHideAfterCollapse = false
         morphAnimator?.cancel()
         morphAnimator = null
         visibilityAnimator?.cancel()
@@ -723,12 +725,16 @@ class MatchServerOverlayController(
         isOverlayVisible = false
         morphProgress = 0f
         morphVelocity = 0f
+        morphCard.scaleX = 1f
+        morphCard.scaleY = 1f
         applyMorphFrame(0f)
         rootOverlay.alpha = 0f
         rootOverlay.visibility = View.GONE
     }
 
     fun cancelAnimations() {
+        cancelAutoHideTimer()
+        pendingHideAfterCollapse = false
         morphAnimator?.cancel()
         morphAnimator = null
         visibilityAnimator?.cancel()
@@ -745,6 +751,15 @@ class MatchServerOverlayController(
     internal fun getMorphCardForTest(): View = morphCard
 
     @VisibleForTesting
+    internal fun getCircleContentForTest(): View = circleContent
+
+    @VisibleForTesting
+    internal fun getCircleIconForTest(): View = circleIconView
+
+    @VisibleForTesting
+    internal fun getMenuContentForTest(): View = menuContent
+
+    @VisibleForTesting
     internal fun getRecyclerViewForTest(): RecyclerView = serverRecyclerView
 
     @VisibleForTesting
@@ -759,6 +774,9 @@ class MatchServerOverlayController(
     @VisibleForTesting
     internal fun getExpandedHeightCapPxForTest(): Int = expandedHeightPx
 
+    @VisibleForTesting
+    internal fun getAutoHideDelayMsForTest(): Long = AUTO_HIDE_DELAY_MS
+
     /**
      * Hardware-clipped rounded container that draws its single [GradientDrawable] strictly inside
      * the live bottom-left morphed rectangle — zero per-frame relayout of parent/SurfaceView.
@@ -767,19 +785,25 @@ class MatchServerOverlayController(
         private val surfaceDrawable = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(COLOR_SURFACE)
-            setStroke(dpInt(1.2f).coerceAtLeast(1), COLOR_STROKE_DEFAULT)
-            cornerRadius = pillCornerPx
+            setStroke(dpInt(1.1f).coerceAtLeast(1), COLOR_STROKE_DEFAULT)
+            cornerRadius = circleCornerPx
         }
         var morphLeft = 0f
             private set
         var morphTop = 0f
             private set
-        var morphRight = pillWidthPx.toFloat()
+        var morphRight = circleSizePx.toFloat()
             private set
         var morphBottom = expandedHeightPx.toFloat()
             private set
-        var morphRadius = pillCornerPx
+        var morphRadius = circleCornerPx
             private set
+
+        private var lastOutlineL = -1
+        private var lastOutlineT = -1
+        private var lastOutlineR = -1
+        private var lastOutlineB = -1
+        private var lastOutlineRadius = -1f
 
         init {
             setWillNotDraw(false)
@@ -793,19 +817,33 @@ class MatchServerOverlayController(
             morphBottom = hostH.toFloat()
             morphTop = (hostH - heightPx).coerceIn(0f, (hostH - 1).toFloat())
             morphRadius = radiusPx.coerceAtLeast(0f)
+
+            val l = morphLeft.roundToInt()
+            val t = morphTop.roundToInt()
+            val r = morphRight.roundToInt().coerceAtLeast(l + 1)
+            val b = morphBottom.roundToInt().coerceAtLeast(t + 1)
+
             surfaceDrawable.cornerRadius = morphRadius
-            surfaceDrawable.setBounds(
-                morphLeft.roundToInt(),
-                morphTop.roundToInt(),
-                morphRight.roundToInt(),
-                morphBottom.roundToInt()
-            )
-            invalidateOutline()
+            surfaceDrawable.setBounds(l, t, r, b)
+
+            if (l != lastOutlineL ||
+                t != lastOutlineT ||
+                r != lastOutlineR ||
+                b != lastOutlineB ||
+                abs(morphRadius - lastOutlineRadius) >= 0.5f
+            ) {
+                lastOutlineL = l
+                lastOutlineT = t
+                lastOutlineR = r
+                lastOutlineB = b
+                lastOutlineRadius = morphRadius
+                invalidateOutline()
+            }
             invalidate()
         }
 
         fun updateStrokeState(focused: Boolean) {
-            val strokeW = if (focused && !isMenuExpanded) dpInt(1.8f).coerceAtLeast(2) else dpInt(1.1f).coerceAtLeast(1)
+            val strokeW = if (focused && !isMenuExpanded) dpInt(1.6f).coerceAtLeast(2) else dpInt(1.1f).coerceAtLeast(1)
             val strokeColor = when {
                 isMenuExpanded -> COLOR_STROKE_MENU
                 focused -> COLOR_GOLD_BRIGHT
@@ -830,12 +868,14 @@ class MatchServerOverlayController(
 
         override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
             if (!isInsideLocalMorph(ev.x, ev.y)) return true
+            noteUserInteraction()
             return super.onInterceptTouchEvent(ev)
         }
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(event: MotionEvent): Boolean {
             if (!isInsideLocalMorph(event.x, event.y)) return false
+            noteUserInteraction()
             return super.onTouchEvent(event)
         }
 
@@ -881,46 +921,46 @@ class MatchServerOverlayController(
         override fun getItemCount(): Int = items.size
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RowVH {
+            val rowH = dpInt(if (isTv) 46f else 44f)
             val row = LinearLayout(parent.context).apply {
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
                 orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                minimumHeight = dpInt(48f)
-                setPadding(dpInt(10f), dpInt(6f), dpInt(10f), dpInt(6f))
+                gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
+                minimumHeight = rowH
+                setPadding(dpInt(12f), 0, dpInt(12f), 0)
                 isClickable = true
                 isFocusable = true
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    defaultFocusHighlightEnabled = false
+                }
                 layoutParams = RecyclerView.LayoutParams(
                     RecyclerView.LayoutParams.MATCH_PARENT,
-                    dpInt(48f)
+                    rowH
                 )
             }
-            val icon = ImageView(parent.context).apply {
-                layoutParams = LinearLayout.LayoutParams(dpInt(18f), dpInt(18f)).apply {
-                    marginEnd = dpInt(10f)
+            val dotDrawable = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(COLOR_DOT_INACTIVE)
+            }
+            val dot = View(parent.context).apply {
+                background = dotDrawable
+                layoutParams = LinearLayout.LayoutParams(dpInt(6f), dpInt(6f)).apply {
+                    rightMargin = dpInt(10f)
                 }
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }
-            val textCol = LinearLayout(parent.context).apply {
-                orientation = LinearLayout.VERTICAL
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            }
             val title = TextView(parent.context).apply {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
+                textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
                 includeFontPadding = false
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             }
-            val subtitle = TextView(parent.context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setTextColor(COLOR_MUTED)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                includeFontPadding = false
-            }
-            textCol.addView(title)
-            textCol.addView(subtitle)
-            row.addView(icon)
-            row.addView(textCol)
-            return RowVH(row, icon, title, subtitle)
+            row.addView(dot)
+            row.addView(title)
+            return RowVH(row, dotDrawable, title)
         }
 
         override fun onBindViewHolder(holder: RowVH, position: Int) {
@@ -931,17 +971,22 @@ class MatchServerOverlayController(
 
         inner class RowVH(
             private val row: LinearLayout,
-            private val icon: ImageView,
-            private val title: TextView,
-            private val subtitle: TextView
+            private val dotDrawable: GradientDrawable,
+            private val title: TextView
         ) : RecyclerView.ViewHolder(row) {
-            private val rowBg = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(12f)
-            }
 
-            init {
-                row.background = rowBg
+            // Immutable per-state drawables so we NEVER call setStroke(0, TRANSPARENT) (prevents
+            // Skia/HWUI 1px hairline artifacts on low-end TV GPUs such as MiTV-AESP0).
+            private val selectedBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(11f)
+                setColor(COLOR_ROW_SELECTED)
+            }
+            private val focusedBg = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(11f)
+                setColor(COLOR_ROW_FOCUSED)
+                setStroke(dpInt(1.2f).coerceAtLeast(1), COLOR_GOLD)
             }
 
             fun bind(
@@ -950,61 +995,126 @@ class MatchServerOverlayController(
                 onClick: (MatchServerSpec) -> Unit,
                 onKey: (Int, KeyEvent) -> Boolean
             ) {
-                title.text = spec.displayName
-                title.paint.isFakeBoldText = isSelected
+                ArabicTypography.setText(title, spec.displayName, bold = isSelected)
                 title.setTextColor(if (isSelected) COLOR_GOLD_BRIGHT else COLOR_CREAM)
-
-                if (spec.categoryTitle.isNotBlank()) {
-                    subtitle.text = spec.categoryTitle
-                    subtitle.visibility = View.VISIBLE
-                } else {
-                    subtitle.visibility = View.GONE
-                }
-
-                icon.setImageResource(if (isSelected) R.drawable.ic_check_circle else R.drawable.ic_circle_outline)
-                icon.imageTintList = ColorStateList.valueOf(if (isSelected) COLOR_GOLD else COLOR_MUTED)
 
                 updateVisual(isSelected = isSelected, isFocused = row.hasFocus())
                 row.setOnFocusChangeListener { _, hasFocus ->
+                    if (hasFocus) noteUserInteraction()
                     updateVisual(isSelected = isSelected, isFocused = hasFocus)
                 }
-                row.setOnClickListener { onClick(spec) }
+                row.setOnClickListener {
+                    noteUserInteraction()
+                    onClick(spec)
+                }
                 row.setOnKeyListener { _, keyCode, event -> onKey(keyCode, event) }
             }
 
             private fun updateVisual(isSelected: Boolean, isFocused: Boolean) {
-                when {
-                    isFocused -> {
-                        rowBg.setColor(COLOR_ROW_FOCUSED)
-                        rowBg.setStroke(dpInt(1.2f).coerceAtLeast(1), COLOR_GOLD_BRIGHT)
-                    }
-                    isSelected -> {
-                        rowBg.setColor(COLOR_ROW_SELECTED)
-                        rowBg.setStroke(dpInt(1f).coerceAtLeast(1), COLOR_GOLD_BADGE_STROKE)
-                    }
-                    else -> {
-                        rowBg.setColor(Color.TRANSPARENT)
-                        rowBg.setStroke(0, Color.TRANSPARENT)
-                    }
+                val targetBg = when {
+                    isFocused -> focusedBg
+                    isSelected -> selectedBg
+                    else -> null
                 }
+                if (row.background !== targetBg) {
+                    row.background = targetBg
+                }
+                val dotColor = when {
+                    isSelected -> COLOR_GOLD
+                    isFocused -> COLOR_GOLD_BRIGHT_SOFT
+                    else -> COLOR_DOT_INACTIVE
+                }
+                dotDrawable.setColor(dotColor)
             }
         }
     }
 
     companion object {
+        internal const val AUTO_HIDE_DELAY_MS = 2_500L
+
         private const val COLOR_SURFACE = 0xE6151411.toInt()
         private const val COLOR_SURFACE_FOCUSED = 0xF0231E12.toInt()
-        private const val COLOR_STROKE_DEFAULT = 0x33F4F1EA
+        private const val COLOR_STROKE_DEFAULT = 0x38F4F1EA
         private const val COLOR_STROKE_MENU = 0x42D4AF37
         private const val COLOR_GOLD = 0xFFD4AF37.toInt()
         private const val COLOR_GOLD_BRIGHT = 0xFFFFE27A.toInt()
-        private const val COLOR_GOLD_BADGE_BG = 0x26D4AF37
-        private const val COLOR_GOLD_BADGE_STROKE = 0x55D4AF37
+        private const val COLOR_GOLD_BRIGHT_SOFT = 0xB8FFE27A.toInt()
         private const val COLOR_CREAM = 0xFFF4F1EA.toInt()
-        private const val COLOR_CREAM_SOFT = 0xB8F4F1EA.toInt()
-        private const val COLOR_MUTED = 0xFF9E9A8F.toInt()
-        private const val COLOR_HAIRLINE = 0x1FF4F1EA
-        private const val COLOR_ROW_SELECTED = 0x29D4AF37
-        private const val COLOR_ROW_FOCUSED = 0xEB332915.toInt()
+        private const val COLOR_DOT_INACTIVE = 0x4DF4F1EA
+        private const val COLOR_ROW_SELECTED = 0x1FD4AF37
+        private const val COLOR_ROW_FOCUSED = 0xEB2E2412.toInt()
+
+        /**
+         * Exercises both opening and closing liquid morph springs, circle show/hide scaling,
+         * rounded outline clipping, and server row binding offscreen during splash warmup so
+         * first playback interactions run smoothly with zero JIT/class-init stutter.
+         */
+        fun warmUp(context: Context) {
+            runCatching {
+                val sampleServers = listOf(
+                    MatchServerSpec(
+                        stableKey = "warmup_s1",
+                        displayName = "AR| BEIN SPORTS 1",
+                        categoryTitle = "",
+                        isM3u = true,
+                        streamUrl = "http://localhost/1.m3u8"
+                    ),
+                    MatchServerSpec(
+                        stableKey = "warmup_s2",
+                        displayName = "AR| BEIN SPORTS 1 HD",
+                        categoryTitle = "",
+                        isM3u = true,
+                        streamUrl = "http://localhost/2.m3u8"
+                    )
+                )
+                val host = FrameLayout(context).apply {
+                    layoutDirection = View.LAYOUT_DIRECTION_LTR
+                }
+                val ctrl = MatchServerOverlayController(
+                    context = context,
+                    isTv = com.example.ui.util.MobileScreenHelper.isTelevisionDevice(context),
+                    channelNumber = 1,
+                    servers = sampleServers,
+                    initialActiveKey = "warmup_s1",
+                    onServerSelected = {}
+                )
+                ctrl.attachTo(host)
+
+                val w = context.resources.displayMetrics.widthPixels.coerceAtLeast(720)
+                val h = context.resources.displayMetrics.heightPixels.coerceAtLeast(480)
+                host.measure(
+                    View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+                )
+                host.layout(0, 0, w, h)
+
+                val springProbe = FloatArray(2)
+                // Opening morph pass + spring samples
+                ZenMotion.evalDampedSpring(0f, 0f, 1f, 15.8f, 0.74f, 0.14f, springProbe)
+                val openPhases = floatArrayOf(0f, 0.35f, 0.72f, 1.02f, 1f)
+                for (p in openPhases) {
+                    ctrl.applyMorphFrame(p)
+                }
+                val rv = ctrl.getRecyclerViewForTest()
+                rv.measure(
+                    View.MeasureSpec.makeMeasureSpec(ctrl.expandedWidthPx, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(ctrl.expandedHeightPx, View.MeasureSpec.EXACTLY)
+                )
+                rv.layout(0, 0, ctrl.expandedWidthPx, ctrl.expandedHeightPx)
+
+                // Closing morph pass + spring samples
+                ZenMotion.evalDampedSpring(1f, 0f, 0f, 19.5f, 0.85f, 0.12f, springProbe)
+                val closePhases = floatArrayOf(0.68f, 0.32f, 0.08f, -0.02f, 0f)
+                for (p in closePhases) {
+                    ctrl.applyMorphFrame(p)
+                }
+
+                // Circle pop-in & shrink interpolators
+                ZenMotion.SPRING_APPLE_PILL_INTERPOLATOR.getInterpolation(0.42f)
+                ZenMotion.DECELERATE_INTERPOLATOR.getInterpolation(0.55f)
+
+                ctrl.destroy()
+            }
+        }
     }
 }

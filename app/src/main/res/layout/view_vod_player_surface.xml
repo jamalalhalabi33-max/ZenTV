@@ -12,6 +12,6 @@
     app:hide_on_touch="true"
     app:resize_mode="fit"
     app:show_buffering="never"
-    app:shutter_background_color="@android:color/transparent"
+    app:shutter_background_color="@android:color/black"
     app:surface_type="surface_view"
     app:use_controller="false" />

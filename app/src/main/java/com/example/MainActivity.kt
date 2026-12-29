@@ -942,6 +942,7 @@ class MainActivity : FragmentActivity() {
             if (::rvFavorites.isInitialized) {
                 favoritesAdapter.resetVisibleCategoryBarScales(rvFavorites)
             }
+            com.example.player.MatchServerOverlayController.warmUp(this)
         }
     }
 
@@ -7105,7 +7106,12 @@ class MainActivity : FragmentActivity() {
                     openPlaylist(playlist)
                     com.example.ui.util.ZenToast.show(
                         this@MainActivity,
-                        getString(R.string.playlist_imported_toast, playlist.name, playlist.channelCount),
+                        com.example.ui.util.ArabicTypography.formatLatin(
+                            this@MainActivity,
+                            R.string.playlist_imported_toast,
+                            playlist.name,
+                            playlist.channelCount
+                        ),
                         com.example.ui.util.ZenToast.LENGTH_LONG
                     )
                 }
@@ -8631,7 +8637,11 @@ class MainActivity : FragmentActivity() {
                     progressLoading.visibility = View.GONE
                     com.example.ui.util.ZenToast.show(
                         this@MainActivity,
-                        getString(R.string.experimental_bein_channel_missing_toast, chNum),
+                        com.example.ui.util.ArabicTypography.formatLatin(
+                            this@MainActivity,
+                            R.string.experimental_bein_channel_missing_toast,
+                            chNum
+                        ),
                         com.example.ui.util.ZenToast.LENGTH_SHORT
                     )
                 } else {
@@ -8645,7 +8655,11 @@ class MainActivity : FragmentActivity() {
                         progressLoading.visibility = View.GONE
                         com.example.ui.util.ZenToast.show(
                             this@MainActivity,
-                            getString(R.string.experimental_bein_channel_missing_toast, chNum),
+                            com.example.ui.util.ArabicTypography.formatLatin(
+                                this@MainActivity,
+                                R.string.experimental_bein_channel_missing_toast,
+                                chNum
+                            ),
                             com.example.ui.util.ZenToast.LENGTH_SHORT
                         )
                     } else {
@@ -9010,7 +9024,8 @@ class MainActivity : FragmentActivity() {
                 recorder.stopLoggingAndSave(appCtx)
             }
             val msg = if (result.success) {
-                getString(
+                com.example.ui.util.ArabicTypography.formatLatin(
+                    this@MainActivity,
                     R.string.setting_logging_saved_toast,
                     result.locationLabel,
                     result.errorCount,
