@@ -49,26 +49,26 @@ class GitHubReleaseUpdaterTest {
     private val sampleReleasesAtom = """
         <?xml version="1.0" encoding="UTF-8"?>
         <feed xmlns="http://www.w3.org/2005/Atom">
-          <title>Release notes from zentv-final</title>
+          <title>Release notes from ZenTV</title>
           <entry>
             <id>tag:github.com,2008:Repository/123456/v1.10</id>
-            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.10"/>
+            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.10"/>
             <title>ZenTV v1.10</title>
             <content type="html">Mentions /releases/tag/v99.9 in release notes — must be ignored!</content>
           </entry>
           <entry>
             <id>tag:github.com,2008:Repository/123456/v1.9</id>
-            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.9"/>
+            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.9"/>
             <title>ZenTV v1.9</title>
           </entry>
           <entry>
             <id>tag:github.com,2008:Repository/123456/log-v1.12</id>
-            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/log-v1.12"/>
+            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/log-v1.12"/>
             <title>ZenTV LOG v1.12</title>
           </entry>
           <entry>
             <id>tag:github.com,2008:Repository/123456/v99.0-pr</id>
-            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v99.0-pr"/>
+            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v99.0-pr"/>
             <title>PR Build</title>
           </entry>
         </feed>
@@ -100,7 +100,7 @@ class GitHubReleaseUpdaterTest {
         assertEquals("v1.10", update.tagName)
         assertEquals("ZenTV-v1.10.apk", update.assetName)
         assertEquals(
-            "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v1.10/ZenTV-v1.10.apk",
+            "https://github.com/jamalalhalabi33-max/ZenTV/releases/download/v1.10/ZenTV-v1.10.apk",
             update.assetDownloadUrl
         )
         assertFalse(update.isLogEdition)
@@ -118,7 +118,7 @@ class GitHubReleaseUpdaterTest {
         assertEquals("log-v1.12", update.tagName)
         assertEquals("ZenTV-LOG-v1.12.apk", update.assetName)
         assertEquals(
-            "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/log-v1.12/ZenTV-LOG-v1.12.apk",
+            "https://github.com/jamalalhalabi33-max/ZenTV/releases/download/log-v1.12/ZenTV-LOG-v1.12.apk",
             update.assetDownloadUrl
         )
         assertTrue(update.isLogEdition)
@@ -139,6 +139,43 @@ class GitHubReleaseUpdaterTest {
                 currentVersionName = "1.12",
                 isLogEdition = true
             )
+        )
+    }
+
+    @Test
+    fun repoUrl_and_v143ToV144_pointToCanonicalZenTvRepo() {
+        assertEquals("jamalalhalabi33-max", GitHubReleaseUpdater.REPO_OWNER)
+        assertEquals("ZenTV", GitHubReleaseUpdater.REPO_NAME)
+        assertEquals(
+            "https://github.com/jamalalhalabi33-max/ZenTV/releases.atom",
+            GitHubReleaseUpdater.RELEASES_ATOM_URL
+        )
+
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/999/v1.44</id>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.44"/>
+                <title>ZenTV v1.44</title>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val update = GitHubReleaseUpdater.parseLatestUpdateFromAtom(
+            atomXml = atomXml,
+            currentVersionName = "1.43",
+            isLogEdition = false
+        )
+        assertNotNull(update)
+        assertEquals("1.44", update!!.versionName)
+        assertEquals("v1.44", update.tagName)
+        assertEquals(
+            "https://github.com/jamalalhalabi33-max/ZenTV/releases/download/v1.44/ZenTV-v1.44.apk",
+            update.assetDownloadUrl
+        )
+        assertEquals(
+            "https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.44",
+            update.releaseHtmlUrl
         )
     }
 
@@ -171,8 +208,8 @@ class GitHubReleaseUpdaterTest {
             versionName = "1.5",
             tagName = "v1.5",
             assetName = "ZenTV-v1.5.apk",
-            assetDownloadUrl = "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v1.5/ZenTV-v1.5.apk",
-            releaseHtmlUrl = "https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.5",
+            assetDownloadUrl = "https://github.com/jamalalhalabi33-max/ZenTV/releases/download/v1.5/ZenTV-v1.5.apk",
+            releaseHtmlUrl = "https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.5",
             assetSizeBytes = 20_000_000L,
             isLogEdition = false
         )
@@ -363,8 +400,8 @@ class GitHubReleaseUpdaterTest {
             versionName = "99.5",
             tagName = "v99.5",
             assetName = "ZenTV-v99.5.apk",
-            assetDownloadUrl = "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v99.5/ZenTV-v99.5.apk",
-            releaseHtmlUrl = "https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v99.5",
+            assetDownloadUrl = "https://github.com/jamalalhalabi33-max/ZenTV/releases/download/v99.5/ZenTV-v99.5.apk",
+            releaseHtmlUrl = "https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v99.5",
             assetSizeBytes = 1024L,
             isLogEdition = false
         )
@@ -421,8 +458,8 @@ class GitHubReleaseUpdaterTest {
             versionName = "1.8",
             tagName = "log-v1.8",
             assetName = "ZenTV-LOG-v1.8.apk",
-            assetDownloadUrl = "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/log-v1.8/ZenTV-LOG-v1.8.apk",
-            releaseHtmlUrl = "https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/log-v1.8",
+            assetDownloadUrl = "https://github.com/jamalalhalabi33-max/ZenTV/releases/download/log-v1.8/ZenTV-LOG-v1.8.apk",
+            releaseHtmlUrl = "https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/log-v1.8",
             assetSizeBytes = 25_000_000L,
             isLogEdition = true
         )
@@ -465,16 +502,16 @@ class GitHubReleaseUpdaterTest {
             <?xml version="1.0" encoding="UTF-8"?>
             <feed xmlns="http://www.w3.org/2005/Atom">
               <entry>
-                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.41"/>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.41"/>
               </entry>
               <entry>
-                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/log-v1.42"/>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/log-v1.42"/>
               </entry>
               <entry>
-                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.43-pr"/>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.43-pr"/>
               </entry>
               <entry>
-                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.40"/>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.40"/>
               </entry>
             </feed>
         """.trimIndent()
@@ -498,7 +535,7 @@ class GitHubReleaseUpdaterTest {
             <?xml version="1.0" encoding="UTF-8"?>
             <feed xmlns="http://www.w3.org/2005/Atom">
               <entry>
-                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.41"/>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.41"/>
               </entry>
             </feed>
         """.trimIndent().toByteArray(Charsets.UTF_8)

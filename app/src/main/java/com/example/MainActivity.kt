@@ -1114,9 +1114,6 @@ class MainActivity : FragmentActivity() {
         val appCtx = applicationContext
         val job = lifecycleScope.launch(Dispatchers.IO) {
             runCatching {
-                com.example.data.update.AppUpdateStorage.cleanupOutdatedUpdateApks(appCtx)
-            }
-            runCatching {
                 com.example.player.FastDns.prewarm("github.com")
                 val found = com.example.data.update.GitHubReleaseUpdater.checkForUpdateOnce(appCtx)
                 if (!isFinishing && !isDestroyed && found != null) {
@@ -1126,6 +1123,9 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }
+            }
+            runCatching {
+                com.example.data.update.AppUpdateStorage.cleanupOutdatedUpdateApks(appCtx)
             }
         }
         appUpdateCheckJob = job

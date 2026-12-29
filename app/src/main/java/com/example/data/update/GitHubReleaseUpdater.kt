@@ -1,6 +1,7 @@
 package com.example.data.update
 
 import android.content.Context
+import android.util.Log
 import com.example.BuildConfig
 import com.example.data.network.NetworkClients
 import okhttp3.CacheControl
@@ -30,7 +31,7 @@ data class AppUpdateInfo(
 object GitHubReleaseUpdater {
 
     const val REPO_OWNER = "jamalalhalabi33-max"
-    const val REPO_NAME = "zentv-final"
+    const val REPO_NAME = "ZenTV"
     const val RELEASES_ATOM_URL =
         "https://github.com/$REPO_OWNER/$REPO_NAME/releases.atom"
 
@@ -89,11 +90,15 @@ object GitHubReleaseUpdater {
                     .build()
 
                 client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@use null
+                    if (!response.isSuccessful) {
+                        Log.w("ZenTV", "Update check HTTP ${response.code} for $targetUrl")
+                        return@use null
+                    }
                     val xml = response.body?.string().orEmpty()
                     if (!xml.contains("<feed", ignoreCase = true) &&
                         !xml.contains("<entry", ignoreCase = true)
                     ) {
+                        Log.w("ZenTV", "Update check returned non-Atom body for $targetUrl")
                         return@use null
                     }
                     parseLatestUpdateFromAtom(
@@ -102,6 +107,8 @@ object GitHubReleaseUpdater {
                         isLogEdition = isLogEdition
                     ) to true
                 }
+            }.onFailure { err ->
+                Log.w("ZenTV", "Update check failed for $targetUrl: ${err.message}")
             }.getOrNull()
 
             if (outcome != null && outcome.second) {

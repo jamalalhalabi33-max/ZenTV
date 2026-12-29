@@ -51,7 +51,7 @@ object FootballTeamLogoResolver {
     )
 
     internal const val WIKIMEDIA_USER_AGENT =
-        "ZenTV/1.0 (https://github.com/jamalalhalabi33-max/zentv-final; AndroidTV)"
+        "ZenTV/1.0 (https://github.com/jamalalhalabi33-max/ZenTV; AndroidTV)"
     internal const val WIKI_LOGO_THUMB_PX = 200
     internal const val WEB_LOGO_TARGET_MAX_PX = 256
     internal const val MIN_ACCEPTABLE_LOGO_PX = 96
