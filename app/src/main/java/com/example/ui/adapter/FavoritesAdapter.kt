@@ -226,6 +226,22 @@ class FavoritesAdapter(
         }
     }
 
+    /**
+     * Immediately clears any interrupted press-squish animation on visible favorite category bars
+     * and snaps each bar to its exact resting scale (1.0f on mobile / unfocused TV, 1.015f on focused TV).
+     */
+    fun resetVisibleCategoryBarScales(recyclerView: RecyclerView?) {
+        if (recyclerView == null) return
+        for (i in 0 until recyclerView.childCount) {
+            val child = recyclerView.getChildAt(i) ?: continue
+            val vh = recyclerView.getChildViewHolder(child)
+            if (vh is FavCategoryViewHolder) {
+                vh.itemView.isPressed = false
+                vh.syncScaleToFocus(forceSnap = true)
+            }
+        }
+    }
+
     class SectionGapViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView)
 
     class HeaderViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -278,6 +294,10 @@ class FavoritesAdapter(
             tvCount?.visibility = View.GONE
 
             itemView.setOnClickListener {
+                // Immediately recover from press squish before opening a category or PIN dialog
+                // can hide the RecyclerView (View.GONE) or steal the remaining key/touch animation.
+                itemView.isPressed = false
+                syncScaleToFocus(forceSnap = true)
                 val pos = bindingAdapterPosition
                 boundCategory?.let(onCategoryClick)
                 boundStalkerFav?.let { fav ->
@@ -349,30 +369,36 @@ class FavoritesAdapter(
             }
         }
 
-        fun syncScaleToFocus() {
+        fun syncScaleToFocus(forceSnap: Boolean = false) {
             val isTv = MobileScreenHelper.isTelevisionDevice(itemView.context)
             val focused = itemView.hasFocus()
             val targetCard = if (isTv && focused) 1.015f else 1.0f
-            if (!focused) {
+            val isShrunk = itemView.scaleX < 0.999f || itemView.scaleY < 0.999f
+            val needsSnap = forceSnap || isShrunk ||
+                (!focused && (itemView.scaleX != targetCard || itemView.scaleY != targetCard))
+            if (needsSnap) {
                 ZenMotion.cancelViewZeroScale(itemView)
                 itemView.animate().cancel()
-                tvName.animate().cancel()
-            }
-            if (!focused && (itemView.scaleX != targetCard || itemView.scaleY != targetCard)) {
                 itemView.scaleX = targetCard
                 itemView.scaleY = targetCard
+                if (!focused && itemView.translationZ != 0f) {
+                    itemView.translationZ = 0f
+                }
             }
             if (tvName.scaleX != 1.0f || tvName.scaleY != 1.0f) {
+                tvName.animate().cancel()
                 tvName.scaleX = 1.0f
                 tvName.scaleY = 1.0f
             }
         }
 
         fun resetScaleImmediate() {
+            itemView.isPressed = false
             ZenMotion.cancelViewZeroScale(itemView)
             itemView.animate().cancel()
             itemView.scaleX = 1.0f
             itemView.scaleY = 1.0f
+            itemView.translationZ = 0f
             tvName.animate().cancel()
             tvName.scaleX = 1.0f
             tvName.scaleY = 1.0f

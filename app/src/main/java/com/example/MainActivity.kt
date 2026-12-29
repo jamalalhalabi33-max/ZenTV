@@ -29,6 +29,7 @@ import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -600,7 +601,7 @@ class MainActivity : FragmentActivity() {
 
         val splashShownAtMs = SystemClock.elapsedRealtime()
         val minSplashDurationMs = 1_000L
-        val maxSplashCeilingMs = 2_000L
+        val maxSplashCeilingMs = 7_500L
 
         val startFadeOut = Runnable {
             if (isFinishing || isDestroyed || splashOverlayView !== overlay) return@Runnable
@@ -669,33 +670,30 @@ class MainActivity : FragmentActivity() {
     }
 
     /**
-     * Fast, local-only splash warmup so cold start never stalls on network/portal calls:
-     * - Motion curves, spring LUTs, key fonts/drawables
-     * - Local SQLite metadata for Home, Favorites, and installed players (bounded)
-     * - Immediately populates visible adapters for the active starter tab
-     * - Kicks off network/heavy warmup (Matches, team logos, M3U fav caches, Stalker portals)
-     *   in the background after splash dismisses so the UI is responsive immediately.
+     * Splash startup sequence:
+     * 1. FIRST (before warmup starts): complete the single lightweight `releases.atom` update check
+     *    (bounded timeout so offline devices never hang) + outdated APK cleanup.
+     * 2. Warmup Pass 1: motion engine, fonts/drawables, dialog/popup specs & layouts, local SQLite
+     *    metadata, all 4 tab adapters (including the update bar if found), and off-screen tab layout.
+     * 3. Warmup Pass 2: second full pass across animations, popups/dialogs, and every tab child so
+     *    ART/JIT, RecyclerView pools, ZenRiveSwitchView, and transition paths feel instant from tap 1.
+     * 4. Background heavy caches (M3U fav caches, remaining matches + stroked logo preload, Stalker).
      */
     private suspend fun runFullAppWarmupDuringSplash() {
         val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
-        ZenMotion.warmUp()
 
-        // 1. Pre-warm key fonts and drawables so first tab/dialog/card opens smoothly
-        runCatching {
-            ResourcesCompat.getFont(this, R.font.space_grotesk)
-            ResourcesCompat.getFont(this, R.font.unbounded)
-            ContextCompat.getDrawable(this, R.drawable.bg_dialog)
-            ContextCompat.getDrawable(this, R.drawable.bg_dialog_field)
-            ContextCompat.getDrawable(this, R.drawable.bg_settings_row)
-            ContextCompat.getDrawable(this, R.drawable.bg_settings_icon_box)
-            ContextCompat.getDrawable(this, R.drawable.bg_button)
-            ContextCompat.getDrawable(this, R.drawable.bg_button_secondary)
-            ContextCompat.getDrawable(this, R.drawable.bg_search_rail)
-            com.example.ui.dialog.ZenDialogSpec.of(this)
-        }
-
-        // Kick off lightweight GitHub release check + Matches EPG prefetch early in parallel during splash
+        // STEP 1: Update check runs FIRST and completes BEFORE warmup begins.
         val updateJob = startAppUpdateCheckDuringWarmup()
+        withTimeoutOrNull(3_500L) {
+            updateJob?.join()
+        }
+        val detectedUpdate = com.example.data.update.GitHubReleaseUpdater.getCachedUpdate()
+        if (detectedUpdate != null) {
+            cachedAvailableUpdate = detectedUpdate
+        }
+        if (isFinishing || isDestroyed) return
+
+        // Kick off early Matches EPG prefetch in parallel with local warmup reads
         val earlyMatchesPrefetch = if (unfilteredMatches.isEmpty()) {
             lifecycleScope.async(Dispatchers.IO) {
                 runCatching {
@@ -717,7 +715,7 @@ class MainActivity : FragmentActivity() {
             null
         }
 
-        // 2. Parallel fast LOCAL-ONLY SQLite reads & PackageManager scan (single memoized scan)
+        // Parallel fast LOCAL-ONLY SQLite reads & single memoized PackageManager scan
         val starterTabAtLaunch = currentTab
         val playersDeferred = lifecycleScope.async(Dispatchers.IO) {
             cachedPlayersList ?: withTimeoutOrNull(1_250L) {
@@ -747,10 +745,6 @@ class MainActivity : FragmentActivity() {
         val (playlists, portals) = homeDataDeferred.await()
         val players = playersDeferred.await()
         val rawFav = favoritesDeferred.await()
-        // Wait briefly inside the mandatory 1000ms splash hold so update check & quick matches finish before splash exits
-        withTimeoutOrNull(850L) {
-            updateJob?.join()
-        }
         val earlyMatches = if (earlyMatchesPrefetch != null) {
             withTimeoutOrNull(350L) { earlyMatchesPrefetch.await() }.orEmpty()
         } else {
@@ -759,20 +753,18 @@ class MainActivity : FragmentActivity() {
 
         if (isFinishing || isDestroyed) return
 
-        // 3. Commit local caches cleanly onto Main thread
+        // Commit local caches cleanly onto Main thread
         cachedPlaylists = playlists
         cachedPortals = portals
         if (players.isNotEmpty()) {
             cachedPlayersList = players
         }
-
         if (rawFav != null) {
             unfilteredFavoritesData = rawFav
             cachedFavoriteCategories = rawFav.categories
             favoritesLoaded = true
             favoritesDirty = false
         }
-
         if (earlyMatches.isNotEmpty()) {
             matchesVersion++
             lastMatchesFetchElapsedMs = SystemClock.elapsedRealtime()
@@ -780,7 +772,7 @@ class MainActivity : FragmentActivity() {
             unfilteredMatches = earlyMatches
         }
 
-        // 4. Populate adapters so ALL tabs (Home, Favorites, Matches, Settings) have warm data before splash fades
+        // Populate adapters so ALL tabs (Home, Favorites, Matches, Settings) have warm data before splash fades
         runCatching {
             val combinedSources = ArrayList<HomeSourceItem>(playlists.size + portals.size).apply {
                 playlists.forEach { add(HomeSourceItem.M3uItem(it)) }
@@ -824,6 +816,8 @@ class MainActivity : FragmentActivity() {
         runCatching {
             if (players.isNotEmpty()) {
                 bindSettingsAdapter(players)
+            } else if (detectedUpdate != null) {
+                applyAvailableUpdateToUi(detectedUpdate)
             }
         }
 
@@ -852,10 +846,19 @@ class MainActivity : FragmentActivity() {
             contentFlipper.displayedChild = currentTab
         }
 
-        // Pre-warm all hidden tabs behind the opaque splash overlay (measure + layout + inflate ViewHolders + drawables)
-        preWarmTabsBehindSplash()
+        // STEP 2 & STEP 3: Full TWO-PASS warmup for animations, popups, dialogs, interactions, and all tabs
+        for (warmPass in 1..2) {
+            if (isFinishing || isDestroyed) return
+            ZenMotion.warmUp()
+            warmUpDrawablesFontsAndDialogs(includeLayoutMeasure = true)
+            preWarmTabsBehindSplash(forceRelayout = warmPass == 2)
+            warmUpViewAnimationsAndInteractions()
+            if (warmPass == 1) {
+                kotlinx.coroutines.delay(16L)
+            }
+        }
 
-        // 5. Launch network & heavy cache warmup strictly in background WITHOUT holding splash!
+        // STEP 4: Launch network & heavy cache warmup strictly in background WITHOUT holding splash
         val favCategoriesSnapshot = rawFav?.categories.orEmpty()
         val stalkerFavsSnapshot = rawFav?.stalkerFavs.orEmpty()
         startPostSplashBackgroundWarmup(
@@ -867,13 +870,79 @@ class MainActivity : FragmentActivity() {
         )
     }
 
+    private fun warmUpDrawablesFontsAndDialogs(includeLayoutMeasure: Boolean) {
+        runCatching {
+            ResourcesCompat.getFont(this, R.font.space_grotesk)
+            ResourcesCompat.getFont(this, R.font.unbounded)
+            ContextCompat.getDrawable(this, R.drawable.bg_dialog)
+            ContextCompat.getDrawable(this, R.drawable.bg_dialog_field)
+            ContextCompat.getDrawable(this, R.drawable.bg_settings_row)
+            ContextCompat.getDrawable(this, R.drawable.bg_settings_icon_box)
+            ContextCompat.getDrawable(this, R.drawable.bg_button)
+            ContextCompat.getDrawable(this, R.drawable.bg_button_secondary)
+            ContextCompat.getDrawable(this, R.drawable.bg_search_rail)
+            com.example.ui.dialog.ZenDialogSpec.of(this)
+        }
+        if (!includeLayoutMeasure) return
+        val w = if (::contentFlipper.isInitialized && contentFlipper.width > 0) contentFlipper.width else resources.displayMetrics.widthPixels
+        val h = if (::contentFlipper.isInitialized && contentFlipper.height > 0) contentFlipper.height else resources.displayMetrics.heightPixels
+        if (w <= 0 || h <= 0) return
+        val wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.AT_MOST)
+        val hSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.AT_MOST)
+        val popupLayouts = intArrayOf(
+            R.layout.dialog_starter_tab_picker,
+            R.layout.dialog_app_update,
+            R.layout.dialog_favorite_options,
+            R.layout.dialog_matches_source,
+            R.layout.dialog_rename_source,
+            R.layout.dialog_add_source_type,
+            R.layout.dialog_change_fav_image
+        )
+        val inflater = LayoutInflater.from(this)
+        for (layoutRes in popupLayouts) {
+            runCatching {
+                val inflated = inflater.inflate(layoutRes, null, false)
+                inflated.measure(wSpec, hSpec)
+                inflated.layout(0, 0, inflated.measuredWidth, inflated.measuredHeight)
+            }
+        }
+    }
+
+    private fun warmUpViewAnimationsAndInteractions() {
+        runCatching {
+            val anchor = splashOverlayView ?: return@runCatching
+            // Touch ViewPropertyAnimator lazily initialized holder & hardware layer path without visibly shifting splash
+            anchor.animate()
+                .setInterpolator(ZenMotion.SPRING_APPLE_GLIDE_INTERPOLATOR)
+                .setDuration(1L)
+                .translationX(0f)
+                .scaleX(1f)
+                .scaleY(1f)
+                .cancel()
+            if (::contentFlipper.isInitialized) {
+                for (i in 0 until contentFlipper.childCount) {
+                    val child = contentFlipper.getChildAt(i) ?: continue
+                    child.animate()
+                        .setInterpolator(ZenMotion.CUBIC_BEZIER_GLIDE_INTERPOLATOR)
+                        .setDuration(1L)
+                        .translationX(0f)
+                        .alpha(if (i == currentTab) child.alpha else 1f)
+                        .cancel()
+                }
+            }
+            if (::rvFavorites.isInitialized) {
+                favoritesAdapter.resetVisibleCategoryBarScales(rvFavorites)
+            }
+        }
+    }
+
     /**
      * Measures and lays out every off-screen ViewFlipper tab child at the exact viewport size while the
      * opaque splash overlay covers the screen. This inflates visible ViewHolders, binds ZenRiveSwitchView,
      * resolves typefaces/drawables, and populates RecyclerView pools so the very first tap on Settings
      * or any other tab animates smoothly with zero inflation stall.
      */
-    private fun preWarmTabsBehindSplash() {
+    private fun preWarmTabsBehindSplash(forceRelayout: Boolean = false) {
         if (isFinishing || isDestroyed || !::contentFlipper.isInitialized) return
         val runWarmPass = {
             if (!isFinishing && !isDestroyed && ::contentFlipper.isInitialized) {
@@ -890,6 +959,9 @@ class MainActivity : FragmentActivity() {
                             child.visibility = View.INVISIBLE
                         }
                         runCatching {
+                            if (forceRelayout) {
+                                child.forceLayout()
+                            }
                             child.measure(wSpec, hSpec)
                             child.layout(
                                 contentFlipper.paddingLeft,
@@ -1045,7 +1117,6 @@ class MainActivity : FragmentActivity() {
                 com.example.data.update.AppUpdateStorage.cleanupOutdatedUpdateApks(appCtx)
             }
             runCatching {
-                com.example.player.FastDns.prewarm("api.github.com")
                 com.example.player.FastDns.prewarm("github.com")
                 val found = com.example.data.update.GitHubReleaseUpdater.checkForUpdateOnce(appCtx)
                 if (!isFinishing && !isDestroyed && found != null) {
@@ -1164,6 +1235,9 @@ class MainActivity : FragmentActivity() {
         }
         if (splashOverlayView == null) {
             refreshAppUpdateIfNeeded()
+        }
+        if (currentTab == TAB_FAVORITES && ::rvFavorites.isInitialized && ::favoritesAdapter.isInitialized) {
+            favoritesAdapter.resetVisibleCategoryBarScales(rvFavorites)
         }
     }
 
@@ -5001,6 +5075,10 @@ class MainActivity : FragmentActivity() {
             return
         }
 
+        if (targetChild == TAB_FAVORITES && ::rvFavorites.isInitialized && ::favoritesAdapter.isInitialized) {
+            favoritesAdapter.resetVisibleCategoryBarScales(rvFavorites)
+        }
+
         if (!canAnimate) {
             incoming.visibility = View.VISIBLE
             incoming.alpha = 1f
@@ -7083,6 +7161,7 @@ class MainActivity : FragmentActivity() {
             if (query.isEmpty() && lastRenderedFavKey == query && favoritesAdapter.itemCount > 0) {
                 layoutFavoritesEmpty.visibility = View.GONE
                 rvFavorites.visibility = View.VISIBLE
+                favoritesAdapter.resetVisibleCategoryBarScales(rvFavorites)
                 val targetPos = resolveFavoriteRestorePosition(query, restoreChannelId, restorePosition)
                 if (targetPos in 0 until favoritesAdapter.itemCount) {
                     scrollToPositionAndFocus(rvFavorites, targetPos)
@@ -7386,6 +7465,9 @@ class MainActivity : FragmentActivity() {
             updateMobileTabVisuals(if (fromFavoritesTab) TAB_FAVORITES else TAB_HOME)
             showingCachedFavoriteCategory = favCat
             updateContentTopBar()
+            if (::rvFavorites.isInitialized && ::favoritesAdapter.isInitialized) {
+                favoritesAdapter.resetVisibleCategoryBarScales(rvFavorites)
+            }
             if (fromFavoritesTab) {
                 setFlipperChildSafely(TAB_HOME, prevChild = prevTab, animate = false)
                 if (preloadedChannels == null) {

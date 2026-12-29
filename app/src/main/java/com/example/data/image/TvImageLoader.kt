@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import kotlin.math.ceil
 import android.util.Base64
 import android.util.LruCache
 import android.widget.ImageView
@@ -207,8 +208,13 @@ class TvImageLoader private constructor(context: Context) {
         private const val MATCH_LOGO_PURGE_PREFS = "zentv_match_logo_purge_v1"
         private const val KEY_NEXT_MATCH_LOGO_PURGE_MS = "next_purge_ms"
         private const val KEY_CACHED_MATCH_LOGO_URLS = "cached_urls"
+        private const val MATCH_LOGO_CACHE_KEY_SUFFIX = "#zen_match_v3s"
         private val NO_PERM_FILE = File("/__zentv_no_perm_file__")
-        private val WHITE_BOX_TRANSFORMATION = WhiteBoxTransparencyTransformation()
+        private val MATCH_LOGO_STROKE_TRANSFORMATION = MatchLogoPolishTransformation(stripWhiteBox = false)
+        private val MATCH_LOGO_FULL_TRANSFORMATION = MatchLogoPolishTransformation(stripWhiteBox = true)
+
+        internal fun matchLogoCacheKey(validUrl: String): String =
+            "$validUrl$MATCH_LOGO_CACHE_KEY_SUFFIX"
 
         internal fun computeNextLocal02AmMs(nowMs: Long): Long {
             val cal = java.util.Calendar.getInstance().apply {
@@ -385,6 +391,236 @@ class TvImageLoader private constructor(context: Context) {
             }
 
             return Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+        }
+
+        /**
+         * Fast O(1)-bounded perceptual check that detects dark / low-contrast monochrome crests
+         * (e.g. dark navy or black silhouettes/wordmarks on transparent backgrounds) that disappear
+         * on ZenTV's dark match cards, while leaving colorful or white-bordered crests untouched.
+         */
+        internal fun needsLightContourStroke(src: Bitmap): Boolean {
+            val w = src.width
+            val h = src.height
+            if (w < 8 || h < 8) return false
+
+            val argb = if (src.config == Bitmap.Config.ARGB_8888) {
+                src
+            } else {
+                src.copy(Bitmap.Config.ARGB_8888, false) ?: return false
+            }
+            val pixels = IntArray(w * h)
+            argb.getPixels(pixels, 0, w, 0, 0, w, h)
+            if (argb !== src) argb.recycle()
+
+            val stepX = (w / 48).coerceAtLeast(1)
+            val stepY = (h / 48).coerceAtLeast(1)
+
+            var totalSamples = 0
+            var opaqueCount = 0
+            var darkCount = 0
+            var brightCount = 0
+            var sumLum = 0.0
+
+            var edgeCount = 0
+            var edgeDarkCount = 0
+            var edgeBrightCount = 0
+
+            fun isEdgeAdjacentToTransparency(x: Int, y: Int): Boolean {
+                if (x - stepX < 0 || x + stepX >= w || y - stepY < 0 || y + stepY >= h) return true
+                val aLeft = (pixels[y * w + (x - stepX)] ushr 24) and 0xFF
+                if (aLeft < 85) return true
+                val aRight = (pixels[y * w + (x + stepX)] ushr 24) and 0xFF
+                if (aRight < 85) return true
+                val aUp = (pixels[(y - stepY) * w + x] ushr 24) and 0xFF
+                if (aUp < 85) return true
+                val aDown = (pixels[(y + stepY) * w + x] ushr 24) and 0xFF
+                return aDown < 85
+            }
+
+            var y = 0
+            while (y < h) {
+                val rowOff = y * w
+                var x = 0
+                while (x < w) {
+                    totalSamples++
+                    val px = pixels[rowOff + x]
+                    val a = (px ushr 24) and 0xFF
+                    if (a >= 110) {
+                        val r = (px ushr 16) and 0xFF
+                        val g = (px ushr 8) and 0xFF
+                        val b = px and 0xFF
+                        val lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                        opaqueCount++
+                        sumLum += lum
+                        if (lum < 85.0) darkCount++
+                        if (lum >= 165.0) brightCount++
+
+                        if (isEdgeAdjacentToTransparency(x, y)) {
+                            edgeCount++
+                            if (lum < 92.0) edgeDarkCount++
+                            if (lum >= 155.0) edgeBrightCount++
+                        }
+                    }
+                    x += stepX
+                }
+                y += stepY
+            }
+
+            if (opaqueCount < 16 || totalSamples == 0) return false
+            val transparentFrac = 1.0 - (opaqueCount.toDouble() / totalSamples.toDouble())
+            val avgLum = sumLum / opaqueCount.toDouble()
+            val darkFrac = darkCount.toDouble() / opaqueCount.toDouble()
+            val brightFrac = brightCount.toDouble() / opaqueCount.toDouble()
+
+            val edgeDarkFrac = if (edgeCount > 0) edgeDarkCount.toDouble() / edgeCount.toDouble() else darkFrac
+            val edgeBrightFrac = if (edgeCount > 0) edgeBrightCount.toDouble() / edgeCount.toDouble() else brightFrac
+
+            // Leave opaque rectangular cards/photos alone
+            if (transparentFrac < 0.06 && edgeDarkFrac < 0.80) return false
+
+            // Dark silhouette / dark-bordered crest on transparent background (e.g. Tottenham, dark monochrome crests)
+            if (edgeDarkFrac >= 0.62 && edgeBrightFrac < 0.20 && avgLum < 105.0) {
+                return true
+            }
+            // Overwhelmingly dark monochrome badge even with tiny light accent
+            return darkFrac >= 0.76 && brightFrac < 0.14 && avgLum < 80.0
+        }
+
+        /**
+         * Bakes a silky-smooth, sub-pixel anti-aliased white outer contour around [src]'s exact
+         * silhouette (including thin text and curves) using a fast O(W*H) two-pass Euclidean
+         * distance transform. Runs once on IO and is cached with zero runtime draw cost.
+         */
+        internal fun addWhiteOuterStroke(src: Bitmap): Bitmap {
+            val w = src.width
+            val h = src.height
+            if (w < 4 || h < 4) return src
+
+            val maxEdge = maxOf(w, h)
+            val strokePx = (maxEdge * 0.021f).coerceIn(2.0f, 5.2f)
+            val pad = ceil(strokePx).toInt() + 2
+            val outW = w + pad * 2
+            val outH = h + pad * 2
+            val total = outW * outH
+
+            val argbSrc = if (src.config == Bitmap.Config.ARGB_8888) {
+                src
+            } else {
+                src.copy(Bitmap.Config.ARGB_8888, false) ?: return src
+            }
+            val srcPixels = IntArray(w * h)
+            argbSrc.getPixels(srcPixels, 0, w, 0, 0, w, h)
+            if (argbSrc !== src) argbSrc.recycle()
+
+            val outPixels = IntArray(total)
+            // Seed nearest foreground coordinates for exact Euclidean distance propagation (dead-reckoning)
+            val inf = 1e9f
+            val dist = FloatArray(total) { inf }
+            val nearX = IntArray(total) { -1 }
+            val nearY = IntArray(total) { -1 }
+
+            for (sy in 0 until h) {
+                val srcRow = sy * w
+                val oy = sy + pad
+                val outRow = oy * outW
+                for (sx in 0 until w) {
+                    val px = srcPixels[srcRow + sx]
+                    val a = (px ushr 24) and 0xFF
+                    if (a >= 96) {
+                        val ox = sx + pad
+                        val oi = outRow + ox
+                        dist[oi] = 0f
+                        nearX[oi] = ox
+                        nearY[oi] = oy
+                    }
+                }
+            }
+
+            fun relax(oi: Int, x: Int, y: Int, ni: Int) {
+                val nx = nearX[ni]
+                if (nx < 0) return
+                val ny = nearY[ni]
+                val dx = (x - nx).toFloat()
+                val dy = (y - ny).toFloat()
+                val d = dx * dx + dy * dy
+                if (d < dist[oi]) {
+                    dist[oi] = d
+                    nearX[oi] = nx
+                    nearY[oi] = ny
+                }
+            }
+
+            // Forward pass
+            for (y in 0 until outH) {
+                val row = y * outW
+                for (x in 0 until outW) {
+                    val i = row + x
+                    if (dist[i] == 0f) continue
+                    if (x > 0) relax(i, x, y, i - 1)
+                    if (y > 0) {
+                        relax(i, x, y, i - outW)
+                        if (x > 0) relax(i, x, y, i - outW - 1)
+                        if (x + 1 < outW) relax(i, x, y, i - outW + 1)
+                    }
+                }
+            }
+
+            // Backward pass
+            for (y in outH - 1 downTo 0) {
+                val row = y * outW
+                for (x in outW - 1 downTo 0) {
+                    val i = row + x
+                    if (dist[i] == 0f) continue
+                    if (x + 1 < outW) relax(i, x, y, i + 1)
+                    if (y + 1 < outH) {
+                        relax(i, x, y, i + outW)
+                        if (x > 0) relax(i, x, y, i + outW - 1)
+                        if (x + 1 < outW) relax(i, x, y, i + outW + 1)
+                    }
+                }
+            }
+
+            val outerEdge = strokePx + 0.65f
+            val feather = 1.15f
+            for (oy in 0 until outH) {
+                val outRow = oy * outW
+                val sy = oy - pad
+                val inY = sy in 0 until h
+                for (ox in 0 until outW) {
+                    val oi = outRow + ox
+                    val dSq = dist[oi]
+                    var dstA = 0f
+                    if (dSq < outerEdge * outerEdge) {
+                        val d = kotlin.math.sqrt(dSq.toDouble()).toFloat()
+                        dstA = ((outerEdge - d) / feather).coerceIn(0f, 1f)
+                    }
+
+                    val sx = ox - pad
+                    val srcPx = if (inY && sx in 0 until w) srcPixels[sy * w + sx] else 0
+                    val sa = ((srcPx ushr 24) and 0xFF) / 255f
+
+                    if (sa <= 0f) {
+                        val wa = (dstA * 255f + 0.5f).toInt().coerceIn(0, 255)
+                        outPixels[oi] = if (wa == 0) 0 else (wa shl 24) or 0x00FFFFFF
+                    } else if (dstA <= 0f) {
+                        outPixels[oi] = srcPx
+                    } else {
+                        // Source-over original pixel onto pure white contour base
+                        val sr = (srcPx ushr 16) and 0xFF
+                        val sg = (srcPx ushr 8) and 0xFF
+                        val sb = srcPx and 0xFF
+                        val outA = sa + dstA * (1f - sa)
+                        val invA = if (outA > 0f) 1f / outA else 0f
+                        val outR = ((sr * sa + 255f * dstA * (1f - sa)) * invA + 0.5f).toInt().coerceIn(0, 255)
+                        val outG = ((sg * sa + 255f * dstA * (1f - sa)) * invA + 0.5f).toInt().coerceIn(0, 255)
+                        val outB = ((sb * sa + 255f * dstA * (1f - sa)) * invA + 0.5f).toInt().coerceIn(0, 255)
+                        val finalA = (outA * 255f + 0.5f).toInt().coerceIn(0, 255)
+                        outPixels[oi] = (finalA shl 24) or (outR shl 16) or (outG shl 8) or outB
+                    }
+                }
+            }
+
+            return Bitmap.createBitmap(outPixels, outW, outH, Bitmap.Config.ARGB_8888)
         }
 
         @Volatile
@@ -790,7 +1026,8 @@ class TvImageLoader private constructor(context: Context) {
             return
         }
 
-        val memCached = imageLoader.memoryCache?.get(MemoryCache.Key(validUrl))?.bitmap
+        val cacheKey = matchLogoCacheKey(validUrl)
+        val memCached = imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey))?.bitmap
         if (memCached != null && !memCached.isRecycled) {
             imageView.dispose()
             imageView.setTag(R.id.iv_channel_logo, validUrl)
@@ -801,9 +1038,14 @@ class TvImageLoader private constructor(context: Context) {
         imageView.setTag(R.id.iv_channel_logo, validUrl)
         trackMatchLogoUrlForPurge(validUrl)
         try {
+            val transformation = if (isTransparentMatchLogoUrl(validUrl)) {
+                MATCH_LOGO_STROKE_TRANSFORMATION
+            } else {
+                MATCH_LOGO_FULL_TRANSFORMATION
+            }
             imageView.load(validUrl, imageLoader) {
-                memoryCacheKey(validUrl)
-                diskCacheKey(validUrl)
+                memoryCacheKey(cacheKey)
+                diskCacheKey(cacheKey)
                 placeholder(R.drawable.ic_nav_matches)
                 error(R.drawable.ic_nav_matches)
                 size(matchLogoDecodePx, matchLogoDecodePx)
@@ -811,9 +1053,7 @@ class TvImageLoader private constructor(context: Context) {
                 precision(Precision.INEXACT)
                 allowHardware(false)
                 allowRgb565(false)
-                if (!isTransparentMatchLogoUrl(validUrl)) {
-                    transformations(WHITE_BOX_TRANSFORMATION)
-                }
+                transformations(transformation)
                 crossfade(false)
                 listener(
                     onError = { _, _ ->
@@ -835,21 +1075,23 @@ class TvImageLoader private constructor(context: Context) {
         validUrl: String,
         tag: Any? = null
     ): ImageRequest.Builder {
+        val cacheKey = matchLogoCacheKey(validUrl)
+        val transformation = if (isTransparentMatchLogoUrl(validUrl)) {
+            MATCH_LOGO_STROKE_TRANSFORMATION
+        } else {
+            MATCH_LOGO_FULL_TRANSFORMATION
+        }
         return ImageRequest.Builder(appContext)
             .data(validUrl)
             .apply { if (tag != null) tag(tag) }
-            .memoryCacheKey(validUrl)
-            .diskCacheKey(validUrl)
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
             .size(matchLogoDecodePx, matchLogoDecodePx)
             .scale(Scale.FIT)
             .precision(Precision.INEXACT)
             .allowHardware(false)
             .allowRgb565(false)
-            .apply {
-                if (!isTransparentMatchLogoUrl(validUrl)) {
-                    transformations(WHITE_BOX_TRANSFORMATION)
-                }
-            }
+            .transformations(transformation)
     }
 
     /**
@@ -866,7 +1108,7 @@ class TvImageLoader private constructor(context: Context) {
             val cleanUrl = normalizeImageUrl(raw) ?: continue
             if (!isSupportedImageUrl(cleanUrl)) continue
             if (isRecentlyFailed(cleanUrl)) continue
-            if (imageLoader.memoryCache?.get(MemoryCache.Key(cleanUrl)) != null) continue
+            if (imageLoader.memoryCache?.get(MemoryCache.Key(matchLogoCacheKey(cleanUrl))) != null) continue
             uniqueUrls.add(cleanUrl)
         }
         if (uniqueUrls.isEmpty()) return@withContext
@@ -900,7 +1142,7 @@ class TvImageLoader private constructor(context: Context) {
         if (!isSupportedImageUrl(cleanUrl)) return
         val validUrl = requireNotNull(cleanUrl)
         if (isRecentlyFailed(validUrl)) return
-        if (imageLoader.memoryCache?.get(MemoryCache.Key(validUrl)) != null) return
+        if (imageLoader.memoryCache?.get(MemoryCache.Key(matchLogoCacheKey(validUrl))) != null) return
         if (recentPreloadUrls.get(validUrl) != null) return
         if (activePreloads.get() >= MAX_CONCURRENT_PRELOADS) return
         recentPreloadUrls.put(validUrl, true)
@@ -979,8 +1221,11 @@ class TvImageLoader private constructor(context: Context) {
         for (url in trackedUrls) {
             recentPreloadUrls.remove(url)
             failedUrlTimestamps.remove(url)
+            val versionedKey = matchLogoCacheKey(url)
             imageLoader.memoryCache?.remove(MemoryCache.Key(url))
+            imageLoader.memoryCache?.remove(MemoryCache.Key(versionedKey))
             runCatching { imageLoader.diskCache?.remove(url) }
+            runCatching { imageLoader.diskCache?.remove(versionedKey) }
         }
         runCatching {
             val matchCacheDir = File(appContext.cacheDir, MATCH_LOGO_CACHE_DIR_NAME)
@@ -1465,12 +1710,23 @@ class TvImageLoader private constructor(context: Context) {
         }
     }
 
-    internal class WhiteBoxTransparencyTransformation : coil.transform.Transformation {
-        override val cacheKey: String = "zentv_white_box_alpha_v2"
+    internal class MatchLogoPolishTransformation(
+        private val stripWhiteBox: Boolean
+    ) : coil.transform.Transformation {
+        override val cacheKey: String = if (stripWhiteBox) {
+            "zentv_match_logo_polish_strip_v3"
+        } else {
+            "zentv_match_logo_polish_stroke_v3"
+        }
 
         override suspend fun transform(input: Bitmap, size: coil.size.Size): Bitmap {
             val capped = downscaleOversizedBitmap(input, maxEdgePx = MATCH_LOGO_DECODE_PX)
-            return removeSolidWhiteBackground(capped)
+            val cleaned = if (stripWhiteBox) removeSolidWhiteBackground(capped) else capped
+            return if (needsLightContourStroke(cleaned)) {
+                addWhiteOuterStroke(cleaned)
+            } else {
+                cleaned
+            }
         }
 
         private fun downscaleOversizedBitmap(src: Bitmap, maxEdgePx: Int): Bitmap {

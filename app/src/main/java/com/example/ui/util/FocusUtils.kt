@@ -86,6 +86,7 @@ object FocusUtils {
                             .start()
                     }
                 } else {
+                    ZenMotion.cancelViewZeroScale(v)
                     v.animate()
                         .scaleX(1.0f)
                         .scaleY(1.0f)
@@ -94,6 +95,7 @@ object FocusUtils {
                         .setInterpolator(ZenMotion.uiInterpolator(preferDecelerate = false))
                         .start()
                     if (childView != null && childScale != 1.0f) {
+                        ZenMotion.cancelViewZeroScale(childView)
                         childView.animate()
                             .scaleX(1.0f)
                             .scaleY(1.0f)
@@ -247,17 +249,25 @@ object FocusUtils {
             }
             KeyEvent.ACTION_UP -> {
                 val targetUp = if (view.hasFocus()) restingScale else 1.0f
-                val upInterp = ZenMotion.snappyInterpolator()
-                if (ValueAnimator.areAnimatorsEnabled()) {
-                    view.animate()
-                        .scaleX(targetUp)
-                        .scaleY(targetUp)
-                        .setDuration(200L)
-                        .setInterpolator(upInterp)
-                        .start()
-                } else {
+                val canceled = (event.flags and KeyEvent.FLAG_CANCELED) != 0
+                if (canceled) {
+                    ZenMotion.cancelViewZeroScale(view)
                     view.animate().cancel()
-                    animateScaleAndZZeroScale(view, targetUp, view.translationZ, 200L, upInterp)
+                    view.scaleX = targetUp
+                    view.scaleY = targetUp
+                } else {
+                    val upInterp = ZenMotion.snappyInterpolator()
+                    if (ValueAnimator.areAnimatorsEnabled()) {
+                        view.animate()
+                            .scaleX(targetUp)
+                            .scaleY(targetUp)
+                            .setDuration(200L)
+                            .setInterpolator(upInterp)
+                            .start()
+                    } else {
+                        view.animate().cancel()
+                        animateScaleAndZZeroScale(view, targetUp, view.translationZ, 200L, upInterp)
+                    }
                 }
             }
         }

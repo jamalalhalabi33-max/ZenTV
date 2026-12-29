@@ -46,68 +46,32 @@ import java.util.concurrent.atomic.AtomicInteger
 @Config(sdk = [33])
 class GitHubReleaseUpdaterTest {
 
-    private val sampleReleasesJson = """
-        [
-          {
-            "tag_name": "v1.10",
-            "draft": false,
-            "prerelease": false,
-            "html_url": "https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.10",
-            "assets": [
-              {
-                "name": "ZenTV-v1.10.apk",
-                "size": 25600000,
-                "browser_download_url": "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v1.10/ZenTV-v1.10.apk"
-              }
-            ]
-          },
-          {
-            "tag_name": "v1.9",
-            "draft": false,
-            "prerelease": false,
-            "html_url": "https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.9",
-            "assets": [
-              {
-                "name": "ZenTV-v1.9.apk",
-                "size": 24000000,
-                "browser_download_url": "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v1.9/ZenTV-v1.9.apk"
-              }
-            ]
-          },
-          {
-            "tag_name": "log-v1.12",
-            "draft": false,
-            "prerelease": false,
-            "html_url": "https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/log-v1.12",
-            "assets": [
-              {
-                "name": "ZenTV-LOG-v1.12.apk",
-                "size": 26100000,
-                "browser_download_url": "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/log-v1.12/ZenTV-LOG-v1.12.apk"
-              }
-            ]
-          },
-          {
-            "tag_name": "v99.0-pr",
-            "draft": false,
-            "prerelease": false,
-            "html_url": "https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v99.0-pr",
-            "assets": [
-              {
-                "name": "ZenTV-v99.0-pr.apk",
-                "size": 25000000,
-                "browser_download_url": "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v99.0-pr/ZenTV-v99.0-pr.apk"
-              }
-            ]
-          },
-          {
-            "tag_name": "v99.1",
-            "draft": true,
-            "prerelease": false,
-            "html_url": "https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v99.1",
-            "assets": []
-          }
-        ]
+    private val sampleReleasesAtom = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <feed xmlns="http://www.w3.org/2005/Atom">
+          <title>Release notes from zentv-final</title>
+          <entry>
+            <id>tag:github.com,2008:Repository/123456/v1.10</id>
+            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.10"/>
+            <title>ZenTV v1.10</title>
+            <content type="html">Mentions /releases/tag/v99.9 in release notes — must be ignored!</content>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/123456/v1.9</id>
+            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.9"/>
+            <title>ZenTV v1.9</title>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/123456/log-v1.12</id>
+            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/log-v1.12"/>
+            <title>ZenTV LOG v1.12</title>
+          </entry>
+          <entry>
+            <id>tag:github.com,2008:Repository/123456/v99.0-pr</id>
+            <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v99.0-pr"/>
+            <title>PR Build</title>
+          </entry>
+        </feed>
     """.trimIndent()
 
     @Before
@@ -125,9 +89,9 @@ class GitHubReleaseUpdaterTest {
     }
 
     @Test
-    fun standardEdition_onlySelectsStandardReleaseAndSkipsLogAndPrAndDrafts() {
-        val update = GitHubReleaseUpdater.parseLatestCompatibleRelease(
-            releasesJson = sampleReleasesJson,
+    fun standardEdition_onlySelectsStandardReleaseAndSkipsLogAndPr() {
+        val update = GitHubReleaseUpdater.parseLatestUpdateFromAtom(
+            atomXml = sampleReleasesAtom,
             currentVersionName = "1.9",
             isLogEdition = false
         )
@@ -135,13 +99,17 @@ class GitHubReleaseUpdaterTest {
         assertEquals("1.10", update!!.versionName)
         assertEquals("v1.10", update.tagName)
         assertEquals("ZenTV-v1.10.apk", update.assetName)
+        assertEquals(
+            "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v1.10/ZenTV-v1.10.apk",
+            update.assetDownloadUrl
+        )
         assertFalse(update.isLogEdition)
     }
 
     @Test
     fun logEdition_onlySelectsLogReleaseAndNeverStandardRelease() {
-        val update = GitHubReleaseUpdater.parseLatestCompatibleRelease(
-            releasesJson = sampleReleasesJson,
+        val update = GitHubReleaseUpdater.parseLatestUpdateFromAtom(
+            atomXml = sampleReleasesAtom,
             currentVersionName = "1.10",
             isLogEdition = true
         )
@@ -149,21 +117,25 @@ class GitHubReleaseUpdaterTest {
         assertEquals("1.12", update!!.versionName)
         assertEquals("log-v1.12", update.tagName)
         assertEquals("ZenTV-LOG-v1.12.apk", update.assetName)
+        assertEquals(
+            "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/log-v1.12/ZenTV-LOG-v1.12.apk",
+            update.assetDownloadUrl
+        )
         assertTrue(update.isLogEdition)
     }
 
     @Test
     fun upToDateEdition_returnsNull() {
         assertNull(
-            GitHubReleaseUpdater.parseLatestCompatibleRelease(
-                releasesJson = sampleReleasesJson,
+            GitHubReleaseUpdater.parseLatestUpdateFromAtom(
+                atomXml = sampleReleasesAtom,
                 currentVersionName = "1.10",
                 isLogEdition = false
             )
         )
         assertNull(
-            GitHubReleaseUpdater.parseLatestCompatibleRelease(
-                releasesJson = sampleReleasesJson,
+            GitHubReleaseUpdater.parseLatestUpdateFromAtom(
+                atomXml = sampleReleasesAtom,
                 currentVersionName = "1.12",
                 isLogEdition = true
             )
@@ -515,36 +487,99 @@ class GitHubReleaseUpdaterTest {
     }
 
     @Test
-    fun parseExpandedAssetsApk_extractsMatchingEditionAssetAndSize() {
-        val html = """
-            <ul>
-              <li>
-                <a href="/jamalalhalabi33-max/zentv-final/releases/download/v1.41/ZenTV-v1.41.apk">ZenTV-v1.41.apk</a>
-                <span class="color-fg-muted">24.5 MB</span>
-              </li>
-              <li>
-                <a href="/jamalalhalabi33-max/zentv-final/releases/download/log-v1.41/ZenTV-LOG-v1.41.apk">ZenTV-LOG-v1.41.apk</a>
-                <span class="color-fg-muted">25.0 MB</span>
-              </li>
-            </ul>
-        """.trimIndent()
+    fun singleSystemAtomCheck_usesOneRequestAndRetriesAfterTransientFailure() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val running = AtomicBoolean(true)
+        val requestCount = AtomicInteger(0)
+        val shouldFail = AtomicBoolean(true)
+        val atomBody = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/zentv-final/releases/tag/v1.41"/>
+              </entry>
+            </feed>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
 
-        val stdAsset = GitHubReleaseUpdater.parseExpandedAssetsApk(html, isLogEdition = false)
-        assertNotNull(stdAsset)
-        assertEquals("ZenTV-v1.41.apk", stdAsset!!.assetName)
-        assertEquals(
-            "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/v1.41/ZenTV-v1.41.apk",
-            stdAsset.downloadUrl
-        )
-        assertTrue(stdAsset.sizeBytes > 24_000_000L)
+        val serverThread = Thread {
+            while (running.get()) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                Thread {
+                    runCatching {
+                        sock.use { s ->
+                            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                            reader.readLine() ?: return@use
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            requestCount.incrementAndGet()
+                            val out = s.getOutputStream()
+                            if (shouldFail.get()) {
+                                out.write("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                            } else {
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/atom+xml\r\nContent-Length: ${atomBody.size}\r\nConnection: close\r\n\r\n").toByteArray()
+                                )
+                                out.write(atomBody)
+                            }
+                            out.flush()
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
 
-        val logAsset = GitHubReleaseUpdater.parseExpandedAssetsApk(html, isLogEdition = true)
-        assertNotNull(logAsset)
-        assertEquals("ZenTV-LOG-v1.41.apk", logAsset!!.assetName)
-        assertEquals(
-            "https://github.com/jamalalhalabi33-max/zentv-final/releases/download/log-v1.41/ZenTV-LOG-v1.41.apk",
-            logAsset.downloadUrl
-        )
+        try {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(3, TimeUnit.SECONDS)
+                .build()
+            val feedUrl = "http://127.0.0.1:$port/releases.atom"
+
+            // First call fails transiently -> must NOT lock out future retries
+            val first = GitHubReleaseUpdater.checkForUpdateOnce(
+                context = ctx,
+                currentVersionName = "1.40",
+                isLogEdition = false,
+                feedUrlOverride = feedUrl,
+                clientOverride = client
+            )
+            assertNull(first)
+            assertFalse(GitHubReleaseUpdater.hasCheckedSuccessfully())
+            assertEquals(1, requestCount.get())
+
+            // Second call succeeds in exactly ONE HTTP request and caches v1.41
+            shouldFail.set(false)
+            val second = GitHubReleaseUpdater.checkForUpdateOnce(
+                context = ctx,
+                currentVersionName = "1.40",
+                isLogEdition = false,
+                feedUrlOverride = feedUrl,
+                clientOverride = client
+            )
+            assertNotNull(second)
+            assertEquals("1.41", second!!.versionName)
+            assertTrue(GitHubReleaseUpdater.hasCheckedSuccessfully())
+            assertEquals(2, requestCount.get())
+
+            // Third call uses cached result with zero extra network requests
+            val third = GitHubReleaseUpdater.checkForUpdateOnce(
+                context = ctx,
+                currentVersionName = "1.40",
+                isLogEdition = false,
+                feedUrlOverride = feedUrl,
+                clientOverride = client
+            )
+            assertEquals("1.41", third!!.versionName)
+            assertEquals(2, requestCount.get())
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            serverThread.interrupt()
+        }
     }
 
     @Test
@@ -553,6 +588,109 @@ class GitHubReleaseUpdaterTest {
         assertNull(GitHubReleaseUpdater.getCachedUpdate())
         GitHubReleaseUpdater.resetForTest()
         assertFalse(GitHubReleaseUpdater.hasCheckedSuccessfully())
+    }
+
+    @Test
+    fun matchLogoContourStroke_appliesOnlyToDarkMonochromeLogosAndLeavesBrightCrestsUntouched() {
+        fun makeCircleBitmap(size: Int, outerR: Int, outerColor: Int, innerR: Int = 0, innerColor: Int = 0): android.graphics.Bitmap {
+            val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.ARGB_8888)
+            val px = IntArray(size * size)
+            val c = size / 2
+            for (y in 0 until size) {
+                for (x in 0 until size) {
+                    val d2 = (x - c) * (x - c) + (y - c) * (y - c)
+                    if (innerR > 0 && d2 <= innerR * innerR) {
+                        px[y * size + x] = innerColor
+                    } else if (d2 <= outerR * outerR) {
+                        px[y * size + x] = outerColor
+                    }
+                }
+            }
+            bmp.setPixels(px, 0, size, 0, 0, size, size)
+            return bmp
+        }
+
+        // 1. Dark navy silhouette on transparent background (like Tottenham Hotspur)
+        val navyColor = android.graphics.Color.rgb(19, 34, 87)
+        val darkBmp = makeCircleBitmap(size = 128, outerR = 34, outerColor = navyColor)
+
+        assertTrue(
+            "Dark navy crest on transparent bg must receive light contour stroke",
+            com.example.data.image.TvImageLoader.needsLightContourStroke(darkBmp)
+        )
+
+        val stroked = com.example.data.image.TvImageLoader.addWhiteOuterStroke(darkBmp)
+        assertTrue(stroked.width > darkBmp.width)
+        assertTrue(stroked.height > darkBmp.height)
+        // 2px above the navy circle's top edge (y=30) must be bright opaque white contour
+        val pad = (stroked.width - darkBmp.width) / 2
+        val edgeHaloPx = stroked.getPixel(pad + 64, pad + 28)
+        assertTrue("Contour halo must be opaque", android.graphics.Color.alpha(edgeHaloPx) > 180)
+        assertTrue("Contour halo must be bright white", android.graphics.Color.red(edgeHaloPx) > 220)
+        assertTrue("Contour halo must be bright white", android.graphics.Color.green(edgeHaloPx) > 220)
+        assertTrue("Contour halo must be bright white", android.graphics.Color.blue(edgeHaloPx) > 220)
+        // Original dark interior must be preserved untouched
+        val centerPx = stroked.getPixel(pad + 64, pad + 64)
+        assertEquals(navyColor, centerPx)
+        // Far outer corner must remain completely transparent
+        assertEquals(0, android.graphics.Color.alpha(stroked.getPixel(0, 0)))
+        darkBmp.recycle()
+        stroked.recycle()
+
+        // 2. Colorful crest with bright white outer border (like Blackburn / Brighton / Man City)
+        val brightBorderBmp = makeCircleBitmap(
+            size = 128,
+            outerR = 44,
+            outerColor = android.graphics.Color.WHITE,
+            innerR = 34,
+            innerColor = android.graphics.Color.rgb(0, 87, 184)
+        )
+
+        assertFalse(
+            "White-bordered colorful crest must NOT receive an extra contour stroke",
+            com.example.data.image.TvImageLoader.needsLightContourStroke(brightBorderBmp)
+        )
+        brightBorderBmp.recycle()
+    }
+
+    @Test
+    fun favoriteCategoryBar_recoversFromShrunkScaleImmediatelyOnClick() {
+        val context = ContextThemeWrapper(
+            ApplicationProvider.getApplicationContext(),
+            R.style.Theme_ZenTV
+        )
+        var clicked = false
+        val adapter = com.example.ui.adapter.FavoritesAdapter(
+            onCategoryClick = { clicked = true },
+            onCategoryLongClick = {},
+            onChannelClick = { _, _ -> },
+            onChannelToggleFavorite = { _, _ -> }
+        )
+        val cat = com.example.data.model.FavoriteCategory(
+            id = "cat_1",
+            playlistId = "pl_1",
+            playlistName = "Main",
+            categoryName = "Sports",
+            isAllChannels = false,
+            channelCount = 12,
+            createdAt = 1_700_000_000_000L,
+            displayName = "Sports"
+        )
+        adapter.submitList(listOf(com.example.ui.adapter.FavoriteListItem.CategoryItem(cat, "Sports")))
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val parent = FrameLayout(context)
+        val vh = adapter.onCreateViewHolder(parent, com.example.ui.adapter.FavoritesAdapter.VIEW_TYPE_CATEGORY)
+        adapter.onBindViewHolder(vh, 0)
+
+        // Simulate card left mid-squish from press/D-pad down
+        vh.itemView.scaleX = 0.96f
+        vh.itemView.scaleY = 0.96f
+        vh.itemView.performClick()
+
+        assertTrue(clicked)
+        assertEquals(1.0f, vh.itemView.scaleX, 0.001f)
+        assertEquals(1.0f, vh.itemView.scaleY, 0.001f)
     }
 }
 

@@ -447,13 +447,39 @@ object ZenMotion {
         evalDampedSpring(0f, 0f, 1f, 18f, 0.78f, 0.016f, springProbe)
         evalDampedSpring(0f, 0f, 1f, 18f, 1.0f, 0.016f, springProbe)
         evalDampedSpring(0f, 0f, 1f, 18f, 1.25f, 0.016f, springProbe)
-        // Prime ValueAnimator / FloatEvaluator / Choreographer metadata once with zero visible work
+        // Touch spring curves at multiple phases for tab, popup, dialog, and press/focus interactions
+        val phases = floatArrayOf(0f, 0.18f, 0.45f, 0.78f, 1f)
+        for (p in phases) {
+            SPRING_SMOOTH_INTERPOLATOR.getInterpolation(p)
+            SPRING_SNAPPY_INTERPOLATOR.getInterpolation(p)
+            SPRING_BOUNCY_INTERPOLATOR.getInterpolation(p)
+            SPRING_APPLE_GLIDE_INTERPOLATOR.getInterpolation(p)
+            SPRING_APPLE_PILL_INTERPOLATOR.getInterpolation(p)
+            SPRING_KEYBOARD_INTERPOLATOR.getInterpolation(p)
+            CUBIC_BEZIER_GLIDE_INTERPOLATOR.getInterpolation(p)
+            MOBILE_NAV_GLIDE_INTERPOLATOR.getInterpolation(p)
+            EASE_OUT_INTERPOLATOR.getInterpolation(p)
+            EASE_IN_OUT_INTERPOLATOR.getInterpolation(p)
+            DECELERATE_INTERPOLATOR.getInterpolation(p)
+            SPLASH_FADE_INTERPOLATOR.getInterpolation(p)
+        }
+        // Prime ValueAnimator / ObjectAnimator / FloatEvaluator / Choreographer metadata with zero visible work
         runCatching {
             val probe = ValueAnimator.ofFloat(0f, 1f)
             probe.interpolator = CUBIC_BEZIER_GLIDE_INTERPOLATOR
             probe.duration = 16L
             probe.setCurrentFraction(0.5f)
             probe.cancel()
+
+            val dialogProbe = ValueAnimator.ofFloat(0.94f, 1f)
+            dialogProbe.interpolator = SPRING_APPLE_GLIDE_INTERPOLATOR
+            dialogProbe.duration = 260L
+            dialogProbe.setCurrentFraction(0.65f)
+            dialogProbe.cancel()
+        }
+        runCatching {
+            val argbEval = android.animation.ArgbEvaluator()
+            argbEval.evaluate(0.5f, 0xFF1A1A1A.toInt(), 0xFFD4AF37.toInt())
         }
         isWarmedUp = true
     }
