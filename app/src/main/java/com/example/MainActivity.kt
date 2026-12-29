@@ -1353,6 +1353,7 @@ class MainActivity : FragmentActivity() {
             if (::stalkerController.isInitialized) {
                 stalkerController.onConfigurationChanged(newConfig)
             }
+            com.example.ui.dialog.ZenDialogSpec.notifyConfigurationChanged(newConfig)
 
             val isPortraitNow = MobileScreenHelper.isPortrait(this, newConfig)
             ZenMotion.crossfadeChrome(navRail)

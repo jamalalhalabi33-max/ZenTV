@@ -1,6 +1,7 @@
 package com.example.ui.dialog
 
 import android.app.Activity
+import android.content.res.Configuration
 import android.net.Uri
 import android.text.InputType
 import android.text.TextUtils
@@ -16,7 +17,6 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import androidx.annotation.DrawableRes
 import androidx.annotation.IdRes
 import androidx.annotation.StringRes
@@ -34,7 +34,8 @@ import com.example.ui.util.ZenMotion
 /**
  * Obsidian Gold context menus and edit dialogs for added Stalker portals and M3U playlists,
  * using [ZenDialogSpec] metrics so geometry, typography, 2-column vs 1-column layout, and focus
- * behavior stay uniform across Mobile Portrait, Mobile Landscape, and Android TV.
+ * behavior stay uniform across Mobile Portrait, Mobile Landscape, and Android TV — including live
+ * layout switching on mobile orientation change without closing/reopening.
  */
 internal object SourceMenuDialogs {
 
@@ -159,26 +160,16 @@ internal object SourceMenuDialogs {
         allowSubtitleWrap: Boolean = false,
         subtitleTag: String? = null
     ): AlertDialog {
-        val spec = ZenDialogSpec.of(activity)
         val px: (Float) -> Int = { ZenDialogSpec.dp(activity, it) }
         val unbounded = ResourcesCompat.getFont(activity, R.font.unbounded)
         val grotesk = ResourcesCompat.getFont(activity, R.font.space_grotesk)
-        val pad = px(spec.paddingDp)
-        val rowHeightPx = px(spec.controlHeightDp)
-        val chipSizePx = px(spec.iconChipSizeDp)
-        val chipInsetPx = px(spec.iconChipInsetDp)
-        val chipPadPx = px(spec.iconChipPadDp)
-        val gutterPx = px(spec.gutterDp)
-        val halfGutterPx = gutterPx / 2
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_dialog)
-            setPadding(pad, pad, pad, pad)
         }
 
         val tvTitle = TextView(activity).apply {
-            textSize = spec.formTitleSizeSp
             setTextColor(ContextCompat.getColor(activity, R.color.zen_gold))
             typeface = unbounded
             letterSpacing = -0.02f
@@ -192,10 +183,10 @@ internal object SourceMenuDialogs {
         ArabicTypography.setText(tvTitle, title, bold = false)
         root.addView(tvTitle)
 
+        var tvSub: TextView? = null
         if (subtitle.isNotBlank() || subtitleTag != null) {
-            val tvSub = TextView(activity).apply {
+            tvSub = TextView(activity).apply {
                 if (subtitleTag != null) tag = subtitleTag
-                textSize = if (allowSubtitleWrap) (spec.subtitleSizeSp - 0.5f).coerceAtLeast(11.5f) else spec.subtitleSizeSp
                 setTextColor(ContextCompat.getColor(activity, R.color.zen_text_secondary))
                 typeface = grotesk
                 maxLines = if (allowSubtitleWrap) 3 else 1
@@ -217,6 +208,7 @@ internal object SourceMenuDialogs {
 
         val rowsHost = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
+            tag = "source_options_rows_host"
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -232,9 +224,7 @@ internal object SourceMenuDialogs {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
                 1f
-            ).apply {
-                topMargin = px(spec.headerToContentDp)
-            }
+            )
             addView(rowsHost)
         }
         root.addView(scrollView)
@@ -243,7 +233,14 @@ internal object SourceMenuDialogs {
             .setView(root)
             .create()
 
-        fun buildOptionRow(option: MenuOption): LinearLayout {
+        data class OptionViews(
+            val row: LinearLayout,
+            val iconBox: FrameLayout,
+            val label: TextView,
+            val chevron: ImageView
+        )
+
+        val optionViews = options.map { option ->
             val row = LinearLayout(activity).apply {
                 id = option.viewId
                 orientation = LinearLayout.HORIZONTAL
@@ -252,20 +249,10 @@ internal object SourceMenuDialogs {
                 isClickable = true
                 isFocusable = true
                 isFocusableInTouchMode = false
-                minimumHeight = rowHeightPx
                 contentDescription = option.label
-                setPadding(
-                    chipInsetPx,
-                    chipInsetPx,
-                    px(if (spec.useTwoColumnMenu) 10f else 12f),
-                    chipInsetPx
-                )
             }
-
             val iconBox = FrameLayout(activity).apply {
                 setBackgroundResource(R.drawable.bg_settings_icon_box)
-                setPadding(chipPadPx, chipPadPx, chipPadPx, chipPadPx)
-                layoutParams = LinearLayout.LayoutParams(chipSizePx, chipSizePx)
             }
             val ivIcon = ImageView(activity).apply {
                 setImageResource(option.iconRes)
@@ -283,27 +270,17 @@ internal object SourceMenuDialogs {
 
             val tvLabel = TextView(activity).apply {
                 text = option.label
-                textSize = spec.rowLabelSizeSp
                 setTextColor(ContextCompat.getColor(activity, R.color.zen_text_primary))
                 typeface = grotesk
                 setTypeface(grotesk, android.graphics.Typeface.BOLD)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-                layoutParams = LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1f
-                ).apply {
-                    marginStart = px(if (spec.isMobileLandscape) 9f else 11f)
-                    marginEnd = px(if (spec.useTwoColumnMenu) 2f else 8f)
-                }
             }
             row.addView(tvLabel)
 
             val ivChevron = ImageView(activity).apply {
                 setImageResource(R.drawable.ic_chevron_right)
                 contentDescription = null
-                visibility = if (spec.useTwoColumnMenu) View.GONE else View.VISIBLE
                 layoutParams = LinearLayout.LayoutParams(px(18f), px(18f))
             }
             row.addView(ivChevron)
@@ -315,52 +292,117 @@ internal object SourceMenuDialogs {
                 dialog.dismiss()
                 option.onClick()
             }
-            return row
+            OptionViews(row, iconBox, tvLabel, ivChevron)
         }
 
-        val rowViews = options.map(::buildOptionRow)
-        if (spec.useTwoColumnMenu && rowViews.size >= 2) {
-            var idx = 0
-            while (idx < rowViews.size) {
-                val first = rowViews[idx]
-                val second = rowViews.getOrNull(idx + 1)
-                val pairLine = LinearLayout(activity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = if (idx == 0) 0 else gutterPx }
+        fun applyLayout(config: Configuration?) {
+            val spec = ZenDialogSpec.of(activity, config)
+            val focusedRow = optionViews.firstOrNull { it.row.hasFocus() }?.row
+            val pad = px(spec.paddingDp)
+            val rowHeightPx = px(spec.controlHeightDp)
+            val chipSizePx = px(spec.iconChipSizeDp)
+            val chipInsetPx = px(spec.iconChipInsetDp)
+            val chipPadPx = px(spec.iconChipPadDp)
+            val gutterPx = px(spec.gutterDp)
+            val halfGutterPx = gutterPx / 2
+
+            root.setPadding(pad, pad, pad, pad)
+            tvTitle.textSize = spec.formTitleSizeSp
+            tvSub?.textSize = if (allowSubtitleWrap) {
+                (spec.subtitleSizeSp - 0.5f).coerceAtLeast(11.5f)
+            } else {
+                spec.subtitleSizeSp
+            }
+            (scrollView.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(spec.headerToContentDp)
+
+            for (ov in optionViews) {
+                ov.row.minimumHeight = rowHeightPx
+                ov.row.setPadding(
+                    chipInsetPx,
+                    chipInsetPx,
+                    px(if (spec.useTwoColumnMenu) 10f else 12f),
+                    chipInsetPx
+                )
+                ov.iconBox.setPadding(chipPadPx, chipPadPx, chipPadPx, chipPadPx)
+                ov.iconBox.layoutParams = LinearLayout.LayoutParams(chipSizePx, chipSizePx)
+                ov.label.textSize = spec.rowLabelSizeSp
+                ov.label.layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply {
+                    marginStart = px(if (spec.isMobileLandscape) 9f else 11f)
+                    marginEnd = px(if (spec.useTwoColumnMenu) 2f else 8f)
                 }
-                if (second != null) {
-                    first.layoutParams = LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
-                        marginEnd = halfGutterPx
+                ov.chevron.visibility = if (spec.useTwoColumnMenu) View.GONE else View.VISIBLE
+                ov.row.nextFocusLeftId = View.NO_ID
+                ov.row.nextFocusRightId = View.NO_ID
+                (ov.row.parent as? ViewGroup)?.removeView(ov.row)
+            }
+            rowsHost.removeAllViews()
+
+            if (spec.useTwoColumnMenu && optionViews.size >= 2) {
+                var idx = 0
+                while (idx < optionViews.size) {
+                    val first = optionViews[idx].row
+                    val second = optionViews.getOrNull(idx + 1)?.row
+                    val pairLine = LinearLayout(activity).apply {
+                        orientation = LinearLayout.HORIZONTAL
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = if (idx == 0) 0 else gutterPx }
                     }
-                    second.layoutParams = LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
-                        marginStart = halfGutterPx
+                    if (second != null) {
+                        first.layoutParams = LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                            marginEnd = halfGutterPx
+                        }
+                        second.layoutParams = LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                            marginStart = halfGutterPx
+                        }
+                        pairLine.addView(first)
+                        pairLine.addView(second)
+                        FocusUtils.attachVisualHorizontalRow(first, second)
+                    } else {
+                        first.layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            rowHeightPx
+                        )
+                        pairLine.addView(first)
+                        FocusUtils.attachVisualHorizontalRow(first)
                     }
-                    pairLine.addView(first)
-                    pairLine.addView(second)
-                    FocusUtils.attachVisualHorizontalRow(first, second)
-                } else {
-                    first.layoutParams = LinearLayout.LayoutParams(
+                    rowsHost.addView(pairLine)
+                    idx += 2
+                }
+            } else {
+                optionViews.forEachIndexed { idx, ov ->
+                    ov.row.layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         rowHeightPx
-                    )
-                    pairLine.addView(first)
-                    FocusUtils.attachVisualHorizontalRow(first)
+                    ).apply { topMargin = if (idx == 0) 0 else gutterPx }
+                    rowsHost.addView(ov.row)
                 }
-                rowsHost.addView(pairLine)
-                idx += 2
             }
-        } else {
-            rowViews.forEachIndexed { idx, row ->
-                row.layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    rowHeightPx
-                ).apply { topMargin = if (idx == 0) 0 else gutterPx }
-                rowsHost.addView(row)
+
+            if (dialog.isShowing) {
+                dialog.window?.let { window ->
+                    ZenDialogSpec.applyWindowBounds(
+                        context = activity,
+                        window = window,
+                        maxWidthDp = spec.maxWidthDp,
+                        contentView = root,
+                        config = config
+                    )
+                }
+                focusedRow?.post { focusedRow.requestFocus() }
             }
         }
+
+        applyLayout(config = null)
+        val unregister = ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            applyLayout(newConfig)
+        }
+        dialog.setOnDismissListener { unregister() }
 
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
@@ -368,11 +410,11 @@ internal object SourceMenuDialogs {
             ZenDialogSpec.applyWindowBounds(
                 context = activity,
                 window = window,
-                maxWidthDp = spec.maxWidthDp,
+                maxWidthDp = ZenDialogSpec.of(activity).maxWidthDp,
                 contentView = root
             )
         }
-        rowViews.firstOrNull()?.requestFocus()
+        optionViews.firstOrNull()?.row?.requestFocus()
         return dialog
     }
 
@@ -439,24 +481,17 @@ internal object SourceMenuDialogs {
         hasChanged: (String) -> Boolean,
         onValidatedSave: (String) -> Unit
     ): AlertDialog {
-        val spec = ZenDialogSpec.of(activity)
         val px: (Float) -> Int = { ZenDialogSpec.dp(activity, it) }
         val grotesk = ResourcesCompat.getFont(activity, R.font.space_grotesk)
         val unbounded = ResourcesCompat.getFont(activity, R.font.unbounded)
-        val pad = px(spec.paddingDp)
-        val controlH = px(spec.controlHeightDp)
-        val gutterPx = px(spec.gutterDp)
-        val btnMinW = px(spec.footerBtnMinWidthDp)
 
         val root = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_dialog)
-            setPadding(pad, pad, pad, pad)
         }
 
         val tvTitle = TextView(activity).apply {
             text = title
-            textSize = spec.formTitleSizeSp
             setTextColor(ContextCompat.getColor(activity, R.color.zen_gold))
             typeface = unbounded
             letterSpacing = -0.02f
@@ -469,9 +504,9 @@ internal object SourceMenuDialogs {
         }
         root.addView(tvTitle)
 
+        var tvSubtitle: TextView? = null
         if (subtitle.isNotBlank()) {
-            val tvSubtitle = TextView(activity).apply {
-                textSize = spec.subtitleSizeSp
+            tvSubtitle = TextView(activity).apply {
                 setTextColor(ContextCompat.getColor(activity, R.color.zen_text_secondary))
                 typeface = grotesk
                 maxLines = 1
@@ -487,17 +522,13 @@ internal object SourceMenuDialogs {
 
         val tvLabel = TextView(activity).apply {
             text = inputLabel
-            textSize = spec.labelSizeSp
             setTextColor(ContextCompat.getColor(activity, R.color.zen_text_primary))
             typeface = grotesk
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = px(spec.headerToContentDp)
-                bottomMargin = px(spec.labelToFieldDp)
-            }
+            )
         }
         root.addView(tvLabel)
 
@@ -508,7 +539,6 @@ internal object SourceMenuDialogs {
             hint = activity.getString(hintRes)
             setHintTextColor(ContextCompat.getColor(activity, R.color.zen_text_muted))
             setTextColor(ContextCompat.getColor(activity, R.color.zen_text_primary))
-            textSize = spec.rowLabelSizeSp
             typeface = grotesk
             setBackgroundResource(R.drawable.bg_dialog_field)
             setPadding(px(14f), 0, px(14f), 0)
@@ -516,10 +546,6 @@ internal object SourceMenuDialogs {
             isSingleLine = true
             this.inputType = inputType
             imeOptions = EditorInfo.IME_ACTION_DONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                controlH
-            )
         }
         root.addView(etInput)
 
@@ -528,26 +554,17 @@ internal object SourceMenuDialogs {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = px(spec.footerTopGapDp)
-            }
+            )
         }
         val btnCancel = Button(activity).apply {
             id = R.id.btn_portal_edit_cancel
             text = activity.getString(R.string.gemini_btn_cancel)
             setBackgroundResource(R.drawable.bg_button_secondary)
             setTextColor(ContextCompat.getColor(activity, R.color.zen_text_primary))
-            textSize = spec.buttonTextSizeSp
             isAllCaps = false
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
             isFocusable = true
-            minimumWidth = btnMinW
-            minWidth = btnMinW
             setPadding(px(16f), 0, px(16f), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                controlH
-            )
             FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
             FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
@@ -557,19 +574,10 @@ internal object SourceMenuDialogs {
             text = activity.getString(R.string.action_save)
             setBackgroundResource(R.drawable.bg_button)
             setTextColor(0xFF121212.toInt())
-            textSize = spec.buttonTextSizeSp
             isAllCaps = false
             setTypeface(grotesk, android.graphics.Typeface.BOLD)
             isFocusable = true
-            minimumWidth = btnMinW
-            minWidth = btnMinW
             setPadding(px(16f), 0, px(16f), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                controlH
-            ).apply {
-                marginStart = gutterPx
-            }
             FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
             FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
             FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
@@ -586,6 +594,57 @@ internal object SourceMenuDialogs {
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(root)
             .create()
+
+        fun applyLayout(config: Configuration?) {
+            val spec = ZenDialogSpec.of(activity, config)
+            val pad = px(spec.paddingDp)
+            val controlH = px(spec.controlHeightDp)
+            val gutterPx = px(spec.gutterDp)
+            val btnMinW = px(spec.footerBtnMinWidthDp)
+
+            root.setPadding(pad, pad, pad, pad)
+            tvTitle.textSize = spec.formTitleSizeSp
+            tvSubtitle?.textSize = spec.subtitleSizeSp
+            tvLabel.textSize = spec.labelSizeSp
+            (tvLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                topMargin = px(spec.headerToContentDp)
+                bottomMargin = px(spec.labelToFieldDp)
+            }
+            etInput.textSize = spec.rowLabelSizeSp
+            etInput.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                controlH
+            )
+            (btnRow.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(spec.footerTopGapDp)
+            btnCancel.textSize = spec.buttonTextSizeSp
+            btnCancel.minimumWidth = btnMinW
+            btnCancel.minWidth = btnMinW
+            btnCancel.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                controlH
+            )
+            btnSave.textSize = spec.buttonTextSizeSp
+            btnSave.minimumWidth = btnMinW
+            btnSave.minWidth = btnMinW
+            btnSave.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                controlH
+            ).apply {
+                marginStart = gutterPx
+            }
+            if (dialog.isShowing) {
+                dialog.window?.let { window ->
+                    ZenDialogSpec.applyWindowBounds(
+                        context = activity,
+                        window = window,
+                        maxWidthDp = spec.maxWidthDp,
+                        forFormInput = true,
+                        contentView = root,
+                        config = config
+                    )
+                }
+            }
+        }
 
         val submit = {
             val validated = transformAndValidate(etInput.text.toString())
@@ -624,13 +683,19 @@ internal object SourceMenuDialogs {
         btnCancel.setOnClickListener { dialog.dismiss() }
         btnSave.setOnClickListener { submit() }
 
+        applyLayout(config = null)
+        val unregister = ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            applyLayout(newConfig)
+        }
+        dialog.setOnDismissListener { unregister() }
+
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
             ZenDialogSpec.applyWindowBounds(
                 context = activity,
                 window = window,
-                maxWidthDp = spec.maxWidthDp,
+                maxWidthDp = ZenDialogSpec.of(activity).maxWidthDp,
                 forFormInput = true,
                 contentView = root
             )

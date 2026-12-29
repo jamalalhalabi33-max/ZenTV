@@ -32,6 +32,7 @@ class AddStalkerPortalDialog(
     private val rootView: View
     private var savedSubmitted = false
     private var dismissing = false
+    private var unregisterOrientation: (() -> Unit)? = null
 
     private val etUrl: EditText
     private val etMac: EditText
@@ -107,14 +108,33 @@ class AddStalkerPortalDialog(
         }
 
         dialog.setOnDismissListener {
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             if (!savedSubmitted) {
                 onCancelledOrDismissed?.invoke()
             }
         }
     }
 
-    private fun applySpec(root: View) {
-        val m = ZenDialogSpec.of(context)
+    internal fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        if (!dialog.isShowing || dismissing) return
+        if (hostContainer != null && rootView.parent !== hostContainer) return
+        applySpec(rootView, newConfig)
+        val m = ZenDialogSpec.of(context, newConfig)
+        dialog.window?.let { window ->
+            ZenDialogSpec.applyWindowBounds(
+                context = context,
+                window = window,
+                maxWidthDp = m.maxWidthDp,
+                forFormInput = true,
+                contentView = rootView,
+                config = newConfig
+            )
+        }
+    }
+
+    private fun applySpec(root: View, config: android.content.res.Configuration? = null) {
+        val m = ZenDialogSpec.of(context, config)
         val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
         val pad = px(m.paddingDp)
         val ctrlH = px(m.controlHeightDp)
@@ -285,7 +305,7 @@ class AddStalkerPortalDialog(
     fun getDialogForTest(): Dialog = dialog
 
     fun show() {
-        applySpec(rootView)
+        applySpec(rootView, null)
         val m = ZenDialogSpec.of(context)
         val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp)
         val maxHeight = (context.resources.displayMetrics.heightPixels * 0.90f).toInt()
@@ -309,6 +329,10 @@ class AddStalkerPortalDialog(
                 focusTarget = etUrl,
                 forward = true
             )
+            unregisterOrientation?.invoke()
+            unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+                onConfigurationChanged(newConfig)
+            }
             return
         }
         dialog.show()
@@ -321,6 +345,10 @@ class AddStalkerPortalDialog(
                 forFormInput = true,
                 contentView = rootView
             )
+        }
+        unregisterOrientation?.invoke()
+        unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+            onConfigurationChanged(newConfig)
         }
         etUrl.post { etUrl.requestFocus() }
     }

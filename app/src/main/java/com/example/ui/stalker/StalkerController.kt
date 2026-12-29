@@ -1002,6 +1002,15 @@ class StalkerController(
                     .setOnCancelListener { restorePortalUiFocus() }
                     .create()
                 if (!activity.isFinishing && !activity.isDestroyed) {
+                    val unregister = com.example.ui.dialog.ZenDialogSpec.registerActiveDialog(errDialog) { newConfig ->
+                        errDialog.window?.let { win ->
+                            val (screenW, _) = com.example.ui.dialog.ZenDialogSpec.effectiveDisplaySizePx(activity, newConfig)
+                            val dm = activity.resources.displayMetrics
+                            val targetW = minOf((440 * dm.density).toInt(), (screenW * 0.88f).toInt())
+                            win.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        }
+                    }
+                    errDialog.setOnDismissListener { unregister() }
                     errDialog.show()
                     errDialog.window?.let { win ->
                         win.setBackgroundDrawableResource(R.drawable.bg_dialog)

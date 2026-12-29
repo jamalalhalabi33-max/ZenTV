@@ -39,6 +39,7 @@ class MatchServerPickerDialog(
     private val btnCancel: Button
     private val btnSave: Button
     private var picked = false
+    private var unregisterOrientation: (() -> Unit)? = null
 
     init {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_matches_source, null)
@@ -57,17 +58,7 @@ class MatchServerPickerDialog(
         tvTitle.text = context.getString(R.string.match_server_picker_title, channelNumber)
         tvHeader.text = context.getString(R.string.match_server_picker_subtitle, servers.size)
 
-        val spec = ZenDialogSpec.of(context)
-        val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
-        val pad = px(spec.paddingDp)
-        rootView.setPadding(pad, pad, pad, pad)
-        tvTitle.textSize = spec.formTitleSizeSp
-        tvHeader.textSize = spec.labelSizeSp
-        (btnCancel.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
-            height = px(spec.controlHeightDp).coerceAtLeast(px(40f))
-            marginEnd = 0
-        }
-        btnCancel.textSize = spec.buttonTextSizeSp
+        applySpec(null)
 
         FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
         FocusUtils.applyPressFeedback(btnCancel, pressScale = 0.96f)
@@ -93,8 +84,30 @@ class MatchServerPickerDialog(
         rvServers.adapter = ServerAdapter()
 
         dialog.setOnDismissListener {
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             if (!picked) onCancelled()
         }
+    }
+
+    private fun applySpec(config: android.content.res.Configuration?) {
+        val spec = ZenDialogSpec.of(context, config)
+        val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
+        val pad = px(spec.paddingDp)
+        rootView.setPadding(pad, pad, pad, pad)
+        tvTitle.textSize = spec.formTitleSizeSp
+        tvHeader.textSize = spec.labelSizeSp
+        (btnCancel.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+            height = px(spec.controlHeightDp).coerceAtLeast(px(40f))
+            marginEnd = 0
+        }
+        btnCancel.textSize = spec.buttonTextSizeSp
+    }
+
+    internal fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        if (!dialog.isShowing) return
+        applySpec(newConfig)
+        updateWindowBounds(newConfig)
     }
 
     private fun focusServerAt(index: Int): Boolean {
@@ -109,13 +122,13 @@ class MatchServerPickerDialog(
         return true
     }
 
-    private fun updateWindowBounds() {
+    private fun updateWindowBounds(config: android.content.res.Configuration? = null) {
         val window = dialog.window ?: return
-        val spec = ZenDialogSpec.of(context)
-        val dm = context.resources.displayMetrics
-        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, spec.maxWidthDp)
+        val spec = ZenDialogSpec.of(context, config)
+        val (_, screenH) = ZenDialogSpec.effectiveDisplaySizePx(context, config)
+        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, spec.maxWidthDp, config)
         val bottomMarginPx = ZenDialogSpec.dp(context, 16f)
-        val maxHeight = ((dm.heightPixels * 0.88f).toInt() - bottomMarginPx).coerceAtLeast(1)
+        val maxHeight = ((screenH * 0.88f).toInt() - bottomMarginPx).coerceAtLeast(1)
 
         rvServers.visibility = View.GONE
         rootView.measure(
@@ -153,15 +166,20 @@ class MatchServerPickerDialog(
             window = window,
             maxWidthDp = spec.maxWidthDp,
             forFormInput = false,
-            contentView = rootView
+            contentView = rootView,
+            config = config
         )
     }
 
     fun show() {
         dialog.create()
-        updateWindowBounds()
+        updateWindowBounds(null)
         dialog.show()
         dialog.window?.let { MobileScreenHelper.applyImmersiveFullscreen(it, context) }
+        unregisterOrientation?.invoke()
+        unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+            onConfigurationChanged(newConfig)
+        }
         rvServers.post { focusServerAt(0) }
     }
 

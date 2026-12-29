@@ -6,6 +6,7 @@ import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.app.Dialog
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
@@ -39,8 +40,10 @@ import kotlin.math.sin
  * Custom built-in 4-digit PIN keypad dialog styled in ZenTV's solid Obsidian Gold menu language
  * (no blur/glass, no device soft keyboard).
  *
- * Uses a balanced two-pane layout on both Android TV and Mobile Landscape (left header/dots/Back
+ * Uses a balanced two-pane layout on both Android TV and Mobile Landscape (full-height left pane
+ * with compact top-start Back button and optically centered lock/title/subtitle/dots cluster
  * + hairline divider + right circular keypad), and a spacious vertical layout on Mobile Portrait.
+ * Live-rebuilds on mobile orientation change while preserving entered digits and prompt state.
  */
 class CategoryPinDialog(
     private val context: Context,
@@ -59,10 +62,6 @@ class CategoryPinDialog(
 
     private val dialog = Dialog(context, R.style.Theme_ZenTV_SheetDialog)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val spec = ZenDialogSpec.of(context)
-    private val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
-
-    private val useSideBySide: Boolean = spec.isTv || spec.isMobileLandscape
 
     private val grotesk: Typeface? = ResourcesCompat.getFont(context, R.font.space_grotesk)
     private val unbounded: Typeface? = ResourcesCompat.getFont(context, R.font.unbounded)
@@ -72,61 +71,124 @@ class CategoryPinDialog(
     private val dividerColor = ContextCompat.getColor(context, R.color.zen_border_subtle)
     private val dangerColor = ContextCompat.getColor(context, R.color.zen_danger)
 
-    private val rootContainer: LinearLayout
-    private val backButton: LinearLayout
-    private val backIcon: ImageView
-    private val backLabel: TextView
-    private val lockBadge: FrameLayout
-    private val tvTitle: TextView
-    private val tvSubtitle: TextView
-    private val dotsRow: LinearLayout
+    private var spec: ZenDialogSpec.Metrics = ZenDialogSpec.of(context)
+    private val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
+    private var useSideBySide: Boolean = spec.isTv || spec.isMobileLandscape
+
+    private lateinit var rootContainer: LinearLayout
+    private lateinit var infoPane: ViewGroup
+    private lateinit var backButton: FrameLayout
+    private lateinit var backVisualPill: LinearLayout
+    private lateinit var backIcon: ImageView
+    private lateinit var backLabel: TextView
+    private lateinit var lockBadge: FrameLayout
+    private lateinit var tvTitle: TextView
+    private lateinit var tvSubtitle: TextView
+    private lateinit var dotsRow: LinearLayout
     private val dotViews = ArrayList<View>(CategoryLockManager.PIN_LENGTH)
-    private val keypadGrid: LinearLayout
+    private lateinit var keypadGrid: LinearLayout
     private val digitButtons = HashMap<Int, View>(10)
-    private val backspaceButton: View
+    private lateinit var backspaceButton: View
 
     private val enteredDigits = StringBuilder(CategoryLockManager.PIN_LENGTH)
     private var firstSetPin: String? = null
     private var completed = false
     private var isErrorShowing = false
+    private var activeSubtitleText: String = categoryTitle
+    private var activeSubtitleError = false
     private var shakeAnimator: ValueAnimator? = null
     private val pendingRunnables = ArrayList<Runnable>()
+    private var unregisterOrientation: (() -> Unit)? = null
 
     init {
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        rebuildContent(config = null, preserveFocusTag = null)
+        dialog.setCancelable(true)
+        dialog.setCanceledOnTouchOutside(true)
+
+        dialog.setOnKeyListener { _, keyCode, event ->
+            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
+            when (keyCode) {
+                in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+                    appendDigit(keyCode - KeyEvent.KEYCODE_0)
+                    true
+                }
+                in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> {
+                    appendDigit(keyCode - KeyEvent.KEYCODE_NUMPAD_0)
+                    true
+                }
+                KeyEvent.KEYCODE_DEL -> {
+                    deleteDigit()
+                    true
+                }
+                else -> false
+            }
+        }
+
+        dialog.setOnDismissListener {
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
+            cleanupAnimations()
+            if (!completed) onCancelled()
+        }
+    }
+
+    private fun currentTitleText(): String = when {
+        mode == Mode.SET_NEW && firstSetPin != null -> context.getString(R.string.pin_title_confirm)
+        mode == Mode.VERIFY_OPEN -> context.getString(R.string.pin_title_enter)
+        mode == Mode.SET_NEW -> context.getString(R.string.pin_title_set)
+        else -> context.getString(R.string.pin_title_unlock)
+    }
+
+    private fun findFocusedControlTag(): String? {
+        if (!::rootContainer.isInitialized) return null
+        return rootContainer.findFocus()?.tag as? String
+    }
+
+    private fun rebuildContent(config: Configuration?, preserveFocusTag: String?) {
+        val nextSpec = ZenDialogSpec.of(context, config)
+        spec = nextSpec
+        useSideBySide = nextSpec.isTv || nextSpec.isMobileLandscape
+
         val keySizeDp = when {
-            spec.isMobileLandscape -> 50f
-            spec.isTv -> 54f
+            nextSpec.isMobileLandscape -> 50f
+            nextSpec.isTv -> 54f
             else -> 64f
         }
         val keyGapDp = when {
-            spec.isMobileLandscape -> 10f
-            spec.isTv -> 12f
+            nextSpec.isMobileLandscape -> 10f
+            nextSpec.isTv -> 12f
             else -> 14f
         }
         val dotSizeDp = when {
-            spec.isMobileLandscape -> 12f
-            spec.isTv -> 13f
+            nextSpec.isMobileLandscape -> 12f
+            nextSpec.isTv -> 13f
             else -> 13f
         }
         val dotGapDp = when {
-            spec.isMobileLandscape -> 14f
-            spec.isTv -> 16f
+            nextSpec.isMobileLandscape -> 15f
+            nextSpec.isTv -> 17f
             else -> 18f
         }
         val padH = px(if (useSideBySide) 22f else 24f)
-        val padV = px(if (spec.isMobileLandscape) 16f else 22f)
+        val padV = px(if (nextSpec.isMobileLandscape) 18f else 22f)
+
+        dotViews.clear()
+        digitButtons.clear()
 
         rootContainer = LinearLayout(context).apply {
             orientation = if (useSideBySide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER
+            isBaselineAligned = false
             setBackgroundResource(R.drawable.bg_dialog)
             setPadding(padH, padV, padH, padV)
             clipChildren = false
             clipToPadding = false
         }
 
+        // Compact sleek Obsidian Gold Back pill inside a 48dp accessible touch wrapper
         backIcon = ImageView(context).apply {
-            layoutParams = LinearLayout.LayoutParams(px(16f), px(16f))
+            layoutParams = LinearLayout.LayoutParams(px(14f), px(14f))
             setImageResource(R.drawable.ic_back)
             setColorFilter(textPrimary)
             contentDescription = null
@@ -135,29 +197,43 @@ class CategoryPinDialog(
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = px(6f) }
+            ).apply { marginStart = px(5f) }
             text = context.getString(R.string.pin_btn_back)
             setTextColor(textPrimary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (spec.isMobileLandscape) 12.5f else 13.5f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (nextSpec.isMobileLandscape) 12f else 12.5f)
             typeface = grotesk
             setTypeface(typeface, Typeface.BOLD)
+            includeFontPadding = false
         }
-
-        // Sleek Obsidian Gold pill Back button (48dp touch target, zero permanent white pill)
-        backButton = LinearLayout(context).apply {
-            id = View.generateViewId()
+        val pillHeightPx = px(if (nextSpec.isMobileLandscape) 32f else 34f)
+        backVisualPill = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            gravity = Gravity.CENTER_VERTICAL
+            isDuplicateParentStateEnabled = true
+            setPadding(px(11f), 0, px(13f), 0)
+            setBackgroundResource(R.drawable.bg_pin_back_btn)
+            tag = "pin_back_visual_pill"
+            addView(backIcon)
+            addView(backLabel)
+        }
+        backButton = FrameLayout(context).apply {
+            id = View.generateViewId()
             isFocusable = true
             isClickable = true
             minimumHeight = px(48f)
             minimumWidth = px(48f)
-            setPadding(px(14f), px(10f), px(16f), px(10f))
             contentDescription = context.getString(R.string.pin_btn_back)
             tag = "pin_back_button"
-            setBackgroundResource(R.drawable.bg_pin_back_btn)
-            addView(backIcon)
-            addView(backLabel)
+            clipChildren = false
+            clipToPadding = false
+            addView(
+                backVisualPill,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    pillHeightPx,
+                    Gravity.CENTER_VERTICAL or Gravity.START
+                )
+            )
             setOnClickListener { dialog.dismiss() }
             attachTapScale(this, pressScale = 0.94f)
             setOnFocusChangeListener { v, hasFocus ->
@@ -168,8 +244,8 @@ class CategoryPinDialog(
             }
         }
 
-        val badgeSize = px(if (spec.isMobileLandscape) 34f else 38f)
-        val badgeIconSize = px(if (spec.isMobileLandscape) 17f else 19f)
+        val badgeSize = px(if (nextSpec.isMobileLandscape) 40f else 44f)
+        val badgeIconSize = px(if (nextSpec.isMobileLandscape) 19f else 21f)
         lockBadge = FrameLayout(context).apply {
             setBackgroundResource(R.drawable.bg_settings_icon_box)
             addView(
@@ -185,31 +261,32 @@ class CategoryPinDialog(
         }
 
         tvTitle = TextView(context).apply {
-            text = initialTitle()
+            text = currentTitleText()
             setTextColor(textPrimary)
             setTextSize(
                 TypedValue.COMPLEX_UNIT_SP,
                 when {
-                    spec.isMobileLandscape -> 17.5f
-                    spec.isTv -> 19.5f
+                    nextSpec.isMobileLandscape -> 16.5f
+                    nextSpec.isTv -> 18.5f
                     else -> 19f
                 }
             )
             typeface = unbounded
             letterSpacing = -0.02f
-            gravity = if (useSideBySide) Gravity.START else Gravity.CENTER
+            setLineSpacing(0f, 1.08f)
+            gravity = Gravity.CENTER
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             tag = "pin_title"
         }
 
         tvSubtitle = TextView(context).apply {
-            text = categoryTitle
-            visibility = if (categoryTitle.isNotBlank()) View.VISIBLE else View.INVISIBLE
-            setTextColor(textSecondary)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (spec.isMobileLandscape) 12f else 13f)
+            text = activeSubtitleText
+            visibility = if (activeSubtitleText.isNotBlank()) View.VISIBLE else View.INVISIBLE
+            setTextColor(if (activeSubtitleError) dangerColor else textSecondary)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, if (nextSpec.isMobileLandscape) 12f else 13f)
             typeface = grotesk
-            gravity = if (useSideBySide) Gravity.START else Gravity.CENTER
+            gravity = Gravity.CENTER
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             tag = "pin_subtitle"
@@ -217,7 +294,7 @@ class CategoryPinDialog(
 
         dotsRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = if (useSideBySide) Gravity.START else Gravity.CENTER
+            gravity = Gravity.CENTER
             clipChildren = false
             clipToPadding = false
             tag = "pin_dots_row"
@@ -234,69 +311,136 @@ class CategoryPinDialog(
             }
         }
 
-        val infoColumn = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            clipChildren = false
-            clipToPadding = false
-            if (useSideBySide) {
-                gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                addView(backButton, LinearLayout.LayoutParams(
+        if (useSideBySide) {
+            // Full-height left pane: compact Back pinned cleanly to top-start corner,
+            // header/subtitle/dots optically centered between Back and the bottom edge.
+            val backTouchOffsetTop = -((px(48f) - pillHeightPx) / 2)
+            val frame = FrameLayout(context).apply {
+                clipChildren = false
+                clipToPadding = false
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+                tag = "pin_left_pane"
+            }
+            frame.addView(
+                backButton,
+                FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP or Gravity.START
                 ).apply {
-                    gravity = Gravity.START
-                    bottomMargin = px(if (spec.isTv) 18f else 14f)
-                })
-                addView(lockBadge, LinearLayout.LayoutParams(badgeSize, badgeSize).apply {
-                    gravity = Gravity.START
-                    bottomMargin = px(if (spec.isTv) 10f else 8f)
-                })
-                addView(tvTitle, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ))
-                addView(tvSubtitle, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = px(4f) })
-                addView(dotsRow, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = px(if (spec.isTv) 20f else 16f) })
-            } else {
+                    topMargin = backTouchOffsetTop
+                }
+            )
+
+            val centeredCluster = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
+                clipChildren = false
+                clipToPadding = false
+                setPadding(px(4f), 0, px(4f), 0)
+                tag = "pin_left_center_cluster"
+
+                addView(
+                    lockBadge,
+                    LinearLayout.LayoutParams(badgeSize, badgeSize).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        bottomMargin = px(if (nextSpec.isTv) 12f else 10f)
+                    }
+                )
+                addView(
+                    tvTitle,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+                addView(
+                    tvSubtitle,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = px(4f) }
+                )
+                addView(
+                    dotsRow,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        topMargin = px(if (nextSpec.isTv) 20f else 18f)
+                    }
+                )
+            }
+            frame.addView(
+                centeredCluster,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER
+                ).apply {
+                    // Push cluster gently below the top-start Back pill for balanced optical weight
+                    topMargin = px(if (nextSpec.isTv) 20f else 18f)
+                }
+            )
+            infoPane = frame
+        } else {
+            val backTouchOffsetTop = -((px(48f) - pillHeightPx) / 2)
+            val verticalPane = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                clipChildren = false
+                clipToPadding = false
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 )
-                addView(backButton, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    gravity = Gravity.START
-                    bottomMargin = px(10f)
-                })
-                addView(lockBadge, LinearLayout.LayoutParams(badgeSize, badgeSize).apply {
-                    gravity = Gravity.CENTER_HORIZONTAL
-                    bottomMargin = px(10f)
-                })
-                addView(tvTitle, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ))
-                addView(tvSubtitle, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = px(4f) })
-                addView(dotsRow, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    topMargin = px(18f)
-                    bottomMargin = px(22f)
-                })
+                tag = "pin_portrait_pane"
+
+                addView(
+                    backButton,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        gravity = Gravity.START
+                        topMargin = backTouchOffsetTop
+                        bottomMargin = px(4f)
+                    }
+                )
+                addView(
+                    lockBadge,
+                    LinearLayout.LayoutParams(badgeSize, badgeSize).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        bottomMargin = px(10f)
+                    }
+                )
+                addView(
+                    tvTitle,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+                addView(
+                    tvSubtitle,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = px(4f) }
+                )
+                addView(
+                    dotsRow,
+                    LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = px(18f)
+                        bottomMargin = px(22f)
+                    }
+                )
             }
+            infoPane = verticalPane
         }
 
         // Build 3x4 circular keypad
@@ -334,7 +478,7 @@ class CategoryPinDialog(
                 }
             }
             digits.forEachIndexed { colIdx, digit ->
-                val btn = buildDigitButton(digit, spec.isMobileLandscape)
+                val btn = buildDigitButton(digit, nextSpec.isMobileLandscape)
                 digitButtons[digit] = btn
                 row.addView(btn, LinearLayout.LayoutParams(keySizePx, keySizePx).apply {
                     if (colIdx > 0) marginStart = keyGapPx
@@ -359,9 +503,9 @@ class CategoryPinDialog(
             isClickable = false
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        val zeroBtn = buildDigitButton(0, spec.isMobileLandscape)
+        val zeroBtn = buildDigitButton(0, nextSpec.isMobileLandscape)
         digitButtons[0] = zeroBtn
-        backspaceButton = buildBackspaceButton(spec.isMobileLandscape)
+        backspaceButton = buildBackspaceButton(nextSpec.isMobileLandscape)
 
         bottomRow.addView(spacer, LinearLayout.LayoutParams(keySizePx, keySizePx))
         bottomRow.addView(zeroBtn, LinearLayout.LayoutParams(keySizePx, keySizePx).apply {
@@ -372,10 +516,11 @@ class CategoryPinDialog(
         })
         keypadGrid.addView(bottomRow)
 
-        rootContainer.addView(infoColumn)
+        rootContainer.addView(infoPane)
         if (useSideBySide) {
             val divider = View(context).apply {
                 setBackgroundColor(dividerColor)
+                tag = "pin_divider"
             }
             rootContainer.addView(
                 divider,
@@ -388,41 +533,51 @@ class CategoryPinDialog(
         rootContainer.addView(keypadGrid)
 
         wireDpadNavigation()
-
-        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        updateDots(animateIndex = -1, isError = isErrorShowing)
         dialog.setContentView(rootContainer)
-        dialog.setCancelable(true)
-        dialog.setCanceledOnTouchOutside(true)
 
-        dialog.setOnKeyListener { _, keyCode, event ->
-            if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
-            when (keyCode) {
-                in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
-                    appendDigit(keyCode - KeyEvent.KEYCODE_0)
-                    true
-                }
-                in KeyEvent.KEYCODE_NUMPAD_0..KeyEvent.KEYCODE_NUMPAD_9 -> {
-                    appendDigit(keyCode - KeyEvent.KEYCODE_NUMPAD_0)
-                    true
-                }
-                KeyEvent.KEYCODE_DEL -> {
-                    deleteDigit()
-                    true
-                }
-                else -> false
-            }
-        }
-
-        dialog.setOnDismissListener {
-            cleanupAnimations()
-            if (!completed) onCancelled()
+        if (preserveFocusTag != null) {
+            val restoreTarget = rootContainer.findViewWithTag<View>(preserveFocusTag)
+            restoreTarget?.post { restoreTarget.requestFocus() }
         }
     }
 
-    private fun initialTitle(): String = when (mode) {
-        Mode.VERIFY_OPEN -> context.getString(R.string.pin_title_enter)
-        Mode.SET_NEW -> context.getString(R.string.pin_title_set)
-        Mode.VERIFY_UNLOCK -> context.getString(R.string.pin_title_unlock)
+    private fun applyWindowLayout(config: Configuration?) {
+        val window = dialog.window ?: return
+        window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        window.setDimAmount(0.68f)
+        val (screenW, screenH) = ZenDialogSpec.effectiveDisplaySizePx(context, config)
+        val maxW = when {
+            spec.isTv -> 520f
+            spec.isMobileLandscape -> 496f
+            else -> 340f
+        }
+        val targetW = minOf(px(maxW), (screenW * 0.92f).toInt())
+        val maxH = (screenH * 0.90f).toInt().coerceAtLeast(1)
+        rootContainer.measure(
+            View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        )
+        val targetH = if (rootContainer.measuredHeight > maxH) maxH else WindowManager.LayoutParams.WRAP_CONTENT
+        window.setLayout(targetW, targetH)
+        window.setGravity(Gravity.CENTER)
+        MobileScreenHelper.applyImmersiveFullscreen(window, context)
+    }
+
+    internal fun onConfigurationChanged(newConfig: Configuration) {
+        if (!dialog.isShowing) return
+        val nextSpec = ZenDialogSpec.of(context, newConfig)
+        val nextSideBySide = nextSpec.isTv || nextSpec.isMobileLandscape
+        if (nextSideBySide != useSideBySide ||
+            nextSpec.isMobileLandscape != spec.isMobileLandscape ||
+            nextSpec.isPortrait != spec.isPortrait
+        ) {
+            val focusTag = findFocusedControlTag()
+            shakeAnimator?.cancel()
+            shakeAnimator = null
+            rebuildContent(config = newConfig, preserveFocusTag = focusTag)
+        }
+        applyWindowLayout(newConfig)
     }
 
     private fun buildDigitButton(digit: Int, compact: Boolean): View {
@@ -650,6 +805,8 @@ class CategoryPinDialog(
                 if (first == null) {
                     firstSetPin = pin
                     enteredDigits.clear()
+                    activeSubtitleText = categoryTitle
+                    activeSubtitleError = false
                     tvTitle.text = context.getString(R.string.pin_title_confirm)
                     tvSubtitle.text = categoryTitle
                     tvSubtitle.setTextColor(textSecondary)
@@ -678,8 +835,11 @@ class CategoryPinDialog(
 
     private fun triggerWrongPinFeedback(errorTextRes: Int) {
         isErrorShowing = true
+        val msg = context.getString(errorTextRes)
+        activeSubtitleText = msg
+        activeSubtitleError = true
         rootContainer.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-        tvSubtitle.text = context.getString(errorTextRes)
+        tvSubtitle.text = msg
         tvSubtitle.setTextColor(dangerColor)
         tvSubtitle.visibility = View.VISIBLE
         updateDots(animateIndex = -1, isError = true)
@@ -727,6 +887,8 @@ class CategoryPinDialog(
         shakeAnimator = null
         dotsRow.translationX = 0f
         isErrorShowing = false
+        activeSubtitleText = categoryTitle
+        activeSubtitleError = false
         enteredDigits.clear()
         updateDots(animateIndex = -1, isError = false)
         tvSubtitle.text = categoryTitle
@@ -796,28 +958,12 @@ class CategoryPinDialog(
 
     fun show() {
         dialog.create()
-        val window = dialog.window
-        if (window != null) {
-            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            window.setDimAmount(0.68f)
-            val dm = context.resources.displayMetrics
-            val maxW = when {
-                spec.isTv -> 520f
-                spec.isMobileLandscape -> 480f
-                else -> 340f
-            }
-            val targetW = minOf(px(maxW), (dm.widthPixels * 0.92f).toInt())
-            val maxH = (dm.heightPixels * 0.90f).toInt().coerceAtLeast(1)
-            rootContainer.measure(
-                View.MeasureSpec.makeMeasureSpec(targetW, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
-            )
-            val targetH = if (rootContainer.measuredHeight > maxH) maxH else WindowManager.LayoutParams.WRAP_CONTENT
-            window.setLayout(targetW, targetH)
-            window.setGravity(Gravity.CENTER)
-        }
+        applyWindowLayout(config = null)
         dialog.show()
         dialog.window?.let { MobileScreenHelper.applyImmersiveFullscreen(it, context) }
+        unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+            onConfigurationChanged(newConfig)
+        }
         digitButtons[1]?.post {
             if (spec.isTv) digitButtons[1]?.requestFocus()
         }
@@ -826,6 +972,12 @@ class CategoryPinDialog(
     fun isShowing(): Boolean = dialog.isShowing
 
     fun getDialogForTest(): Dialog = dialog
+
+    fun getRootContainerForTest(): LinearLayout = rootContainer
+
+    fun getInfoPaneForTest(): ViewGroup = infoPane
+
+    fun getBackVisualPillForTest(): View = backVisualPill
 
     fun getEnteredLengthForTest(): Int = enteredDigits.length
 

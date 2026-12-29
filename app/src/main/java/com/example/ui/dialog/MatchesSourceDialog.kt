@@ -74,6 +74,7 @@ class MatchesSourceDialog(
     }
     private val optionAdapter: CategoryOptionAdapter
     private var saved = false
+    private var unregisterOrientation: (() -> Unit)? = null
 
     init {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_matches_source, null)
@@ -176,14 +177,22 @@ class MatchesSourceDialog(
         btnSave.nextFocusDownId = R.id.btn_matches_source_save
 
         dialog.setOnDismissListener {
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             if (!saved) onCancelled()
         }
 
         renderContentState()
     }
 
-    private fun applySpec() {
-        val m = ZenDialogSpec.of(context)
+    internal fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        if (!dialog.isShowing) return
+        applySpec(newConfig)
+        updateDialogWindowBounds(newConfig)
+    }
+
+    private fun applySpec(config: android.content.res.Configuration? = null) {
+        val m = ZenDialogSpec.of(context, config)
         val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
         val pad = px(m.paddingDp)
         val ctrlH = px(m.controlHeightDp).coerceAtLeast(px(40f))
@@ -235,13 +244,13 @@ class MatchesSourceDialog(
         }
     }
 
-    private fun updateDialogWindowBounds() {
+    private fun updateDialogWindowBounds(config: android.content.res.Configuration? = null) {
         val window = dialog.window ?: return
-        val m = ZenDialogSpec.of(context)
-        val dm = context.resources.displayMetrics
-        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp)
+        val m = ZenDialogSpec.of(context, config)
+        val (_, screenH) = ZenDialogSpec.effectiveDisplaySizePx(context, config)
+        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp, config)
         val bottomMarginPx = ZenDialogSpec.dp(context, 16f)
-        val maxHeight = ((dm.heightPixels * 0.88f).toInt() - bottomMarginPx).coerceAtLeast(1)
+        val maxHeight = ((screenH * 0.88f).toInt() - bottomMarginPx).coerceAtLeast(1)
 
         if (favoriteCategories.isNotEmpty()) {
             rvBeinCategories.visibility = View.GONE
@@ -283,7 +292,8 @@ class MatchesSourceDialog(
             window = window,
             maxWidthDp = m.maxWidthDp,
             forFormInput = false,
-            contentView = rootView
+            contentView = rootView,
+            config = config
         )
     }
 
@@ -320,9 +330,13 @@ class MatchesSourceDialog(
 
     fun show(focusCategoriesImmediately: Boolean = true) {
         dialog.create()
-        updateDialogWindowBounds()
+        updateDialogWindowBounds(null)
         dialog.show()
         dialog.window?.let { com.example.ui.util.MobileScreenHelper.applyImmersiveFullscreen(it, context) }
+        unregisterOrientation?.invoke()
+        unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+            onConfigurationChanged(newConfig)
+        }
         if (focusCategoriesImmediately && favoriteCategories.isNotEmpty()) {
             rvBeinCategories.post { focusCategoryAt(selectedOrFirstCategoryIndex()) }
         } else if (btnSave.visibility == View.VISIBLE) {

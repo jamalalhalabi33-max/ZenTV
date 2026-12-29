@@ -38,6 +38,7 @@ class StarterTabPickerDialog(
     private val footerRow: View
     private val btnCancel: Button
     private var isPortraitStacked = false
+    private var unregisterOrientation: (() -> Unit)? = null
 
     init {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_starter_tab_picker, null)
@@ -199,12 +200,23 @@ class StarterTabPickerDialog(
         }
 
         dialog.setOnDismissListener {
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             if (!chosen) onCancelled()
         }
     }
 
-    private fun applySpec() {
-        val spec = ZenDialogSpec.of(context)
+    internal fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        if (!dialog.isShowing) return
+        val focused = rootView.findFocus()
+        applySpec(newConfig)
+        wireFocusOrderForCurrentLayout(rootView)
+        prepareWindowBeforeShow(newConfig)
+        focused?.post { focused.requestFocus() }
+    }
+
+    private fun applySpec(config: android.content.res.Configuration? = null) {
+        val spec = ZenDialogSpec.of(context, config)
         val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
         val pad = px(spec.paddingDp)
         val gutter = px(spec.gutterDp)
@@ -353,13 +365,13 @@ class StarterTabPickerDialog(
         right.nextFocusRightId = right.id
     }
 
-    private fun prepareWindowBeforeShow() {
-        val spec = ZenDialogSpec.of(context)
-        val dm = context.resources.displayMetrics
+    private fun prepareWindowBeforeShow(config: android.content.res.Configuration? = null) {
+        val spec = ZenDialogSpec.of(context, config)
+        val (_, screenH) = ZenDialogSpec.effectiveDisplaySizePx(context, config)
         val bottomMarginPx = ZenDialogSpec.dp(context, 16f)
-        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, spec.maxWidthDp)
-        val maxHeight = ((dm.heightPixels * 0.88f).toInt() - bottomMarginPx).coerceAtLeast(1)
-        val cfgDir = context.resources.configuration.layoutDirection
+        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, spec.maxWidthDp, config)
+        val maxHeight = ((screenH * 0.88f).toInt() - bottomMarginPx).coerceAtLeast(1)
+        val cfgDir = (config ?: context.resources.configuration).layoutDirection
 
         dialog.window?.let { window ->
             window.decorView.layoutDirection = cfgDir
@@ -392,9 +404,13 @@ class StarterTabPickerDialog(
     fun show() {
         // Configure exact final size and bottom position before show() so frame 0 glides smoothly with zero jump.
         dialog.create()
-        prepareWindowBeforeShow()
+        prepareWindowBeforeShow(null)
         dialog.show()
         dialog.window?.let { MobileScreenHelper.applyImmersiveFullscreen(it, context) }
+        unregisterOrientation?.invoke()
+        unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+            onConfigurationChanged(newConfig)
+        }
         val initialFocus = when (currentTab) {
             StarterTab.HOME -> cardHome
             StarterTab.MATCHES -> cardMatches

@@ -60,6 +60,7 @@ class FilePickerDialog(
     private val rootView: View
     private var dismissing = false
     private var activeInHost = false
+    private var unregisterOrientation: (() -> Unit)? = null
     private var currentDir: File
     private val adapter = FilePickerAdapter { file ->
         if (file.isDirectory) {
@@ -68,6 +69,8 @@ class FilePickerDialog(
             if (dismissing) return@FilePickerAdapter
             dismissing = true
             activeInHost = false
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             dialog.setOnKeyListener(null)
             ZenMotion.dismissDialogSmooth(dialog) {
                 onFileSelected(file)
@@ -152,6 +155,8 @@ class FilePickerDialog(
         if (dismissing) return
         dismissing = true
         activeInHost = false
+        unregisterOrientation?.invoke()
+        unregisterOrientation = null
         dialog.setOnKeyListener(null)
         val callback = onCancelled
         if (callback != null && hostContainer != null && dialog.isShowing) {
@@ -162,6 +167,28 @@ class FilePickerDialog(
             }
         } else {
             ZenMotion.dismissDialogSmooth(dialog)
+        }
+    }
+
+    private fun applySpecAndBounds(config: android.content.res.Configuration? = null): Pair<Int, Int> {
+        val m = ZenDialogSpec.of(context, config)
+        val pad = ZenDialogSpec.dp(context, m.paddingDp)
+        rootView.setPadding(pad, pad, pad, pad)
+        rootView.findViewById<TextView>(R.id.tv_file_picker_title)?.textSize = m.formTitleSizeSp
+        val (_, screenH) = ZenDialogSpec.effectiveDisplaySizePx(context, config)
+        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp, config)
+        val desiredH = ZenDialogSpec.dp(context, if (m.isMobileLandscape) 310f else 420f)
+        val targetHeight = minOf(desiredH, (screenH * 0.85f).toInt())
+        return targetWidth to targetHeight
+    }
+
+    internal fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        if (!dialog.isShowing || dismissing || !activeInHost) return
+        if (hostContainer != null && rootView.parent !== hostContainer) return
+        val (targetWidth, targetHeight) = applySpecAndBounds(newConfig)
+        dialog.window?.let { window ->
+            MobileScreenHelper.applyImmersiveFullscreen(window, context)
+            window.setLayout(targetWidth, targetHeight)
         }
     }
 
@@ -176,11 +203,7 @@ class FilePickerDialog(
                 )
             }
         }
-        val m = ZenDialogSpec.of(context)
-        val dm = context.resources.displayMetrics
-        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp)
-        val desiredH = ZenDialogSpec.dp(context, if (m.isMobileLandscape) 310f else 420f)
-        val targetHeight = minOf(desiredH, (dm.heightPixels * 0.85f).toInt())
+        val (targetWidth, targetHeight) = applySpecAndBounds(null)
 
         activeInHost = true
         if (onCancelled != null) {
@@ -210,6 +233,10 @@ class FilePickerDialog(
                 focusTarget = rvFiles,
                 forward = true
             )
+            unregisterOrientation?.invoke()
+            unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+                onConfigurationChanged(newConfig)
+            }
             return
         }
         dialog.show()
@@ -217,6 +244,10 @@ class FilePickerDialog(
         dialog.window?.let { window ->
             MobileScreenHelper.applyImmersiveFullscreen(window, context)
             window.setLayout(targetWidth, targetHeight)
+        }
+        unregisterOrientation?.invoke()
+        unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+            onConfigurationChanged(newConfig)
         }
         navigateTo(currentDir)
     }

@@ -27,6 +27,7 @@ class AddSourceTypeDialog(
     private val btnM3u: View
     private val btnStalker: View
     private var transitioning = false
+    private var unregisterOrientation: (() -> Unit)? = null
 
     init {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_add_source_type, hostContainer, false)
@@ -56,21 +57,27 @@ class AddSourceTypeDialog(
             if (transitioning) return@setOnClickListener
             transitioning = true
             chosen = true
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             onSelectM3u(dialog, hostContainer)
         }
         btnStalker.setOnClickListener {
             if (transitioning) return@setOnClickListener
             transitioning = true
             chosen = true
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             onSelectStalker(dialog, hostContainer)
         }
         dialog.setOnDismissListener {
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             if (!chosen) onCancelled()
         }
     }
 
-    private fun applySpec() {
-        val m = ZenDialogSpec.of(context)
+    private fun applySpec(config: android.content.res.Configuration? = null) {
+        val m = ZenDialogSpec.of(context, config)
         val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
         val pad = px(m.paddingDp)
         val gutter = px(m.gutterDp)
@@ -131,8 +138,26 @@ class AddSourceTypeDialog(
         }
     }
 
+    internal fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        if (!dialog.isShowing || transitioning || rootView.parent !== hostContainer) return
+        val focused = hostContainer.findFocus()
+        applySpec(newConfig)
+        val m = ZenDialogSpec.of(context, newConfig)
+        dialog.window?.let { window ->
+            ZenDialogSpec.applyWindowBounds(
+                context = context,
+                window = window,
+                maxWidthDp = m.maxWidthDp,
+                forFormInput = false,
+                contentView = hostContainer,
+                config = newConfig
+            )
+        }
+        focused?.post { focused.requestFocus() }
+    }
+
     fun show() {
-        applySpec()
+        applySpec(null)
         val m = ZenDialogSpec.of(context)
         dialog.show()
         ZenMotion.applyDialogEntrance(dialog)
@@ -144,6 +169,9 @@ class AddSourceTypeDialog(
                 forFormInput = false,
                 contentView = hostContainer
             )
+        }
+        unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+            onConfigurationChanged(newConfig)
         }
         btnM3u.post { btnM3u.requestFocus() }
     }

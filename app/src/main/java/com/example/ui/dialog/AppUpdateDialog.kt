@@ -61,6 +61,7 @@ class AppUpdateDialog(
     private var readyApkFile: File? = AppUpdateStorage.findVerifiedReadyApk(context, updateInfo)
     private var currentState: ChunkedApkDownloader.ProgressState = initialState()
     private var isDismissed = false
+    private var unregisterOrientation: (() -> Unit)? = null
 
     private val primaryColor = ContextCompat.getColor(context, R.color.zen_text_primary)
     private val secondaryColor = ContextCompat.getColor(context, R.color.zen_text_secondary)
@@ -118,6 +119,8 @@ class AppUpdateDialog(
         renderState(currentState)
 
         dialog.setOnDismissListener {
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             isDismissed = true
             if (currentState.status == ChunkedApkDownloader.Status.DOWNLOADING ||
                 currentState.status == ChunkedApkDownloader.Status.PREPARING
@@ -290,8 +293,15 @@ class AppUpdateDialog(
         }
     }
 
-    private fun applySpec() {
-        val spec = ZenDialogSpec.of(context)
+    internal fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        if (!dialog.isShowing || isDismissed) return
+        applySpec(newConfig)
+        prepareWindowBeforeShow(newConfig)
+        dialog.window?.let { MobileScreenHelper.applyImmersiveFullscreen(it, context) }
+    }
+
+    private fun applySpec(config: android.content.res.Configuration? = null) {
+        val spec = ZenDialogSpec.of(context, config)
         val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
         val pad = px(spec.paddingDp)
         val ctrlH = px(maxOf(spec.controlHeightDp, 48f))
@@ -367,13 +377,13 @@ class AppUpdateDialog(
         btnPrimary.setOnKeyListener(keyGuard)
     }
 
-    private fun prepareWindowBeforeShow() {
-        val spec = ZenDialogSpec.of(context)
-        val dm = context.resources.displayMetrics
+    private fun prepareWindowBeforeShow(config: android.content.res.Configuration? = null) {
+        val spec = ZenDialogSpec.of(context, config)
+        val (_, screenH) = ZenDialogSpec.effectiveDisplaySizePx(context, config)
         val bottomMarginPx = ZenDialogSpec.dp(context, 16f)
-        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, spec.maxWidthDp)
-        val maxHeight = ((dm.heightPixels * 0.88f).toInt() - bottomMarginPx).coerceAtLeast(1)
-        val cfgDir = context.resources.configuration.layoutDirection
+        val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, spec.maxWidthDp, config)
+        val maxHeight = ((screenH * 0.88f).toInt() - bottomMarginPx).coerceAtLeast(1)
+        val cfgDir = (config ?: context.resources.configuration).layoutDirection
 
         dialog.window?.let { window ->
             window.decorView.layoutDirection = cfgDir
@@ -407,9 +417,13 @@ class AppUpdateDialog(
 
     fun show() {
         dialog.create()
-        prepareWindowBeforeShow()
+        prepareWindowBeforeShow(null)
         dialog.show()
         dialog.window?.let { MobileScreenHelper.applyImmersiveFullscreen(it, context) }
+        unregisterOrientation?.invoke()
+        unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+            onConfigurationChanged(newConfig)
+        }
         btnPrimary.post { btnPrimary.requestFocus() }
     }
 }

@@ -106,140 +106,169 @@ internal object FavoriteMenuDialogs {
             tvLockLabel?.setText(if (isCategoryLocked) R.string.fav_opt_unlock_category else R.string.fav_opt_lock_category)
         }
 
-        val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
         val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
-        val orderedRows = listOfNotNull(btnImage, btnRename, btnCopyLink, btnChangeUrl, btnColor, btnMove, btnLock, btnRemove)
-        val visibleRows = orderedRows.filter { it.visibility == View.VISIBLE }
         val rowsHost = view.findViewById<android.widget.LinearLayout>(R.id.ll_fav_options_rows)
-
-        val pad = px(spec.paddingDp)
-        view.setPadding(pad, pad, pad, pad)
-        tvTitle.textSize = spec.formTitleSizeSp
-        tvTitle.maxLines = 1
-        tvTitle.ellipsize = android.text.TextUtils.TruncateAt.END
-        tvTitle.letterSpacing = -0.02f
-        tvSubtitle.textSize = spec.subtitleSizeSp
-        tvSubtitle.maxLines = 1
-        tvSubtitle.ellipsize = android.text.TextUtils.TruncateAt.END
-        (tvSubtitle.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(2f)
-        (view.findViewById<View>(R.id.sv_fav_options_list)?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(spec.headerToContentDp)
-        // Remove Cancel row cleanly (tap outside or press Back to dismiss)
-        (btnCancel.parent as? View)?.visibility = View.GONE
-
-        val iconResByRow = mapOf(
-            btnImage to R.drawable.ic_image_edit,
-            btnRename to R.drawable.ic_fav_rename,
-            btnCopyLink to R.drawable.ic_copy_link,
-            btnChangeUrl to R.drawable.ic_change_url,
-            btnColor to R.drawable.ic_palette,
-            btnMove to R.drawable.ic_move_category,
-            btnLock to (if (isCategoryLocked) R.drawable.ic_lock_open else R.drawable.ic_lock),
-            btnRemove to R.drawable.ic_delete
+        val orderedRows = listOfNotNull(
+            btnImage,
+            btnRename,
+            btnCopyLink,
+            btnColor,
+            btnMove,
+            btnChangeUrl,
+            btnLock,
+            btnRemove
         )
-
-        val rowHeightPx = px(spec.controlHeightDp)
-        val chipSizePx = px(spec.iconChipSizeDp)
-        val chipInsetPx = px(spec.iconChipInsetDp)
-        val chipPadPx = px(spec.iconChipPadDp)
-        val gutterPx = px(spec.gutterDp)
-        val halfGutterPx = gutterPx / 2
-
-        val styleOptionRow: (View) -> Unit = { row ->
-            row.minimumHeight = rowHeightPx
-            row.setPadding(chipInsetPx, chipInsetPx, px(if (spec.useTwoColumnMenu) 10f else 12f), chipInsetPx)
-            com.example.ui.util.FocusUtils.applyFocusHighlight(row, scale = 1.0f, elevationDp = 0f)
-            com.example.ui.util.FocusUtils.applyPressFeedback(row, pressScale = 0.97f)
-            com.example.ui.util.FocusUtils.applyDpadPressFeedback(row, pressFactor = 0.97f)
-            val vg = row as? ViewGroup
-            if (vg != null && vg.childCount > 0) {
-                val iconBox = vg.getChildAt(0) as? ViewGroup
-                iconBox?.let { box ->
-                    (box.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
-                        width = chipSizePx
-                        height = chipSizePx
-                    }
-                    box.setPadding(chipPadPx, chipPadPx, chipPadPx, chipPadPx)
-                    val iv = box.getChildAt(0) as? ImageView
-                    val iconScale = com.example.ui.dialog.ZenDialogSpec.opticalIconScale(iconResByRow[row] ?: 0)
-                    iv?.scaleX = iconScale
-                    iv?.scaleY = iconScale
-                }
-                if (vg.childCount > 1) {
-                    (vg.getChildAt(1) as? TextView)?.apply {
-                        textSize = spec.rowLabelSizeSp
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                        (layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
-                            marginStart = px(if (spec.isMobileLandscape) 9f else 11f)
-                            marginEnd = px(if (spec.useTwoColumnMenu) 2f else 8f)
-                        }
-                    }
-                }
-                if (vg.childCount > 2) {
-                    vg.getChildAt(2).visibility = if (spec.useTwoColumnMenu) View.GONE else View.VISIBLE
-                }
-            }
-        }
-
-        if (rowsHost != null && spec.useTwoColumnMenu && visibleRows.size >= 2) {
-            rowsHost.removeAllViews()
-            var idx = 0
-            while (idx < visibleRows.size) {
-                val first = visibleRows[idx]
-                val second = if (idx + 1 < visibleRows.size) visibleRows[idx + 1] else null
-                (first.parent as? ViewGroup)?.removeView(first)
-                (second?.parent as? ViewGroup)?.removeView(second)
-
-                val pairLine = android.widget.LinearLayout(activity).apply {
-                    orientation = android.widget.LinearLayout.HORIZONTAL
-                    layoutParams = android.widget.LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = if (idx == 0) 0 else gutterPx }
-                }
-
-                styleOptionRow(first)
-                if (second != null) {
-                    styleOptionRow(second)
-                    first.layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
-                        marginEnd = halfGutterPx
-                    }
-                    second.layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
-                        marginStart = halfGutterPx
-                    }
-                    pairLine.addView(first)
-                    pairLine.addView(second)
-                    com.example.ui.util.FocusUtils.attachVisualHorizontalRow(first, second)
-                } else {
-                    first.layoutParams = android.widget.LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        rowHeightPx
-                    )
-                    pairLine.addView(first)
-                    com.example.ui.util.FocusUtils.attachVisualHorizontalRow(first)
-                }
-                rowsHost.addView(pairLine)
-                idx += 2
-            }
-        } else {
-            var seenVisible = false
-            for (row in orderedRows) {
-                if (row.visibility == View.VISIBLE) {
-                    styleOptionRow(row)
-                    val lp = row.layoutParams as? ViewGroup.MarginLayoutParams
-                    if (lp != null) {
-                        lp.height = rowHeightPx
-                        lp.topMargin = if (seenVisible) gutterPx else 0
-                        row.layoutParams = lp
-                    }
-                    seenVisible = true
-                }
-            }
+        val visibleRows = orderedRows.filter { it.visibility == View.VISIBLE }
+        val iconResByRow = buildMap<View, Int> {
+            put(btnImage, R.drawable.ic_image_edit)
+            put(btnRename, R.drawable.ic_fav_rename)
+            if (btnCopyLink != null) put(btnCopyLink, R.drawable.ic_copy_link)
+            put(btnColor, R.drawable.ic_palette)
+            put(btnMove, R.drawable.ic_move_category)
+            if (btnChangeUrl != null) put(btnChangeUrl, R.drawable.ic_change_url)
+            if (btnLock != null) put(btnLock, if (isCategoryLocked) R.drawable.ic_lock_open else R.drawable.ic_lock)
+            put(btnRemove, R.drawable.ic_delete)
         }
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(view)
             .create()
+
+        val svList = view.findViewById<View>(R.id.sv_fav_options_list)
+        val applyOptionsLayout: (android.content.res.Configuration?) -> Unit = { config ->
+            val spec = com.example.ui.dialog.ZenDialogSpec.of(activity, config)
+            val focusedRow = visibleRows.firstOrNull { it.hasFocus() }
+            val pad = px(spec.paddingDp)
+            view.setPadding(pad, pad, pad, pad)
+            tvTitle.textSize = spec.formTitleSizeSp
+            tvTitle.maxLines = 1
+            tvTitle.ellipsize = android.text.TextUtils.TruncateAt.END
+            tvTitle.letterSpacing = -0.02f
+            tvSubtitle.textSize = spec.subtitleSizeSp
+            tvSubtitle.maxLines = 1
+            tvSubtitle.ellipsize = android.text.TextUtils.TruncateAt.END
+            (tvSubtitle.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(2f)
+            (svList?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(spec.headerToContentDp)
+            (btnCancel.parent as? View)?.visibility = View.GONE
+
+            val rowHeightPx = px(spec.controlHeightDp)
+            val chipSizePx = px(spec.iconChipSizeDp)
+            val chipInsetPx = px(spec.iconChipInsetDp)
+            val chipPadPx = px(spec.iconChipPadDp)
+            val gutterPx = px(spec.gutterDp)
+            val halfGutterPx = gutterPx / 2
+
+            val styleOptionRow: (View) -> Unit = { row ->
+                row.minimumHeight = rowHeightPx
+                row.setPadding(chipInsetPx, chipInsetPx, px(if (spec.useTwoColumnMenu) 10f else 12f), chipInsetPx)
+                row.nextFocusLeftId = View.NO_ID
+                row.nextFocusRightId = View.NO_ID
+                com.example.ui.util.FocusUtils.applyFocusHighlight(row, scale = 1.0f, elevationDp = 0f)
+                com.example.ui.util.FocusUtils.applyPressFeedback(row, pressScale = 0.97f)
+                com.example.ui.util.FocusUtils.applyDpadPressFeedback(row, pressFactor = 0.97f)
+                val vg = row as? ViewGroup
+                if (vg != null && vg.childCount > 0) {
+                    val iconBox = vg.getChildAt(0) as? ViewGroup
+                    iconBox?.let { box ->
+                        (box.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                            width = chipSizePx
+                            height = chipSizePx
+                        }
+                        box.setPadding(chipPadPx, chipPadPx, chipPadPx, chipPadPx)
+                        val iv = box.getChildAt(0) as? ImageView
+                        val iconScale = com.example.ui.dialog.ZenDialogSpec.opticalIconScale(iconResByRow[row] ?: 0)
+                        iv?.scaleX = iconScale
+                        iv?.scaleY = iconScale
+                    }
+                    if (vg.childCount > 1) {
+                        (vg.getChildAt(1) as? TextView)?.apply {
+                            textSize = spec.rowLabelSizeSp
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            (layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                                marginStart = px(if (spec.isMobileLandscape) 9f else 11f)
+                                marginEnd = px(if (spec.useTwoColumnMenu) 2f else 8f)
+                            }
+                        }
+                    }
+                    if (vg.childCount > 2) {
+                        vg.getChildAt(2).visibility = if (spec.useTwoColumnMenu) View.GONE else View.VISIBLE
+                    }
+                }
+            }
+
+            if (rowsHost != null) {
+                for (row in orderedRows) {
+                    (row.parent as? ViewGroup)?.removeView(row)
+                }
+                rowsHost.removeAllViews()
+                if (spec.useTwoColumnMenu && visibleRows.size >= 2) {
+                    var idx = 0
+                    while (idx < visibleRows.size) {
+                        val first = visibleRows[idx]
+                        val second = if (idx + 1 < visibleRows.size) visibleRows[idx + 1] else null
+                        val pairLine = android.widget.LinearLayout(activity).apply {
+                            orientation = android.widget.LinearLayout.HORIZONTAL
+                            layoutParams = android.widget.LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT
+                            ).apply { topMargin = if (idx == 0) 0 else gutterPx }
+                        }
+                        styleOptionRow(first)
+                        if (second != null) {
+                            styleOptionRow(second)
+                            first.layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                                marginEnd = halfGutterPx
+                            }
+                            second.layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                                marginStart = halfGutterPx
+                            }
+                            pairLine.addView(first)
+                            pairLine.addView(second)
+                            com.example.ui.util.FocusUtils.attachVisualHorizontalRow(first, second)
+                        } else {
+                            first.layoutParams = android.widget.LinearLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                rowHeightPx
+                            )
+                            pairLine.addView(first)
+                            com.example.ui.util.FocusUtils.attachVisualHorizontalRow(first)
+                        }
+                        rowsHost.addView(pairLine)
+                        idx += 2
+                    }
+                } else {
+                    visibleRows.forEachIndexed { idx, row ->
+                        styleOptionRow(row)
+                        row.layoutParams = android.widget.LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            rowHeightPx
+                        ).apply { topMargin = if (idx == 0) 0 else gutterPx }
+                        rowsHost.addView(row)
+                    }
+                }
+            }
+
+            if (dialog.isShowing) {
+                dialog.window?.let { window ->
+                    com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
+                        context = activity,
+                        window = window,
+                        maxWidthDp = spec.maxWidthDp,
+                        forFormInput = false,
+                        contentView = view,
+                        config = config
+                    )
+                }
+                focusedRow?.post { focusedRow.requestFocus() }
+            }
+        }
+
+        applyOptionsLayout(null)
+        val unregister = com.example.ui.dialog.ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            applyOptionsLayout(newConfig)
+        }
+        dialog.setOnDismissListener { unregister() }
 
         btnImage.setOnClickListener {
             dialog.dismiss()
@@ -279,7 +308,7 @@ internal object FavoriteMenuDialogs {
         styleDialogWindow(
             activity = activity,
             dialog = dialog,
-            maxWidthDp = spec.maxWidthDp.toInt(),
+            maxWidthDp = com.example.ui.dialog.ZenDialogSpec.of(activity).maxWidthDp.toInt(),
             contentView = view
         )
         if (visibleRows.isNotEmpty()) {
@@ -294,12 +323,7 @@ internal object FavoriteMenuDialogs {
         onColorSelected: (String?) -> Unit
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
-        val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
         val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
-        val pad = px(spec.paddingDp)
-        val gutterPx = px(spec.gutterDp)
-        val halfGutterPx = gutterPx / 2
-        val rowHeightPx = px(spec.controlHeightDp)
         val currentPreset = FavoriteCategoryPalette.resolve(currentColorKey)
 
         val grotesk = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk)
@@ -311,299 +335,351 @@ internal object FavoriteMenuDialogs {
         val root = android.widget.LinearLayout(activity).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_dialog)
-            setPadding(pad, pad, pad, pad)
-        }
-
-        val tvTitle = TextView(activity).apply {
-            text = activity.getString(R.string.fav_color_dialog_title)
-            setTextColor(goldColor)
-            textSize = spec.formTitleSizeSp
-            letterSpacing = -0.02f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            typeface = unbounded
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        val tvSub = TextView(activity).apply {
-            textSize = spec.subtitleSizeSp
-            setTextColor(secondaryColor)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setTypeface(grotesk)
-            com.example.ui.util.ArabicTypography.setText(this, categoryName, bold = false)
-            visibility = if (categoryName.isBlank()) View.GONE else View.VISIBLE
-        }
-
-        if (spec.useTwoColumnMenu) {
-            val headerRow = android.widget.LinearLayout(activity).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            }
-            tvTitle.layoutParams = android.widget.LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                1f
-            )
-            tvSub.layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = px(12f)
-            }
-            tvSub.maxWidth = px(180f)
-            headerRow.addView(tvTitle)
-            headerRow.addView(tvSub)
-            root.addView(headerRow)
-        } else {
-            root.addView(tvTitle)
-            if (categoryName.isNotBlank()) {
-                tvSub.setPadding(0, px(2f), 0, 0)
-                root.addView(tvSub)
-            }
         }
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(root)
             .create()
 
-        fun makeActionPill(
-            badgeText: String,
-            labelText: String,
-            preset: FavoriteCategoryPalette.CategoryColorPreset,
-            labelColor: Int,
-            isSelectedNow: Boolean,
-            onClick: () -> Unit
-        ): android.widget.LinearLayout {
-            val pill = android.widget.LinearLayout(activity).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                isFocusable = true
-                isClickable = true
-                isSelected = isSelectedNow
-                background = FavoriteCategoryPalette.createSwatchBackground(activity, preset)
-                val horizPad = px(if (spec.isMobileLandscape) 10f else 12f)
-                setPadding(horizPad, 0, horizPad, 0)
-                com.example.ui.util.FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
-                com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.97f)
-                com.example.ui.util.FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.97f)
-            }
-            val badgeSizePx = px(spec.iconChipSizeDp)
-            val badge = TextView(activity).apply {
-                text = badgeText
-                textSize = if (spec.isMobileLandscape) 11f else 12f
-                gravity = android.view.Gravity.CENTER
-                includeFontPadding = false
-                setTextColor(preset.titleTextColor)
-                setTypeface(grotesk, android.graphics.Typeface.BOLD)
-                background = FavoriteCategoryPalette.createBadgeBackground(activity, preset)
-                layoutParams = android.widget.LinearLayout.LayoutParams(badgeSizePx, badgeSizePx)
-            }
-            val label = TextView(activity).apply {
-                text = labelText
-                textSize = spec.rowLabelSizeSp
+        var currentFocusKey: String? = when {
+            currentPreset.isDefault -> "__default__"
+            currentPreset.isCustomHex -> "__hex__"
+            else -> currentPreset.key
+        }
+
+        val customPresets = FavoriteCategoryPalette.CUSTOM_PRESETS
+        var firstFocusView: View? = null
+
+        val rebuildColorDialog: (android.content.res.Configuration?) -> Unit = { config ->
+            val spec = com.example.ui.dialog.ZenDialogSpec.of(activity, config)
+            val prevFocusTag = root.findFocus()?.tag as? String
+            if (prevFocusTag != null) currentFocusKey = prevFocusTag
+
+            val pad = px(spec.paddingDp)
+            val gutterPx = px(spec.gutterDp)
+            val halfGutterPx = gutterPx / 2
+            val rowHeightPx = px(spec.controlHeightDp)
+
+            root.removeAllViews()
+            root.setPadding(pad, pad, pad, pad)
+
+            val tvTitle = TextView(activity).apply {
+                text = activity.getString(R.string.fav_color_dialog_title)
+                setTextColor(goldColor)
+                textSize = spec.formTitleSizeSp
+                letterSpacing = -0.02f
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
-                setTextColor(labelColor)
-                setTypeface(grotesk, android.graphics.Typeface.BOLD)
-                layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = px(if (spec.isMobileLandscape) 8f else 10f)
-                    marginEnd = px(4f)
+                typeface = unbounded
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            val tvSub = TextView(activity).apply {
+                textSize = spec.subtitleSizeSp
+                setTextColor(secondaryColor)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTypeface(grotesk)
+                com.example.ui.util.ArabicTypography.setText(this, categoryName, bold = false)
+                visibility = if (categoryName.isBlank()) View.GONE else View.VISIBLE
+            }
+
+            if (spec.useTwoColumnMenu) {
+                val headerRow = android.widget.LinearLayout(activity).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                tvTitle.layoutParams = android.widget.LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+                tvSub.layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    marginStart = px(12f)
+                }
+                tvSub.maxWidth = px(180f)
+                headerRow.addView(tvTitle)
+                headerRow.addView(tvSub)
+                root.addView(headerRow)
+            } else {
+                root.addView(tvTitle)
+                if (categoryName.isNotBlank()) {
+                    tvSub.setPadding(0, px(2f), 0, 0)
+                    root.addView(tvSub)
                 }
             }
-            pill.addView(badge)
-            pill.addView(label)
-            if (isSelectedNow) {
-                val check = TextView(activity).apply {
-                    text = "✓"
-                    textSize = spec.rowLabelSizeSp
-                    setTextColor(if (preset.isDefault) goldColor else preset.titleTextColor)
+
+            fun makeActionPill(
+                badgeText: String,
+                labelText: String,
+                preset: FavoriteCategoryPalette.CategoryColorPreset,
+                labelColor: Int,
+                isSelectedNow: Boolean,
+                focusTag: String,
+                onClick: () -> Unit
+            ): android.widget.LinearLayout {
+                val pill = android.widget.LinearLayout(activity).apply {
+                    tag = focusTag
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    isFocusable = true
+                    isClickable = true
+                    isSelected = isSelectedNow
+                    background = FavoriteCategoryPalette.createSwatchBackground(activity, preset)
+                    val horizPad = px(if (spec.isMobileLandscape) 10f else 12f)
+                    setPadding(horizPad, 0, horizPad, 0)
+                    com.example.ui.util.FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
+                    com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.97f)
+                    com.example.ui.util.FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.97f)
+                }
+                val badgeSizePx = px(spec.iconChipSizeDp)
+                val badge = TextView(activity).apply {
+                    text = badgeText
+                    textSize = if (spec.isMobileLandscape) 11f else 12f
+                    gravity = android.view.Gravity.CENTER
+                    includeFontPadding = false
+                    setTextColor(preset.titleTextColor)
                     setTypeface(grotesk, android.graphics.Typeface.BOLD)
+                    background = FavoriteCategoryPalette.createBadgeBackground(activity, preset)
+                    layoutParams = android.widget.LinearLayout.LayoutParams(badgeSizePx, badgeSizePx)
                 }
-                pill.addView(check)
+                val label = TextView(activity).apply {
+                    text = labelText
+                    textSize = spec.rowLabelSizeSp
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setTextColor(labelColor)
+                    setTypeface(grotesk, android.graphics.Typeface.BOLD)
+                    layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        marginStart = px(if (spec.isMobileLandscape) 8f else 10f)
+                        marginEnd = px(4f)
+                    }
+                }
+                pill.addView(badge)
+                pill.addView(label)
+                if (isSelectedNow) {
+                    val check = TextView(activity).apply {
+                        text = "✓"
+                        textSize = spec.rowLabelSizeSp
+                        setTextColor(if (preset.isDefault) goldColor else preset.titleTextColor)
+                        setTypeface(grotesk, android.graphics.Typeface.BOLD)
+                    }
+                    pill.addView(check)
+                }
+                pill.setOnClickListener {
+                    dialog.dismiss()
+                    onClick()
+                }
+                return pill
             }
-            pill.setOnClickListener {
-                dialog.dismiss()
-                onClick()
+
+            val defaultRow = makeActionPill(
+                badgeText = "Aa",
+                labelText = activity.getString(R.string.fav_color_default),
+                preset = FavoriteCategoryPalette.DEFAULT,
+                labelColor = primaryColor,
+                isSelectedNow = currentPreset.isDefault,
+                focusTag = "__default__"
+            ) {
+                onColorSelected(null)
+            }.apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                    marginEnd = halfGutterPx
+                }
             }
-            return pill
-        }
 
-        val defaultRow = makeActionPill(
-            badgeText = "Aa",
-            labelText = activity.getString(R.string.fav_color_default),
-            preset = FavoriteCategoryPalette.DEFAULT,
-            labelColor = primaryColor,
-            isSelectedNow = currentPreset.isDefault
-        ) {
-            onColorSelected(null)
-        }.apply {
-            layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
-                marginEnd = halfGutterPx
+            val customHexPreset = if (currentPreset.isCustomHex) {
+                currentPreset
+            } else {
+                FavoriteCategoryPalette.fromCustomColor(0xFFE91E63.toInt())
             }
-        }
-
-        val customHexPreset = if (currentPreset.isCustomHex) {
-            currentPreset
-        } else {
-            FavoriteCategoryPalette.fromCustomColor(0xFFE91E63.toInt())
-        }
-        val hexLabelText = if (currentPreset.isCustomHex) {
-            "${activity.getString(R.string.fav_color_custom_hex)} (${currentPreset.label})"
-        } else {
-            activity.getString(R.string.fav_color_custom_hex)
-        }
-        val hexRow = makeActionPill(
-            badgeText = "#",
-            labelText = hexLabelText,
-            preset = customHexPreset,
-            labelColor = customHexPreset.titleTextColor,
-            isSelectedNow = currentPreset.isCustomHex
-        ) {
-            showCustomHexColorDialog(
-                activity = activity,
-                categoryName = categoryName,
-                currentColorKey = currentColorKey,
-                onColorSelected = onColorSelected
-            )
-        }.apply {
-            layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
-                marginStart = halfGutterPx
+            val hexLabelText = if (currentPreset.isCustomHex) {
+                "${activity.getString(R.string.fav_color_custom_hex)} (${currentPreset.label})"
+            } else {
+                activity.getString(R.string.fav_color_custom_hex)
             }
-        }
+            val hexRow = makeActionPill(
+                badgeText = "#",
+                labelText = hexLabelText,
+                preset = customHexPreset,
+                labelColor = customHexPreset.titleTextColor,
+                isSelectedNow = currentPreset.isCustomHex,
+                focusTag = "__hex__"
+            ) {
+                showCustomHexColorDialog(
+                    activity = activity,
+                    categoryName = categoryName,
+                    currentColorKey = currentColorKey,
+                    onColorSelected = onColorSelected
+                )
+            }.apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                    marginStart = halfGutterPx
+                }
+            }
 
-        val topActionsRow = android.widget.LinearLayout(activity).apply {
-            orientation = android.widget.LinearLayout.HORIZONTAL
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            addView(defaultRow)
-            addView(hexRow)
-        }
-        com.example.ui.util.FocusUtils.attachVisualHorizontalRow(defaultRow, hexRow)
-
-        val bodyContainer = android.widget.LinearLayout(activity).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-            addView(topActionsRow)
-        }
-
-        val colCount = if (spec.useTwoColumnMenu) 4 else 2
-        val customPresets = FavoriteCategoryPalette.CUSTOM_PRESETS
-        var selectedFocusView: View? = when {
-            currentPreset.isDefault -> defaultRow
-            currentPreset.isCustomHex -> hexRow
-            else -> null
-        }
-
-        val swatchTextSp = when {
-            spec.isMobileLandscape -> 11.5f
-            spec.isTv -> 12f
-            else -> 13f
-        }
-        var index = 0
-        while (index < customPresets.size) {
-            val rowLine = android.widget.LinearLayout(activity).apply {
+            val topActionsRow = android.widget.LinearLayout(activity).apply {
                 orientation = android.widget.LinearLayout.HORIZONTAL
                 layoutParams = android.widget.LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                addView(defaultRow)
+                addView(hexRow)
+            }
+            com.example.ui.util.FocusUtils.attachVisualHorizontalRow(defaultRow, hexRow)
+
+            val bodyContainer = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+                addView(topActionsRow)
+            }
+
+            val colCount = if (spec.useTwoColumnMenu) 4 else 2
+            var selectedFocusView: View? = when (currentFocusKey) {
+                "__default__" -> defaultRow
+                "__hex__" -> hexRow
+                else -> null
+            }
+
+            val swatchTextSp = when {
+                spec.isMobileLandscape -> 11.5f
+                spec.isTv -> 12f
+                else -> 13f
+            }
+            var index = 0
+            while (index < customPresets.size) {
+                val rowLine = android.widget.LinearLayout(activity).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        topMargin = gutterPx
+                    }
+                }
+                for (c in 0 until colCount) {
+                    if (index + c < customPresets.size) {
+                        val preset = customPresets[index + c]
+                        val isChosen = preset.key == currentPreset.key
+                        val swatch = android.widget.FrameLayout(activity).apply {
+                            tag = preset.key
+                            isFocusable = true
+                            isClickable = true
+                            isSelected = isChosen
+                            contentDescription = preset.label
+                            background = FavoriteCategoryPalette.createSwatchBackground(activity, preset)
+                            val padH = px(if (spec.isMobileLandscape) 6f else 10f)
+                            setPadding(padH, 0, padH, 0)
+                            layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                                marginStart = if (c == 0) 0 else halfGutterPx
+                                marginEnd = if (c == colCount - 1) 0 else halfGutterPx
+                            }
+                            com.example.ui.util.FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
+                            com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
+                            com.example.ui.util.FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
+                        }
+                        val tvLabel = TextView(activity).apply {
+                            text = if (isChosen) "✓ ${preset.label}" else preset.label
+                            textSize = swatchTextSp
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            gravity = android.view.Gravity.CENTER
+                            includeFontPadding = false
+                            setTextColor(preset.titleTextColor)
+                            setTypeface(grotesk, android.graphics.Typeface.BOLD)
+                            layoutParams = android.widget.FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.WRAP_CONTENT,
+                                android.view.Gravity.CENTER
+                            )
+                        }
+                        swatch.addView(tvLabel)
+                        swatch.setOnClickListener {
+                            dialog.dismiss()
+                            onColorSelected(preset.key)
+                        }
+                        if (currentFocusKey == preset.key) selectedFocusView = swatch
+                        rowLine.addView(swatch)
+                    } else {
+                        val spacer = View(activity).apply {
+                            layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
+                                marginStart = if (c == 0) 0 else halfGutterPx
+                                marginEnd = if (c == colCount - 1) 0 else halfGutterPx
+                            }
+                        }
+                        rowLine.addView(spacer)
+                    }
+                }
+                val rowFocusViews = (0 until rowLine.childCount)
+                    .map { rowLine.getChildAt(it) }
+                    .filter { it.isFocusable }
+                if (rowFocusViews.isNotEmpty()) {
+                    com.example.ui.util.FocusUtils.attachVisualHorizontalRow(*rowFocusViews.toTypedArray())
+                }
+                bodyContainer.addView(rowLine)
+                index += colCount
+            }
+
+            val outerScroll = android.widget.ScrollView(activity).apply {
+                isFocusable = false
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
                 ).apply {
-                    topMargin = gutterPx
+                    topMargin = px(spec.headerToContentDp)
                 }
+                addView(bodyContainer)
             }
-            for (c in 0 until colCount) {
-                if (index + c < customPresets.size) {
-                    val preset = customPresets[index + c]
-                    val isChosen = preset.key == currentPreset.key
-                    val swatch = android.widget.FrameLayout(activity).apply {
-                        isFocusable = true
-                        isClickable = true
-                        isSelected = isChosen
-                        contentDescription = preset.label
-                        background = FavoriteCategoryPalette.createSwatchBackground(activity, preset)
-                        val padH = px(if (spec.isMobileLandscape) 6f else 10f)
-                        setPadding(padH, 0, padH, 0)
-                        layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
-                            marginStart = if (c == 0) 0 else halfGutterPx
-                            marginEnd = if (c == colCount - 1) 0 else halfGutterPx
-                        }
-                        com.example.ui.util.FocusUtils.applyFocusHighlight(this, scale = 1.0f, elevationDp = 0f)
-                        com.example.ui.util.FocusUtils.applyPressFeedback(this, pressScale = 0.96f)
-                        com.example.ui.util.FocusUtils.applyDpadPressFeedback(this, pressFactor = 0.96f)
-                    }
-                    val tvLabel = TextView(activity).apply {
-                        text = if (isChosen) "✓ ${preset.label}" else preset.label
-                        textSize = swatchTextSp
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                        gravity = android.view.Gravity.CENTER
-                        includeFontPadding = false
-                        setTextColor(preset.titleTextColor)
-                        setTypeface(grotesk, android.graphics.Typeface.BOLD)
-                        layoutParams = android.widget.FrameLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                            android.view.Gravity.CENTER
-                        )
-                    }
-                    swatch.addView(tvLabel)
-                    swatch.setOnClickListener {
-                        dialog.dismiss()
-                        onColorSelected(preset.key)
-                    }
-                    if (isChosen) selectedFocusView = swatch
-                    rowLine.addView(swatch)
-                } else {
-                    val spacer = View(activity).apply {
-                        layoutParams = android.widget.LinearLayout.LayoutParams(0, rowHeightPx, 1f).apply {
-                            marginStart = if (c == 0) 0 else halfGutterPx
-                            marginEnd = if (c == colCount - 1) 0 else halfGutterPx
-                        }
-                    }
-                    rowLine.addView(spacer)
+            root.addView(outerScroll)
+            firstFocusView = selectedFocusView ?: defaultRow
+
+            if (dialog.isShowing) {
+                dialog.window?.let { window ->
+                    com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
+                        context = activity,
+                        window = window,
+                        maxWidthDp = spec.maxWidthDp,
+                        forFormInput = false,
+                        contentView = root,
+                        config = config
+                    )
                 }
+                firstFocusView?.post { firstFocusView?.requestFocus() }
             }
-            val rowFocusViews = (0 until rowLine.childCount)
-                .map { rowLine.getChildAt(it) }
-                .filter { it.isFocusable }
-            if (rowFocusViews.isNotEmpty()) {
-                com.example.ui.util.FocusUtils.attachVisualHorizontalRow(*rowFocusViews.toTypedArray())
-            }
-            bodyContainer.addView(rowLine)
-            index += colCount
         }
 
-        val outerScroll = android.widget.ScrollView(activity).apply {
-            isFocusable = false
-            isVerticalScrollBarEnabled = false
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                1f
-            ).apply {
-                topMargin = px(spec.headerToContentDp)
-            }
-            addView(bodyContainer)
+        rebuildColorDialog(null)
+        val unregister = com.example.ui.dialog.ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            rebuildColorDialog(newConfig)
         }
-        root.addView(outerScroll)
+        dialog.setOnDismissListener { unregister() }
 
         if (activity.isFinishing || activity.isDestroyed) return
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), contentView = root)
-        (selectedFocusView ?: defaultRow).requestFocus()
+        styleDialogWindow(
+            activity,
+            dialog,
+            maxWidthDp = com.example.ui.dialog.ZenDialogSpec.of(activity).maxWidthDp.toInt(),
+            contentView = root
+        )
+        firstFocusView?.requestFocus()
     }
 
     fun showCustomHexColorDialog(
@@ -823,6 +899,54 @@ internal object FavoriteMenuDialogs {
         btnCancel.setOnClickListener { dialog.dismiss() }
         btnSave.setOnClickListener { submit() }
 
+        val applyHexLayout: (android.content.res.Configuration?) -> Unit = { config ->
+            val m = com.example.ui.dialog.ZenDialogSpec.of(activity, config)
+            val p = px(m.paddingDp)
+            val ch = px(m.controlHeightDp)
+            val gp = px(m.gutterDp)
+            val minW = px(m.footerBtnMinWidthDp)
+            root.setPadding(p, p, p, p)
+            tvTitle.textSize = m.formTitleSizeSp
+            previewBar.layoutParams = (previewBar.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                height = ch + px(if (m.isMobileLandscape) 8f else 12f)
+                topMargin = px(m.headerToContentDp)
+                bottomMargin = px(m.groupGapDp)
+            }
+            previewText.textSize = if (m.isMobileLandscape) 15.5f else 17.5f
+            tvLabel.textSize = m.labelSizeSp
+            (tvLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin = px(m.labelToFieldDp)
+            etHex.textSize = m.rowLabelSizeSp + 1f
+            (etHex.layoutParams as? ViewGroup.MarginLayoutParams)?.height = ch
+            (btnRow.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.footerTopGapDp)
+            btnCancel.textSize = m.buttonTextSizeSp
+            btnCancel.minimumWidth = minW
+            btnCancel.minWidth = minW
+            (btnCancel.layoutParams as? ViewGroup.MarginLayoutParams)?.height = ch
+            btnSave.textSize = m.buttonTextSizeSp
+            btnSave.minimumWidth = minW
+            btnSave.minWidth = minW
+            (btnSave.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                height = ch
+                marginStart = gp
+            }
+            if (dialog.isShowing) {
+                dialog.window?.let { window ->
+                    com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
+                        context = activity,
+                        window = window,
+                        maxWidthDp = m.maxWidthDp,
+                        forFormInput = true,
+                        contentView = root,
+                        config = config
+                    )
+                }
+            }
+        }
+        val unregisterHex = com.example.ui.dialog.ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            applyHexLayout(newConfig)
+        }
+        dialog.setOnDismissListener { unregisterHex() }
+
         dialog.show()
         styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), adjustResize = true, contentView = root)
         etHex.requestFocus()
@@ -1038,6 +1162,110 @@ internal object FavoriteMenuDialogs {
         }
         root.addView(scroll)
 
+        val applyAddFavLayout: (android.content.res.Configuration?) -> Unit = { config ->
+            val m = com.example.ui.dialog.ZenDialogSpec.of(activity, config)
+            val allRows = listOfNotNull(btnFav, btnCat, btnCopy)
+            val focused = allRows.firstOrNull { it.hasFocus() }
+            val p = px(m.paddingDp)
+            val rh = px(m.controlHeightDp)
+            val cs = px(m.iconChipSizeDp)
+            val ci = px(m.iconChipInsetDp)
+            val cp = px(m.iconChipPadDp)
+            val g = px(m.gutterDp)
+            val hg = g / 2
+
+            root.setPadding(p, p, p, p)
+            tvTitle.textSize = m.formTitleSizeSp
+
+            for (row in allRows) {
+                (row.parent as? ViewGroup)?.removeView(row)
+                row.minimumHeight = rh
+                row.setPadding(ci, ci, px(if (m.useTwoColumnMenu) 10f else 12f), ci)
+                row.nextFocusLeftId = View.NO_ID
+                row.nextFocusRightId = View.NO_ID
+                val vg = row as? ViewGroup
+                if (vg != null && vg.childCount >= 3) {
+                    (vg.getChildAt(0) as? ViewGroup)?.apply {
+                        setPadding(cp, cp, cp, cp)
+                        layoutParams = android.widget.LinearLayout.LayoutParams(cs, cs)
+                    }
+                    (vg.getChildAt(1) as? TextView)?.apply {
+                        textSize = m.rowLabelSizeSp
+                        (layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                            marginStart = px(if (m.isMobileLandscape) 9f else 11f)
+                            marginEnd = px(if (m.useTwoColumnMenu) 2f else 8f)
+                        }
+                    }
+                    vg.getChildAt(2).visibility = if (m.useTwoColumnMenu) View.GONE else View.VISIBLE
+                }
+            }
+            listContainer.removeAllViews()
+
+            if (m.useTwoColumnMenu) {
+                val pairRow = android.widget.LinearLayout(activity).apply {
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                btnFav.layoutParams = android.widget.LinearLayout.LayoutParams(0, rh, 1f).apply {
+                    marginEnd = hg
+                }
+                btnCat.layoutParams = android.widget.LinearLayout.LayoutParams(0, rh, 1f).apply {
+                    marginStart = hg
+                }
+                pairRow.addView(btnFav)
+                pairRow.addView(btnCat)
+                com.example.ui.util.FocusUtils.attachVisualHorizontalRow(btnFav, btnCat)
+                listContainer.addView(pairRow)
+                if (btnCopy != null) {
+                    btnCopy.layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        rh
+                    ).apply { topMargin = g }
+                    listContainer.addView(btnCopy)
+                }
+            } else {
+                btnFav.layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    rh
+                )
+                listContainer.addView(btnFav)
+                btnCat.layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    rh
+                ).apply { topMargin = g }
+                listContainer.addView(btnCat)
+                if (btnCopy != null) {
+                    btnCopy.layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        rh
+                    ).apply { topMargin = g }
+                    listContainer.addView(btnCopy)
+                }
+            }
+
+            if (dialog.isShowing) {
+                dialog.window?.let { window ->
+                    com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
+                        context = activity,
+                        window = window,
+                        maxWidthDp = m.maxWidthDp,
+                        forFormInput = false,
+                        contentView = root,
+                        config = config
+                    )
+                }
+                focused?.post { focused.requestFocus() }
+            }
+        }
+
+        val unregisterAddFav = com.example.ui.dialog.ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            applyAddFavLayout(newConfig)
+        }
+        dialog.setOnDismissListener { unregisterAddFav() }
+
         dialog.show()
         styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), contentView = root)
         btnFav.requestFocus()
@@ -1092,16 +1320,7 @@ internal object FavoriteMenuDialogs {
         onSelect: (com.example.data.db.FavoriteCategoryDestination) -> Unit
     ) {
         if (activity.isFinishing || activity.isDestroyed) return
-        val spec = com.example.ui.dialog.ZenDialogSpec.of(activity)
         val px: (Float) -> Int = { com.example.ui.dialog.ZenDialogSpec.dp(activity, it) }
-        val pad = px(spec.paddingDp)
-        val rowH = px(spec.controlHeightDp)
-        val chipSize = px(spec.iconChipSizeDp)
-        val chipInset = px(spec.iconChipInsetDp)
-        val chipPad = px(spec.iconChipPadDp)
-        val gutter = px(spec.gutterDp)
-        val halfGutter = gutter / 2
-
         val grotesk = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.space_grotesk)
         val unbounded = androidx.core.content.res.ResourcesCompat.getFont(activity, R.font.unbounded)
         val goldColor = androidx.core.content.ContextCompat.getColor(activity, R.color.zen_gold)
@@ -1111,278 +1330,324 @@ internal object FavoriteMenuDialogs {
         val root = android.widget.LinearLayout(activity).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setBackgroundResource(R.drawable.bg_dialog)
-            setPadding(pad, pad, pad, pad)
-        }
-
-        val tvTitle = TextView(activity).apply {
-            text = dialogTitle
-            setTextColor(goldColor)
-            textSize = spec.formTitleSizeSp
-            letterSpacing = -0.02f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            typeface = unbounded
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-        val tvSub = TextView(activity).apply {
-            textSize = spec.subtitleSizeSp
-            setTextColor(secondaryColor)
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setTypeface(grotesk)
-            com.example.ui.util.ArabicTypography.setText(this, channelName, bold = false)
-            visibility = if (channelName.isBlank()) View.GONE else View.VISIBLE
-        }
-
-        if (spec.useTwoColumnMenu) {
-            val headerRow = android.widget.LinearLayout(activity).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            }
-            tvTitle.layoutParams = android.widget.LinearLayout.LayoutParams(
-                0,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                1f
-            )
-            tvSub.layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginStart = px(12f)
-            }
-            tvSub.maxWidth = px(200f)
-            headerRow.addView(tvTitle)
-            headerRow.addView(tvSub)
-            root.addView(headerRow)
-        } else {
-            root.addView(tvTitle)
-            if (channelName.isNotBlank()) {
-                tvSub.setPadding(0, px(2f), 0, 0)
-                root.addView(tvSub)
-            }
         }
 
         val dialog = AlertDialog.Builder(activity, R.style.Theme_ZenTV_Dialog)
             .setView(root)
             .create()
 
-        fun buildPickerRow(
-            iconRes: Int,
-            titleText: String,
-            metaText: String? = null,
-            onClick: () -> Unit
-        ): View {
-            val row = android.widget.LinearLayout(activity).apply {
-                orientation = android.widget.LinearLayout.HORIZONTAL
-                gravity = android.view.Gravity.CENTER_VERTICAL
-                setBackgroundResource(R.drawable.bg_settings_row)
-                isFocusable = true
-                isClickable = true
-                minimumHeight = rowH
-                setPadding(chipInset, chipInset, px(if (spec.useTwoColumnMenu) 10f else 12f), chipInset)
-            }
-            com.example.ui.util.FocusUtils.applyFocusHighlight(row, scale = 1.0f, elevationDp = 0f)
-            com.example.ui.util.FocusUtils.applyPressFeedback(row, pressScale = 0.97f)
-            com.example.ui.util.FocusUtils.applyDpadPressFeedback(row, pressFactor = 0.97f)
-
-            val iconBox = android.widget.FrameLayout(activity).apply {
-                setBackgroundResource(R.drawable.bg_settings_icon_box)
-                setPadding(chipPad, chipPad, chipPad, chipPad)
-                layoutParams = android.widget.LinearLayout.LayoutParams(chipSize, chipSize)
-            }
-            val optScale = com.example.ui.dialog.ZenDialogSpec.opticalIconScale(iconRes)
-            val ivIcon = ImageView(activity).apply {
-                setImageResource(iconRes)
-                contentDescription = null
-                scaleX = optScale
-                scaleY = optScale
-                layoutParams = android.widget.FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            }
-            iconBox.addView(ivIcon)
-            row.addView(iconBox)
-
-            val labelWrap = android.widget.LinearLayout(activity).apply {
-                orientation = android.widget.LinearLayout.VERTICAL
-                layoutParams = android.widget.LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1f
-                ).apply {
-                    marginStart = px(if (spec.isMobileLandscape) 9f else 11f)
-                    marginEnd = px(if (spec.useTwoColumnMenu) 4f else 8f)
-                }
-            }
-            val rowTitle = TextView(activity).apply {
-                setTextColor(primaryColor)
-                textSize = spec.rowLabelSizeSp
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                includeFontPadding = false
-                setTypeface(grotesk, android.graphics.Typeface.BOLD)
-                com.example.ui.util.ArabicTypography.setText(this, titleText, bold = true)
-            }
-            labelWrap.addView(rowTitle)
-
-            if (!spec.useTwoColumnMenu && !metaText.isNullOrBlank()) {
-                val rowSub = TextView(activity).apply {
-                    text = metaText
-                    setTextColor(secondaryColor)
-                    textSize = 11f
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                    includeFontPadding = false
-                    setTypeface(grotesk)
-                    setPadding(0, px(1f), 0, 0)
-                }
-                labelWrap.addView(rowSub)
-            }
-            row.addView(labelWrap)
-
-            if (spec.useTwoColumnMenu && !metaText.isNullOrBlank()) {
-                val badge = TextView(activity).apply {
-                    text = metaText
-                    setTextColor(secondaryColor)
-                    textSize = 10.5f
-                    maxLines = 1
-                    ellipsize = android.text.TextUtils.TruncateAt.END
-                    includeFontPadding = false
-                    setTypeface(grotesk)
-                    maxWidth = px(72f)
-                }
-                row.addView(badge)
-            } else {
-                val chevron = ImageView(activity).apply {
-                    setImageResource(R.drawable.ic_chevron_right)
-                    contentDescription = null
-                    layoutParams = android.widget.LinearLayout.LayoutParams(px(16f), px(16f))
-                }
-                row.addView(chevron)
-            }
-
-            row.setOnClickListener {
-                dialog.dismiss()
-                onClick()
-            }
-            return row
-        }
-
-        val listContainer = android.widget.LinearLayout(activity).apply {
-            orientation = android.widget.LinearLayout.VERTICAL
-            layoutParams = ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
-
+        var focusedIndex = 0
         var firstRow: View? = null
 
-        val actionRows = ArrayList<View>(destinations.size + 1)
-        if (onMoveOut != null) {
-            val moveOutRow = buildPickerRow(
-                iconRes = R.drawable.ic_move_out,
-                titleText = activity.getString(R.string.fav_opt_move_out),
-                metaText = null,
-                onClick = onMoveOut
-            )
-            actionRows.add(moveOutRow)
-        }
+        val rebuildPickerLayout: (android.content.res.Configuration?) -> Unit = { config ->
+            val spec = com.example.ui.dialog.ZenDialogSpec.of(activity, config)
+            val prevTag = root.findFocus()?.tag as? Int
+            if (prevTag != null) focusedIndex = prevTag
 
-        for (dest in destinations) {
-            val meta = if (spec.useTwoColumnMenu) {
-                dest.sourceType.takeIf { it.isNotBlank() }
-            } else {
-                listOf(dest.sourceType, dest.subtitle).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { null }
+            val pad = px(spec.paddingDp)
+            val rowH = px(spec.controlHeightDp)
+            val chipSize = px(spec.iconChipSizeDp)
+            val chipInset = px(spec.iconChipInsetDp)
+            val chipPad = px(spec.iconChipPadDp)
+            val gutter = px(spec.gutterDp)
+            val halfGutter = gutter / 2
+
+            root.removeAllViews()
+            root.setPadding(pad, pad, pad, pad)
+
+            val tvTitle = TextView(activity).apply {
+                text = dialogTitle
+                setTextColor(goldColor)
+                textSize = spec.formTitleSizeSp
+                letterSpacing = -0.02f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                typeface = unbounded
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
             }
-            val destRow = buildPickerRow(
-                iconRes = R.drawable.ic_move_category,
-                titleText = dest.title,
-                metaText = meta,
-                onClick = { onSelect(dest) }
-            )
-            actionRows.add(destRow)
-        }
+            val tvSub = TextView(activity).apply {
+                textSize = spec.subtitleSizeSp
+                setTextColor(secondaryColor)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTypeface(grotesk)
+                com.example.ui.util.ArabicTypography.setText(this, channelName, bold = false)
+                visibility = if (channelName.isBlank()) View.GONE else View.VISIBLE
+            }
 
-        if (actionRows.isNotEmpty()) {
-            firstRow = actionRows.first()
-        }
-
-        if (spec.useTwoColumnMenu && actionRows.size >= 2) {
-            var idx = 0
-            while (idx < actionRows.size) {
-                val first = actionRows[idx]
-                val second = if (idx + 1 < actionRows.size) actionRows[idx + 1] else null
-                val pairLine = android.widget.LinearLayout(activity).apply {
+            if (spec.useTwoColumnMenu) {
+                val headerRow = android.widget.LinearLayout(activity).apply {
                     orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
                     layoutParams = android.widget.LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { topMargin = if (idx == 0) 0 else gutter }
-                }
-                if (second != null) {
-                    first.layoutParams = android.widget.LinearLayout.LayoutParams(0, rowH, 1f).apply {
-                        marginEnd = halfGutter
-                    }
-                    second.layoutParams = android.widget.LinearLayout.LayoutParams(0, rowH, 1f).apply {
-                        marginStart = halfGutter
-                    }
-                    pairLine.addView(first)
-                    pairLine.addView(second)
-                } else {
-                    first.layoutParams = android.widget.LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        rowH
                     )
-                    pairLine.addView(first)
                 }
-                listContainer.addView(pairLine)
-                idx += 2
-            }
-        } else {
-            val singleRowHeight = if (!spec.useTwoColumnMenu && destinations.any { it.subtitle.isNotBlank() }) {
-                maxOf(rowH, px(48f))
-            } else {
-                rowH
-            }
-            for ((idx, row) in actionRows.withIndex()) {
-                val h = if (onMoveOut != null && idx == 0) rowH else singleRowHeight
-                row.layoutParams = android.widget.LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    h
+                tvTitle.layoutParams = android.widget.LinearLayout.LayoutParams(
+                    0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                )
+                tvSub.layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    if (idx > 0) topMargin = gutter
+                    marginStart = px(12f)
                 }
-                listContainer.addView(row)
+                tvSub.maxWidth = px(200f)
+                headerRow.addView(tvTitle)
+                headerRow.addView(tvSub)
+                root.addView(headerRow)
+            } else {
+                root.addView(tvTitle)
+                if (channelName.isNotBlank()) {
+                    tvSub.setPadding(0, px(2f), 0, 0)
+                    root.addView(tvSub)
+                }
+            }
+
+            fun buildPickerRow(
+                rowTag: Int,
+                iconRes: Int,
+                titleText: String,
+                metaText: String? = null,
+                onClick: () -> Unit
+            ): View {
+                val row = android.widget.LinearLayout(activity).apply {
+                    tag = rowTag
+                    orientation = android.widget.LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_settings_row)
+                    isFocusable = true
+                    isClickable = true
+                    minimumHeight = rowH
+                    setPadding(chipInset, chipInset, px(if (spec.useTwoColumnMenu) 10f else 12f), chipInset)
+                }
+                com.example.ui.util.FocusUtils.applyFocusHighlight(row, scale = 1.0f, elevationDp = 0f)
+                com.example.ui.util.FocusUtils.applyPressFeedback(row, pressScale = 0.97f)
+                com.example.ui.util.FocusUtils.applyDpadPressFeedback(row, pressFactor = 0.97f)
+
+                val iconBox = android.widget.FrameLayout(activity).apply {
+                    setBackgroundResource(R.drawable.bg_settings_icon_box)
+                    setPadding(chipPad, chipPad, chipPad, chipPad)
+                    layoutParams = android.widget.LinearLayout.LayoutParams(chipSize, chipSize)
+                }
+                val optScale = com.example.ui.dialog.ZenDialogSpec.opticalIconScale(iconRes)
+                val ivIcon = ImageView(activity).apply {
+                    setImageResource(iconRes)
+                    contentDescription = null
+                    scaleX = optScale
+                    scaleY = optScale
+                    layoutParams = android.widget.FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+                iconBox.addView(ivIcon)
+                row.addView(iconBox)
+
+                val labelWrap = android.widget.LinearLayout(activity).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    layoutParams = android.widget.LinearLayout.LayoutParams(
+                        0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        1f
+                    ).apply {
+                        marginStart = px(if (spec.isMobileLandscape) 9f else 11f)
+                        marginEnd = px(if (spec.useTwoColumnMenu) 4f else 8f)
+                    }
+                }
+                val rowTitle = TextView(activity).apply {
+                    setTextColor(primaryColor)
+                    textSize = spec.rowLabelSizeSp
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    includeFontPadding = false
+                    setTypeface(grotesk, android.graphics.Typeface.BOLD)
+                    com.example.ui.util.ArabicTypography.setText(this, titleText, bold = true)
+                }
+                labelWrap.addView(rowTitle)
+
+                if (!spec.useTwoColumnMenu && !metaText.isNullOrBlank()) {
+                    val rowSub = TextView(activity).apply {
+                        text = metaText
+                        setTextColor(secondaryColor)
+                        textSize = 11f
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        includeFontPadding = false
+                        setTypeface(grotesk)
+                        setPadding(0, px(1f), 0, 0)
+                    }
+                    labelWrap.addView(rowSub)
+                }
+                row.addView(labelWrap)
+
+                if (spec.useTwoColumnMenu && !metaText.isNullOrBlank()) {
+                    val badge = TextView(activity).apply {
+                        text = metaText
+                        setTextColor(secondaryColor)
+                        textSize = 10.5f
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        includeFontPadding = false
+                        setTypeface(grotesk)
+                        maxWidth = px(72f)
+                    }
+                    row.addView(badge)
+                } else {
+                    val chevron = ImageView(activity).apply {
+                        setImageResource(R.drawable.ic_chevron_right)
+                        contentDescription = null
+                        layoutParams = android.widget.LinearLayout.LayoutParams(px(16f), px(16f))
+                    }
+                    row.addView(chevron)
+                }
+
+                row.setOnClickListener {
+                    dialog.dismiss()
+                    onClick()
+                }
+                return row
+            }
+
+            val listContainer = android.widget.LinearLayout(activity).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+
+            val actionRows = ArrayList<View>(destinations.size + 1)
+            if (onMoveOut != null) {
+                actionRows.add(
+                    buildPickerRow(
+                        rowTag = 0,
+                        iconRes = R.drawable.ic_move_out,
+                        titleText = activity.getString(R.string.fav_opt_move_out),
+                        metaText = null,
+                        onClick = onMoveOut
+                    )
+                )
+            }
+            for (dest in destinations) {
+                val meta = if (spec.useTwoColumnMenu) {
+                    dest.sourceType.takeIf { it.isNotBlank() }
+                } else {
+                    listOf(dest.sourceType, dest.subtitle).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { null }
+                }
+                actionRows.add(
+                    buildPickerRow(
+                        rowTag = actionRows.size,
+                        iconRes = R.drawable.ic_move_category,
+                        titleText = dest.title,
+                        metaText = meta,
+                        onClick = { onSelect(dest) }
+                    )
+                )
+            }
+
+            firstRow = actionRows.getOrNull(focusedIndex.coerceIn(0, (actionRows.size - 1).coerceAtLeast(0)))
+
+            if (spec.useTwoColumnMenu && actionRows.size >= 2) {
+                var idx = 0
+                while (idx < actionRows.size) {
+                    val first = actionRows[idx]
+                    val second = if (idx + 1 < actionRows.size) actionRows[idx + 1] else null
+                    val pairLine = android.widget.LinearLayout(activity).apply {
+                        orientation = android.widget.LinearLayout.HORIZONTAL
+                        layoutParams = android.widget.LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { topMargin = if (idx == 0) 0 else gutter }
+                    }
+                    if (second != null) {
+                        first.layoutParams = android.widget.LinearLayout.LayoutParams(0, rowH, 1f).apply {
+                            marginEnd = halfGutter
+                        }
+                        second.layoutParams = android.widget.LinearLayout.LayoutParams(0, rowH, 1f).apply {
+                            marginStart = halfGutter
+                        }
+                        pairLine.addView(first)
+                        pairLine.addView(second)
+                        com.example.ui.util.FocusUtils.attachVisualHorizontalRow(first, second)
+                    } else {
+                        first.layoutParams = android.widget.LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            rowH
+                        )
+                        pairLine.addView(first)
+                    }
+                    listContainer.addView(pairLine)
+                    idx += 2
+                }
+            } else {
+                val singleRowHeight = if (!spec.useTwoColumnMenu && destinations.any { it.subtitle.isNotBlank() }) {
+                    maxOf(rowH, px(48f))
+                } else {
+                    rowH
+                }
+                for ((idx, row) in actionRows.withIndex()) {
+                    val h = if (onMoveOut != null && idx == 0) rowH else singleRowHeight
+                    row.layoutParams = android.widget.LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        h
+                    ).apply {
+                        if (idx > 0) topMargin = gutter
+                    }
+                    listContainer.addView(row)
+                }
+            }
+
+            val scroll = android.widget.ScrollView(activity).apply {
+                isFocusable = false
+                isVerticalScrollBarEnabled = false
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply {
+                    topMargin = px(spec.headerToContentDp)
+                }
+                addView(listContainer)
+            }
+            root.addView(scroll)
+
+            if (dialog.isShowing) {
+                dialog.window?.let { window ->
+                    com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
+                        context = activity,
+                        window = window,
+                        maxWidthDp = spec.maxWidthDp,
+                        forFormInput = false,
+                        contentView = root,
+                        config = config
+                    )
+                }
+                firstRow?.post { firstRow?.requestFocus() }
             }
         }
 
-        val scroll = android.widget.ScrollView(activity).apply {
-            isFocusable = false
-            isVerticalScrollBarEnabled = false
-            isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
-            layoutParams = android.widget.LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                1f
-            ).apply {
-                topMargin = px(spec.headerToContentDp)
-            }
-            addView(listContainer)
+        rebuildPickerLayout(null)
+        val unregister = com.example.ui.dialog.ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            rebuildPickerLayout(newConfig)
         }
-        root.addView(scroll)
+        dialog.setOnDismissListener { unregister() }
 
         dialog.show()
-        styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), contentView = root)
+        styleDialogWindow(
+            activity,
+            dialog,
+            maxWidthDp = com.example.ui.dialog.ZenDialogSpec.of(activity).maxWidthDp.toInt(),
+            contentView = root
+        )
         firstRow?.requestFocus()
     }
 
@@ -1581,6 +1846,51 @@ internal object FavoriteMenuDialogs {
         btnCancel.setOnClickListener { dialog.dismiss() }
         btnSave.setOnClickListener { submit() }
 
+        val applyUrlLayout: (android.content.res.Configuration?) -> Unit = { config ->
+            val m = com.example.ui.dialog.ZenDialogSpec.of(activity, config)
+            val p = px(m.paddingDp)
+            val ch = px(m.controlHeightDp)
+            val gp = px(m.gutterDp)
+            val minW = px(m.footerBtnMinWidthDp)
+            root.setPadding(p, p, p, p)
+            tvTitle.textSize = m.formTitleSizeSp
+            tvLabel.textSize = m.labelSizeSp
+            (tvLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                topMargin = px(m.headerToContentDp)
+                bottomMargin = px(m.labelToFieldDp)
+            }
+            etUrl.textSize = m.rowLabelSizeSp
+            (etUrl.layoutParams as? ViewGroup.MarginLayoutParams)?.height = ch
+            (btnRow.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.footerTopGapDp)
+            btnCancel.textSize = m.buttonTextSizeSp
+            btnCancel.minimumWidth = minW
+            btnCancel.minWidth = minW
+            (btnCancel.layoutParams as? ViewGroup.MarginLayoutParams)?.height = ch
+            btnSave.textSize = m.buttonTextSizeSp
+            btnSave.minimumWidth = minW
+            btnSave.minWidth = minW
+            (btnSave.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                height = ch
+                marginStart = gp
+            }
+            if (dialog.isShowing) {
+                dialog.window?.let { window ->
+                    com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
+                        context = activity,
+                        window = window,
+                        maxWidthDp = m.maxWidthDp,
+                        forFormInput = true,
+                        contentView = root,
+                        config = config
+                    )
+                }
+            }
+        }
+        val unregisterUrl = com.example.ui.dialog.ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            applyUrlLayout(newConfig)
+        }
+        dialog.setOnDismissListener { unregisterUrl() }
+
         dialog.show()
         styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), adjustResize = true, contentView = root)
         etUrl.requestFocus()
@@ -1674,6 +1984,47 @@ internal object FavoriteMenuDialogs {
         }
         btnCancel.setOnClickListener { dialog.dismiss() }
         btnSave.setOnClickListener { submit() }
+
+        val applyRenameLayout: (android.content.res.Configuration?) -> Unit = { config ->
+            val m = com.example.ui.dialog.ZenDialogSpec.of(activity, config)
+            val p = px(m.paddingDp)
+            val ch = px(m.controlHeightDp)
+            val minW = px(m.footerBtnMinWidthDp)
+            view.setPadding(p, p, p, p)
+            tvTitle.textSize = m.formTitleSizeSp
+            tvLabel.textSize = m.labelSizeSp
+            (tvLabel.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.headerToContentDp)
+            etName.textSize = m.rowLabelSizeSp
+            (etName.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                height = ch
+                topMargin = px(m.labelToFieldDp)
+            }
+            (btnSave.parent as? ViewGroup)?.let { btnRow ->
+                (btnRow.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.footerTopGapDp)
+            }
+            listOf(btnCancel, btnSave).forEach { btn ->
+                btn.minWidth = minW
+                btn.minimumWidth = minW
+                btn.textSize = m.buttonTextSizeSp
+                (btn.layoutParams as? ViewGroup.MarginLayoutParams)?.height = ch
+            }
+            if (dialog.isShowing) {
+                dialog.window?.let { window ->
+                    com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
+                        context = activity,
+                        window = window,
+                        maxWidthDp = m.maxWidthDp,
+                        forFormInput = true,
+                        contentView = view,
+                        config = config
+                    )
+                }
+            }
+        }
+        val unregisterRename = com.example.ui.dialog.ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            applyRenameLayout(newConfig)
+        }
+        dialog.setOnDismissListener { unregisterRename() }
 
         dialog.show()
         styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), adjustResize = true, contentView = view)
@@ -1793,6 +2144,53 @@ internal object FavoriteMenuDialogs {
         btnCancel.setOnClickListener { dialog.dismiss() }
         btnSave.setOnClickListener { submit() }
 
+        val applyImgLayout: (android.content.res.Configuration?) -> Unit = { config ->
+            val m = com.example.ui.dialog.ZenDialogSpec.of(activity, config)
+            val p = px(m.paddingDp)
+            val ch = px(m.controlHeightDp)
+            val minW = px(m.footerBtnMinWidthDp)
+            view.setPadding(p, p, p, p)
+            tvTitle?.textSize = m.formTitleSizeSp
+            tvChannelName.textSize = m.subtitleSizeSp
+            (llBody?.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.headerToContentDp)
+            val pSize = px(if (m.isMobileLandscape) 56f else 64f)
+            previewBox.layoutParams = previewBox.layoutParams?.apply {
+                width = pSize
+                height = pSize
+            }
+            tvLabel?.textSize = m.labelSizeSp
+            etUrl.textSize = m.rowLabelSizeSp
+            (etUrl.layoutParams as? ViewGroup.MarginLayoutParams)?.apply {
+                height = ch
+                topMargin = px(m.labelToFieldDp)
+            }
+            (btnSave.parent as? ViewGroup)?.let { btnRow ->
+                (btnRow.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.footerTopGapDp)
+            }
+            listOf(btnCancel, btnSave).forEach { btn ->
+                btn.minWidth = minW
+                btn.minimumWidth = minW
+                btn.textSize = m.buttonTextSizeSp
+                (btn.layoutParams as? ViewGroup.MarginLayoutParams)?.height = ch
+            }
+            if (dialog.isShowing) {
+                dialog.window?.let { window ->
+                    com.example.ui.dialog.ZenDialogSpec.applyWindowBounds(
+                        context = activity,
+                        window = window,
+                        maxWidthDp = m.maxWidthDp,
+                        forFormInput = true,
+                        contentView = view,
+                        config = config
+                    )
+                }
+            }
+        }
+        val unregisterImg = com.example.ui.dialog.ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            applyImgLayout(newConfig)
+        }
+        dialog.setOnDismissListener { unregisterImg() }
+
         dialog.show()
         styleDialogWindow(activity, dialog, maxWidthDp = spec.maxWidthDp.toInt(), adjustResize = true, contentView = view)
         etUrl.requestFocus()
@@ -1803,7 +2201,8 @@ internal object FavoriteMenuDialogs {
         dialog: AlertDialog,
         maxWidthDp: Int,
         adjustResize: Boolean = false,
-        contentView: View? = null
+        contentView: View? = null,
+        config: android.content.res.Configuration? = null
     ) {
         com.example.ui.util.ZenMotion.applyDialogEntrance(dialog)
         dialog.window?.let { window ->
@@ -1812,7 +2211,8 @@ internal object FavoriteMenuDialogs {
                 window = window,
                 maxWidthDp = maxWidthDp.toFloat(),
                 forFormInput = adjustResize,
-                contentView = contentView
+                contentView = contentView,
+                config = config
             )
         }
     }

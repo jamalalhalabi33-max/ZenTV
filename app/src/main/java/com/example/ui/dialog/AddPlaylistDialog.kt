@@ -34,6 +34,7 @@ class AddPlaylistDialog(
     private val etUrl: EditText
     private val btnBrowse: Button
     private var dismissing = false
+    private var unregisterOrientation: (() -> Unit)? = null
 
     init {
         val view = LayoutInflater.from(context).inflate(R.layout.dialog_add_playlist, hostContainer, false)
@@ -86,6 +87,8 @@ class AddPlaylistDialog(
         btnCancel.setOnClickListener {
             if (dismissing) return@setOnClickListener
             dismissing = true
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             hideKeyboard(it)
             ZenMotion.dismissDialogSmooth(dialog)
         }
@@ -109,6 +112,8 @@ class AddPlaylistDialog(
             }
 
             dismissing = true
+            unregisterOrientation?.invoke()
+            unregisterOrientation = null
             hideKeyboard(btnAddUrl)
             ZenMotion.dismissDialogSmooth(dialog) {
                 onAddUrl(name, url)
@@ -147,6 +152,8 @@ class AddPlaylistDialog(
                 }.show()
             }
             if (hostContainer != null) {
+                unregisterOrientation?.invoke()
+                unregisterOrientation = null
                 openPicker(dialog, hostContainer)
             } else {
                 ZenMotion.dismissDialogSmooth(dialog) {
@@ -154,11 +161,42 @@ class AddPlaylistDialog(
                 }
             }
         }
+
+        if (hostDialog == null) {
+            dialog.setOnDismissListener {
+                unregisterOrientation?.invoke()
+                unregisterOrientation = null
+            }
+        }
+    }
+
+    private fun registerOrientationListener() {
+        unregisterOrientation?.invoke()
+        unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+            onConfigurationChanged(newConfig)
+        }
+    }
+
+    internal fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        if (!dialog.isShowing || dismissing) return
+        if (hostContainer != null && rootView.parent !== hostContainer) return
+        applySpec(rootView, newConfig)
+        val m = ZenDialogSpec.of(context, newConfig)
+        dialog.window?.let { window ->
+            ZenDialogSpec.applyWindowBounds(
+                context = context,
+                window = window,
+                maxWidthDp = m.maxWidthDp,
+                forFormInput = true,
+                contentView = rootView,
+                config = newConfig
+            )
+        }
     }
 
     private fun returnFromFilePicker() {
         dismissing = false
-        applySpec(rootView)
+        applySpec(rootView, null)
         val m = ZenDialogSpec.of(context)
         val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp)
         val maxHeight = (context.resources.displayMetrics.heightPixels * 0.90f).toInt()
@@ -182,11 +220,12 @@ class AddPlaylistDialog(
                 focusTarget = btnBrowse,
                 forward = false
             )
+            registerOrientationListener()
         }
     }
 
-    private fun applySpec(root: View) {
-        val m = ZenDialogSpec.of(context)
+    private fun applySpec(root: View, config: android.content.res.Configuration? = null) {
+        val m = ZenDialogSpec.of(context, config)
         val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
         val pad = px(m.paddingDp)
         val ctrlH = px(m.controlHeightDp)
@@ -333,7 +372,7 @@ class AddPlaylistDialog(
     }
 
     fun show() {
-        applySpec(rootView)
+        applySpec(rootView, null)
         val m = ZenDialogSpec.of(context)
         val targetWidth = ZenDialogSpec.computeDialogWidthPx(context, m.maxWidthDp)
         val maxHeight = (context.resources.displayMetrics.heightPixels * 0.90f).toInt()
@@ -357,6 +396,7 @@ class AddPlaylistDialog(
                 focusTarget = etUrl,
                 forward = true
             )
+            registerOrientationListener()
             return
         }
         dialog.show()
@@ -370,6 +410,7 @@ class AddPlaylistDialog(
                 contentView = rootView
             )
         }
+        registerOrientationListener()
         etUrl.post { etUrl.requestFocus() }
     }
 }
