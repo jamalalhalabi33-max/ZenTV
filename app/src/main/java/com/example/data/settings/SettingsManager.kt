@@ -299,6 +299,10 @@ class SettingsManager(private val context: Context) {
 
         val iconMaxPx = (context.resources.displayMetrics.density * 32f).toInt().coerceIn(48, 96)
 
+        val isSelfOrSibling: (String) -> Boolean = { pkg ->
+            pkg == context.packageName || pkg == "com.zen.tv" || pkg == "com.zen.tv.log"
+        }
+
         // 2. Query Intent for video/*
         val videoIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(Uri.parse("http://example.com/video.mp4"), "video/*")
@@ -306,7 +310,7 @@ class SettingsManager(private val context: Context) {
         val resolveInfos = pm.queryIntentActivities(videoIntent, PackageManager.MATCH_DEFAULT_ONLY)
         for (info in resolveInfos) {
             val pkg = info.activityInfo.packageName
-            if (pkg != context.packageName && !playersMap.containsKey(pkg)) {
+            if (!isSelfOrSibling(pkg) && !playersMap.containsKey(pkg)) {
                 val label = info.loadLabel(pm).toString()
                 val icon = normalizePlayerIcon(info.loadIcon(pm), iconMaxPx)
                 playersMap[pkg] = VideoPlayerApp(
@@ -325,7 +329,7 @@ class SettingsManager(private val context: Context) {
         val m3uResolve = pm.queryIntentActivities(m3uIntent, PackageManager.MATCH_DEFAULT_ONLY)
         for (info in m3uResolve) {
             val pkg = info.activityInfo.packageName
-            if (pkg != context.packageName && !playersMap.containsKey(pkg)) {
+            if (!isSelfOrSibling(pkg) && !playersMap.containsKey(pkg)) {
                 val label = info.loadLabel(pm).toString()
                 val icon = normalizePlayerIcon(info.loadIcon(pm), iconMaxPx)
                 playersMap[pkg] = VideoPlayerApp(
@@ -339,7 +343,7 @@ class SettingsManager(private val context: Context) {
 
         // 4. Check known TV players explicitly
         for (pkg in KNOWN_TV_PLAYERS) {
-            if (pkg != context.packageName && !playersMap.containsKey(pkg)) {
+            if (!isSelfOrSibling(pkg) && !playersMap.containsKey(pkg)) {
                 try {
                     val appInfo = pm.getApplicationInfo(pkg, 0)
                     val label = pm.getApplicationLabel(appInfo).toString()

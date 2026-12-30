@@ -654,6 +654,15 @@ class ChunkedApkDownloader(
         inFlightCalls.add(call)
         try {
             call.execute().use { resp ->
+                if (resp.code == 403 || resp.code == 405 || resp.code == 416 || resp.code == 501) {
+                    return ProbeResult(
+                        resolvedUrl = resp.request.url.toString(),
+                        totalBytes = fallbackSizeBytes.coerceAtLeast(0L),
+                        supportsRanges = false,
+                        etag = resp.header("ETag"),
+                        lastModified = resp.header("Last-Modified")
+                    )
+                }
                 if (!resp.isSuccessful && resp.code != 206) {
                     throw IOException("HTTP ${resp.code}")
                 }
@@ -838,11 +847,21 @@ class ChunkedApkDownloader(
                     .getOrDefault(true)
                 if (!canInstall) {
                     ZenToast.show(context, R.string.update_dialog_allow_install_toast, ZenToast.LENGTH_LONG)
-                    val permIntent = Intent(
-                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                        Uri.parse("package:${context.packageName}")
-                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { context.startActivity(permIntent) }
+                    val candidates = listOf(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:${context.packageName}")
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        Intent(Settings.ACTION_SECURITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                    for (permIntent in candidates) {
+                        if (runCatching { context.startActivity(permIntent); true }.getOrDefault(false)) {
+                            break
+                        }
+                    }
                     return InstallLaunchResult.NEEDS_PERMISSION
                 }
             }
@@ -852,13 +871,29 @@ class ChunkedApkDownloader(
                     "${context.packageName}.fileprovider",
                     apkFile
                 )
-                val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                    addCategory(Intent.CATEGORY_DEFAULT)
                     setDataAndType(contentUri, "application/vnd.android.package-archive")
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
-                context.startActivity(installIntent)
-                InstallLaunchResult.LAUNCHED
+                val launched = runCatching {
+                    context.startActivity(viewIntent)
+                    true
+                }.getOrDefault(false)
+                if (launched) {
+                    InstallLaunchResult.LAUNCHED
+                } else {
+                    @Suppress("DEPRECATION")
+                    val installPkgIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                        data = contentUri
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                    }
+                    context.startActivity(installPkgIntent)
+                    InstallLaunchResult.LAUNCHED
+                }
             } catch (_: Throwable) {
                 ZenToast.show(context, R.string.update_dialog_no_browser_toast, ZenToast.LENGTH_SHORT)
                 InstallLaunchResult.FAILED

@@ -390,6 +390,9 @@ class MainActivity : FragmentActivity() {
     private var isOpeningMatchesSourceDialog = false
     private var cachedAvailableUpdate: com.example.data.update.AppUpdateInfo? = null
     private var appUpdateCheckJob: Job? = null
+    private var appUpdateRetryJob: Job? = null
+    @Volatile
+    private var appUpdateRetryCount: Int = 0
     private var splashOverlayView: FrameLayout? = null
     private var splashLogoView: ImageView? = null
     private var splashDismissRunnable: Runnable? = null
@@ -1116,16 +1119,22 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun startAppUpdateCheckDuringWarmup(): Job? {
+    private fun startAppUpdateCheckDuringWarmup(isRetry: Boolean = false): Job? {
         val existing = com.example.data.update.GitHubReleaseUpdater.getCachedUpdate()
         if (existing != null) {
             applyAvailableUpdateToUi(existing)
         }
         if (com.example.data.update.GitHubReleaseUpdater.hasCheckedSuccessfully()) {
+            appUpdateRetryJob?.cancel()
+            appUpdateRetryJob = null
             return appUpdateCheckJob
         }
         if (appUpdateCheckJob?.isActive == true) {
             return appUpdateCheckJob
+        }
+        if (!isRetry) {
+            appUpdateRetryJob?.cancel()
+            appUpdateRetryJob = null
         }
         val appCtx = applicationContext
         val job = lifecycleScope.launch(Dispatchers.IO) {
@@ -1136,6 +1145,29 @@ class MainActivity : FragmentActivity() {
                     withContext(Dispatchers.Main) {
                         if (!isFinishing && !isDestroyed) {
                             applyAvailableUpdateToUi(found)
+                        }
+                    }
+                }
+            }
+            if (!isFinishing && !isDestroyed &&
+                !com.example.data.update.GitHubReleaseUpdater.hasCheckedSuccessfully() &&
+                appUpdateRetryCount < 2
+            ) {
+                withContext(Dispatchers.Main) {
+                    if (!isFinishing && !isDestroyed &&
+                        !com.example.data.update.GitHubReleaseUpdater.hasCheckedSuccessfully() &&
+                        appUpdateRetryCount < 2
+                    ) {
+                        val delayMs = if (appUpdateRetryCount == 0) 3_000L else 8_000L
+                        appUpdateRetryCount++
+                        appUpdateRetryJob?.cancel()
+                        appUpdateRetryJob = lifecycleScope.launch {
+                            kotlinx.coroutines.delay(delayMs)
+                            if (!isFinishing && !isDestroyed &&
+                                !com.example.data.update.GitHubReleaseUpdater.hasCheckedSuccessfully()
+                            ) {
+                                startAppUpdateCheckDuringWarmup(isRetry = true)
+                            }
                         }
                     }
                 }
@@ -1156,6 +1188,7 @@ class MainActivity : FragmentActivity() {
         if (!com.example.data.update.GitHubReleaseUpdater.hasCheckedSuccessfully() &&
             appUpdateCheckJob?.isActive != true
         ) {
+            appUpdateRetryCount = 0
             startAppUpdateCheckDuringWarmup()
         }
     }
@@ -1167,18 +1200,28 @@ class MainActivity : FragmentActivity() {
         if (::playerAdapter.isInitialized) {
             runCatching {
                 if (changed || (found != null && playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) < 0)) {
-                    val atTop = ::rvPlayers.isInitialized && rvPlayers.computeVerticalScrollOffset() <= 0
+                    val atTop = ::rvPlayers.isInitialized && run {
+                        val lm = rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager
+                        (lm?.findFirstCompletelyVisibleItemPosition() ?: 0) <= 0 ||
+                            rvPlayers.computeVerticalScrollOffset() <= 0
+                    }
                     playerAdapter.updateAvailableUpdate(found, this)
                     lastRenderedSettingsKey = buildCurrentSettingsKey()
                     if (found != null && ::rvPlayers.isInitialized) {
-                        rvPlayers.post {
-                            if (!isFinishing && !isDestroyed && currentTab == TAB_SETTINGS &&
+                        // Always pull row 0 into view when DiffUtil inserts the update bar above
+                        // an existing SectionHeader anchor, even if Settings is currently off-screen.
+                        val scrollToTop = {
+                            if (!isFinishing && !isDestroyed &&
                                 playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) >= 0 &&
-                                (atTop || !rvPlayers.hasFocus() || rvPlayers.computeVerticalScrollOffset() <= 0)
+                                (currentTab != TAB_SETTINGS || atTop || !rvPlayers.hasFocus() || rvPlayers.computeVerticalScrollOffset() <= 0)
                             ) {
-                                rvPlayers.scrollToPosition(0)
+                                (rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
+                                    ?.scrollToPositionWithOffset(0, 0)
+                                    ?: rvPlayers.scrollToPosition(0)
                             }
                         }
+                        scrollToTop()
+                        rvPlayers.post { scrollToTop() }
                     }
                     if (splashOverlayView != null) {
                         preWarmTabsBehindSplash()
@@ -1297,6 +1340,8 @@ class MainActivity : FragmentActivity() {
         cancelMatchesWork()
         appUpdateCheckJob?.cancel()
         appUpdateCheckJob = null
+        appUpdateRetryJob?.cancel()
+        appUpdateRetryJob = null
         tabLoadDebounceJob?.cancel()
         tabLoadDebounceJob = null
         channelPlayJob?.cancel()
@@ -5017,9 +5062,15 @@ class MainActivity : FragmentActivity() {
         val key = currentTabStateKey(TAB_SETTINGS)
         savedScrollStateByTabKey.remove(key)
         savedFocusPosByTabKey.remove(key)
-        if (::rvPlayers.isInitialized && rvPlayers.computeVerticalScrollOffset() != 0) {
-            (rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
-                ?.scrollToPositionWithOffset(0, 0)
+        if (::rvPlayers.isInitialized) {
+            val lm = rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager
+            val firstVisible = lm?.findFirstCompletelyVisibleItemPosition() ?: RecyclerView.NO_POSITION
+            if (rvPlayers.computeVerticalScrollOffset() != 0 ||
+                (playerAdapter.itemCount > 0 && firstVisible != 0)
+            ) {
+                lm?.scrollToPositionWithOffset(0, 0)
+                    ?: rvPlayers.scrollToPosition(0)
+            }
         }
     }
 
@@ -8979,9 +9030,7 @@ class MainActivity : FragmentActivity() {
         if (pendingTag != null) {
             restoreSettingsRowFocus(pendingTag)
         } else {
-            if (rvPlayers.computeVerticalScrollOffset() != 0) {
-                resetSettingsScrollToTop()
-            }
+            resetSettingsScrollToTop()
             if (focusGrid && !rvPlayers.hasFocus()) {
                 rvPlayers.requestFocus()
             }

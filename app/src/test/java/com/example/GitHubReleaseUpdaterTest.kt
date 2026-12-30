@@ -729,5 +729,157 @@ class GitHubReleaseUpdaterTest {
         assertEquals(1.0f, vh.itemView.scaleX, 0.001f)
         assertEquals(1.0f, vh.itemView.scaleY, 0.001f)
     }
+
+    @Test
+    fun atomFailure_fallsBackToReleasesJsonApiAndExtractsRealAssetMetadata() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val running = AtomicBoolean(true)
+        val atomHits = AtomicInteger(0)
+        val apiHits = AtomicInteger(0)
+        val releasesJson = """
+            [
+              {
+                "tag_name": "v1.99",
+                "draft": true,
+                "html_url": "https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.99",
+                "assets": []
+              },
+              {
+                "tag_name": "log-v1.80",
+                "draft": false,
+                "html_url": "https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/log-v1.80",
+                "assets": [
+                  {
+                    "name": "ZenTV-LOG-v1.80.apk",
+                    "browser_download_url": "https://github.com/jamalalhalabi33-max/ZenTV/releases/download/log-v1.80/ZenTV-LOG-v1.80.apk",
+                    "size": 24000000
+                  }
+                ]
+              },
+              {
+                "tag_name": "v1.55",
+                "draft": false,
+                "html_url": "https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.55",
+                "assets": [
+                  {
+                    "name": "ZenTV-universal-v1.55.apk",
+                    "browser_download_url": "https://github.com/jamalalhalabi33-max/ZenTV/releases/download/v1.55/ZenTV-universal-v1.55.apk",
+                    "size": 21500123
+                  }
+                ]
+              }
+            ]
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val serverThread = Thread {
+            while (running.get()) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                Thread {
+                    runCatching {
+                        sock.use { s ->
+                            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                            val reqLine = reader.readLine() ?: return@use
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            val out = s.getOutputStream()
+                            if (reqLine.contains("/releases.atom")) {
+                                atomHits.incrementAndGet()
+                                out.write("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                            } else {
+                                apiHits.incrementAndGet()
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${releasesJson.size}\r\nConnection: close\r\n\r\n").toByteArray()
+                                )
+                                out.write(releasesJson)
+                            }
+                            out.flush()
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(3, TimeUnit.SECONDS)
+                .build()
+            val update = GitHubReleaseUpdater.checkForUpdateOnce(
+                context = ctx,
+                currentVersionName = "1.40",
+                isLogEdition = false,
+                feedUrlOverride = "http://127.0.0.1:$port/releases.atom",
+                apiFallbackUrlOverride = "http://127.0.0.1:$port/api/releases",
+                clientOverride = client
+            )
+            assertEquals(1, atomHits.get())
+            assertEquals(1, apiHits.get())
+            assertTrue(GitHubReleaseUpdater.hasCheckedSuccessfully())
+            assertNotNull(update)
+            assertEquals("1.55", update!!.versionName)
+            assertEquals("v1.55", update.tagName)
+            assertEquals("ZenTV-universal-v1.55.apk", update.assetName)
+            assertEquals(21500123L, update.assetSizeBytes)
+            assertFalse(update.isLogEdition)
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            serverThread.interrupt()
+        }
+    }
+
+    @Test
+    fun chunkedApkDownloader_probeFallsBackToSingleStreamOnHttp405() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val server = ServerSocket(0)
+        val port = server.localPort
+        val running = AtomicBoolean(true)
+        val serverThread = Thread {
+            while (running.get()) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                Thread {
+                    runCatching {
+                        sock.use { s ->
+                            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                            reader.readLine() ?: return@use
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            val out = s.getOutputStream()
+                            out.write("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                            out.flush()
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val client = OkHttpClient.Builder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(3, TimeUnit.SECONDS)
+                .build()
+            val downloader = ChunkedApkDownloader(ctx, client)
+            val probe = downloader.probeRemoteFile("http://127.0.0.1:$port/ZenTV-v1.55.apk", 12345L)
+            assertFalse(probe.supportsRanges)
+            assertEquals(12345L, probe.totalBytes)
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            serverThread.interrupt()
+        }
+    }
+
+    @Test
+    fun manifest_queriesIncludeApkPackageInstallerIntents() {
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        assertTrue(manifest.contains("""application/vnd.android.package-archive"""))
+        assertTrue(manifest.contains("""android.intent.action.INSTALL_PACKAGE"""))
+    }
 }
 
