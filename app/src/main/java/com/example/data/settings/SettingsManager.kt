@@ -69,7 +69,6 @@ class SettingsManager(private val context: Context) {
         private const val KEY_BEIN_FAV_CATEGORIES_JSON = "bein_fav_categories_json"
         private const val KEY_FULL_HLS_MODE = "full_hls_mode"
         private const val KEY_STALKERHEK_ENABLED = "stalkerhek_enabled"
-        private const val KEY_PREDICTIVE_BACK_ENABLED = "predictive_back_enabled"
         const val PACKAGE_BUILT_IN = "zentv_built_in_player"
 
         private val EXT_TS_REGEX = Regex("""([?&])(extension|output|type)=ts(?=&|$|#)""", RegexOption.IGNORE_CASE)
@@ -229,12 +228,6 @@ class SettingsManager(private val context: Context) {
     fun setStalkerhekEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_STALKERHEK_ENABLED, enabled).apply()
         com.example.player.StalkerHlsProxyManager.setEnabled(context, enabled)
-    }
-
-    fun isPredictiveBackEnabled(): Boolean = prefs.getBoolean(KEY_PREDICTIVE_BACK_ENABLED, false)
-
-    fun setPredictiveBackEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_PREDICTIVE_BACK_ENABLED, enabled).apply()
     }
 
     /**

@@ -597,55 +597,89 @@ object FavoriteCategoryPalette {
         cornerRadiusPx: Float,
         outPath: Path
     ) {
+        buildContinuousRoundedRectPath(
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            cornerRadiusPx = cornerRadiusPx,
+            smoothing = 1.0f,
+            outPath = outPath
+        )
+    }
+
+    /**
+     * Builds a C1-continuous rounded rectangle interpolating smoothly from a standard circular
+     * rounded corner (`smoothing = 0f`) to Apple's iOS continuous squircle (`smoothing = 1f`).
+     */
+    fun buildContinuousRoundedRectPath(
+        left: Float,
+        top: Float,
+        right: Float,
+        bottom: Float,
+        cornerRadiusPx: Float,
+        smoothing: Float,
+        outPath: Path
+    ) {
         outPath.reset()
         val w = (right - left).coerceAtLeast(0f)
         val h = (bottom - top).coerceAtLeast(0f)
         if (w <= 0.5f || h <= 0.5f) return
 
-        // Apple iOS continuous curve extends P = 1.528665 * R along each straight edge from corner.
-        // Leave >0.5px margin below min(w, h) * 0.5f so top+p < bottom-p and left+p < right-p strictly
-        // under float32 arithmetic and the resulting path remains strictly convex for Android TV outlines.
+        val s = smoothing.coerceIn(0f, 1f)
+        // Exact collinear 20-degree shoulder join ratios:
+        // s = 0f is a 3-segment circular arc (20° / 50° / 20°); s = 1f is Apple's 60% continuous curve.
+        val pRatio = 1.0f + (1.528665f - 1.0f) * s
+        val c1Ratio = 0.883349f + (1.088493f - 0.883349f) * s
+        val c2xRatio = 0.767596f + (0.868407f - 0.767596f) * s
+        val c2yRatio = 0.020410f * (1.0f - s)
+        val jxRatio = 0.657980f + (0.631494f - 0.657980f) * s
+        val jyRatio = 0.060307f + (0.086229f - 0.060307f) * s
+        val m1xRatio = 0.380213f + (0.372824f - 0.380213f) * s
+        val m1yRatio = 0.161406f + (0.180378f - 0.161406f) * s
+
+        // Leave >0.5px margin below min(w, h) * 0.5f so outlines stay strictly convex under float32.
         val maxSpan = ((min(w, h) * 0.495f) - 0.5f).coerceAtLeast(0f)
-        val desiredSpan = (cornerRadiusPx.coerceAtLeast(0f)) * 1.528665f
+        val desiredSpan = (cornerRadiusPx.coerceAtLeast(0f)) * pRatio
         val p = min(desiredSpan, maxSpan)
         if (p <= 0.5f) {
             outPath.addRect(left, top, right, bottom, Path.Direction.CW)
             return
         }
-        val u = p / 1.528665f
+        val u = p / pRatio
 
-        // Exact collinear 20-degree shoulder join ratios (C1 continuous & symmetric across corner diagonal)
-        val c1 = 1.088493f * u
-        val c2 = 0.868407f * u
-        val jx = 0.631494f * u
-        val jy = 0.086229f * u
-        val m1x = 0.372824f * u
-        val m1y = 0.180378f * u
+        val c1 = c1Ratio * u
+        val c2x = c2xRatio * u
+        val c2y = c2yRatio * u
+        val jx = jxRatio * u
+        val jy = jyRatio * u
+        val m1x = m1xRatio * u
+        val m1y = m1yRatio * u
 
         // Top edge -> Top-Right corner
         outPath.moveTo(left + p, top)
         outPath.lineTo(right - p, top)
-        outPath.cubicTo(right - c1, top, right - c2, top, right - jx, top + jy)
+        outPath.cubicTo(right - c1, top, right - c2x, top + c2y, right - jx, top + jy)
         outPath.cubicTo(right - m1x, top + m1y, right - m1y, top + m1x, right - jy, top + jx)
-        outPath.cubicTo(right, top + c2, right, top + c1, right, top + p)
+        outPath.cubicTo(right - c2y, top + c2x, right, top + c1, right, top + p)
 
         // Right edge -> Bottom-Right corner
         outPath.lineTo(right, bottom - p)
-        outPath.cubicTo(right, bottom - c1, right, bottom - c2, right - jy, bottom - jx)
+        outPath.cubicTo(right, bottom - c1, right - c2y, bottom - c2x, right - jy, bottom - jx)
         outPath.cubicTo(right - m1y, bottom - m1x, right - m1x, bottom - m1y, right - jx, bottom - jy)
-        outPath.cubicTo(right - c2, bottom, right - c1, bottom, right - p, bottom)
+        outPath.cubicTo(right - c2x, bottom - c2y, right - c1, bottom, right - p, bottom)
 
         // Bottom edge -> Bottom-Left corner
         outPath.lineTo(left + p, bottom)
-        outPath.cubicTo(left + c1, bottom, left + c2, bottom, left + jx, bottom - jy)
+        outPath.cubicTo(left + c1, bottom, left + c2x, bottom - c2y, left + jx, bottom - jy)
         outPath.cubicTo(left + m1x, bottom - m1y, left + m1y, bottom - m1x, left + jy, bottom - jx)
-        outPath.cubicTo(left, bottom - c2, left, bottom - c1, left, bottom - p)
+        outPath.cubicTo(left + c2y, bottom - c2x, left, bottom - c1, left, bottom - p)
 
         // Left edge -> Top-Left corner
         outPath.lineTo(left, top + p)
-        outPath.cubicTo(left, top + c1, left, top + c2, left + jy, top + jx)
+        outPath.cubicTo(left, top + c1, left + c2y, top + c2x, left + jy, top + jx)
         outPath.cubicTo(left + m1y, top + m1x, left + m1x, top + m1y, left + jx, top + jy)
-        outPath.cubicTo(left + c2, top, left + c1, top, left + p, top)
+        outPath.cubicTo(left + c2x, top + c2y, left + c1, top, left + p, top)
 
         outPath.close()
     }

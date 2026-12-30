@@ -594,6 +594,7 @@ class ZeroStreamEngine(
         }
 
         val exo = exoBuilder.build()
+        exo.videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
 
         silentAudioWatchdog = SilentAudioWatchdog(
             player = exo,
@@ -1687,36 +1688,36 @@ class ZeroStreamEngine(
         ): LiveBufferConfig {
             return when {
                 isTvDevice && constrainedHeap -> LiveBufferConfig(
-                    minBufferMs = 8_000,
-                    maxBufferMs = 16_000,
+                    minBufferMs = 1_500,
+                    maxBufferMs = 2_000,
                     bufferForPlaybackMs = 250,
                     bufferForPlaybackAfterRebufferMs = 350,
-                    targetBufferBytes = 10 * 1024 * 1024,
+                    targetBufferBytes = 3 * 1024 * 1024,
                     backBufferMs = 0
                 )
                 isTvDevice -> LiveBufferConfig(
-                    minBufferMs = 12_000,
-                    maxBufferMs = 24_000,
-                    bufferForPlaybackMs = 150,
-                    bufferForPlaybackAfterRebufferMs = 100,
-                    targetBufferBytes = 16 * 1024 * 1024,
+                    minBufferMs = 1_500,
+                    maxBufferMs = 2_000,
+                    bufferForPlaybackMs = 200,
+                    bufferForPlaybackAfterRebufferMs = 300,
+                    targetBufferBytes = 4 * 1024 * 1024,
                     backBufferMs = 0
                 )
                 constrainedHeap -> LiveBufferConfig(
-                    minBufferMs = 10_000,
-                    maxBufferMs = 20_000,
-                    bufferForPlaybackMs = 150,
-                    bufferForPlaybackAfterRebufferMs = 100,
-                    targetBufferBytes = 14 * 1024 * 1024,
-                    backBufferMs = 1_000
+                    minBufferMs = 2_000,
+                    maxBufferMs = 3_500,
+                    bufferForPlaybackMs = 200,
+                    bufferForPlaybackAfterRebufferMs = 300,
+                    targetBufferBytes = 5 * 1024 * 1024,
+                    backBufferMs = 0
                 )
                 else -> LiveBufferConfig(
-                    minBufferMs = 15_000,
-                    maxBufferMs = 30_000,
+                    minBufferMs = 2_500,
+                    maxBufferMs = 5_000,
                     bufferForPlaybackMs = 200,
                     bufferForPlaybackAfterRebufferMs = 100,
-                    targetBufferBytes = 24 * 1024 * 1024,
-                    backBufferMs = 2_000
+                    targetBufferBytes = 8 * 1024 * 1024,
+                    backBufferMs = 1_000
                 )
             }
         }

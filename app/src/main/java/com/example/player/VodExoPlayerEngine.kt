@@ -132,6 +132,7 @@ class VodExoPlayerEngine(
             .setSeekBackIncrementMs(SEEK_INCREMENT_MS)
             .setSeekForwardIncrementMs(SEEK_INCREMENT_MS)
             .build()
+        exo.videoScalingMode = C.VIDEO_SCALING_MODE_SCALE_TO_FIT
 
         exo.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {

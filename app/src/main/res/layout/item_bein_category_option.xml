@@ -3,32 +3,33 @@
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:layout_marginBottom="6dp"
-    android:background="@drawable/bg_starter_tab_card"
+    android:layout_marginBottom="8dp"
+    android:background="@drawable/bg_match_source_row"
     android:clickable="true"
     android:focusable="true"
     android:focusableInTouchMode="false"
     android:gravity="center_vertical"
-    android:minHeight="42dp"
+    android:minHeight="52dp"
     android:orientation="horizontal"
-    android:paddingStart="12dp"
-    android:paddingTop="7dp"
-    android:paddingEnd="12dp"
-    android:paddingBottom="7dp">
+    android:paddingStart="16dp"
+    android:paddingTop="12dp"
+    android:paddingEnd="16dp"
+    android:paddingBottom="12dp">
 
     <ImageView
         android:id="@+id/iv_bein_cat_star"
         android:layout_width="16dp"
         android:layout_height="16dp"
+        android:layout_marginEnd="12dp"
         android:contentDescription="@null"
         android:src="@drawable/ic_star_filled"
         android:tint="@color/zen_gold"
+        android:visibility="gone"
         tools:ignore="UseAppTint" />
 
     <LinearLayout
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginStart="10dp"
         android:layout_weight="1"
         android:orientation="vertical">
 
@@ -40,25 +41,27 @@
             android:fontFamily="@font/space_grotesk"
             android:maxLines="1"
             android:textColor="@color/zen_text_primary"
-            android:textSize="12.5sp"
+            android:textSize="14sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tv_bein_cat_sub"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:fontFamily="@font/space_grotesk"
             android:maxLines="1"
             android:textColor="@color/zen_text_muted"
-            android:textSize="10.5sp" />
+            android:textSize="11.5sp"
+            android:visibility="gone" />
     </LinearLayout>
 
     <ImageView
         android:id="@+id/iv_bein_cat_check"
-        android:layout_width="20dp"
-        android:layout_height="20dp"
-        android:layout_marginStart="8dp"
+        android:layout_width="22dp"
+        android:layout_height="22dp"
+        android:layout_marginStart="12dp"
         android:contentDescription="@null"
         android:src="@drawable/ic_circle_outline" />
 

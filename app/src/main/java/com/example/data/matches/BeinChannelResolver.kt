@@ -81,6 +81,19 @@ object BeinChannelResolver {
         categoryServersCache.clear()
     }
 
+    private val URL_LIKE_SUBTITLE_REGEX = Regex(
+        """(?i)(?:https?://|www\.|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?(?:/\S*)?|[a-z0-9-]+(?:\.[a-z0-9-]+)+:\d{2,5}(?:/\S*)?|[a-z0-9-]+(?:\.[a-z0-9-]+)+/\S*)"""
+    )
+
+    internal fun sanitizeCategorySubtitle(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (trimmed.contains("://") || URL_LIKE_SUBTITLE_REGEX.containsMatchIn(trimmed)) {
+            return ""
+        }
+        return trimmed
+    }
+
     fun loadFavoriteCategoryOptions(db: ZenDatabaseHelper): List<BeinFavoriteCategoryOption> {
         val options = ArrayList<BeinFavoriteCategoryOption>()
         val m3uCats: List<FavoriteCategory> = db.getFavoriteCategories()
@@ -94,7 +107,7 @@ object BeinChannelResolver {
                 BeinFavoriteCategoryOption(
                     id = "$PREFIX_M3U${cat.id}",
                     displayTitle = cat.effectiveName("All Channels"),
-                    subtitle = cat.playlistName,
+                    subtitle = sanitizeCategorySubtitle(cat.playlistName),
                     channelCount = count
                 )
             )
@@ -108,7 +121,7 @@ object BeinChannelResolver {
                 BeinFavoriteCategoryOption(
                     id = "$PREFIX_STALKER${fav.id}",
                     displayTitle = fav.name,
-                    subtitle = fav.portalName,
+                    subtitle = sanitizeCategorySubtitle(fav.portalName),
                     channelCount = cachedCount
                 )
             )

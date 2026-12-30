@@ -208,7 +208,7 @@ class TvImageLoader private constructor(context: Context) {
         private const val MATCH_LOGO_PURGE_PREFS = "zentv_match_logo_purge_v1"
         private const val KEY_NEXT_MATCH_LOGO_PURGE_MS = "next_purge_ms"
         private const val KEY_CACHED_MATCH_LOGO_URLS = "cached_urls"
-        private const val MATCH_LOGO_CACHE_KEY_SUFFIX = "#zen_match_v3s"
+        private const val MATCH_LOGO_CACHE_KEY_SUFFIX = "#zen_match_v4s"
         private val NO_PERM_FILE = File("/__zentv_no_perm_file__")
         private val MATCH_LOGO_STROKE_TRANSFORMATION = MatchLogoPolishTransformation(stripWhiteBox = false)
         private val MATCH_LOGO_FULL_TRANSFORMATION = MatchLogoPolishTransformation(stripWhiteBox = true)
@@ -398,6 +398,93 @@ class TvImageLoader private constructor(context: Context) {
          * (e.g. dark navy or black silhouettes/wordmarks on transparent backgrounds) that disappear
          * on ZenTV's dark match cards, while leaving colorful or white-bordered crests untouched.
          */
+        internal fun centerAndTrimLogo(src: Bitmap): Bitmap {
+            val w = src.width
+            val h = src.height
+            if (w <= 4 || h <= 4) return src
+            val pixels = IntArray(w * h)
+            src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+            var minX = w
+            var minY = h
+            var maxX = -1
+            var maxY = -1
+            val alphaThreshold = 24
+            for (y in 0 until h) {
+                val rowOffset = y * w
+                for (x in 0 until w) {
+                    val a = (pixels[rowOffset + x] ushr 24) and 0xFF
+                    if (a >= alphaThreshold) {
+                        if (x < minX) minX = x
+                        if (x > maxX) maxX = x
+                        if (y < minY) minY = y
+                        if (y > maxY) maxY = y
+                    }
+                }
+            }
+            if (maxX < minX || maxY < minY) return src
+
+            val leftPad = minX
+            val rightPad = (w - 1) - maxX
+            val topPad = minY
+            val bottomPad = (h - 1) - maxY
+            val maxMarginRatioX = maxOf(leftPad, rightPad).toFloat() / w.toFloat()
+            val maxMarginRatioY = maxOf(topPad, bottomPad).toFloat() / h.toFloat()
+            val asymmetryX = kotlin.math.abs(leftPad - rightPad).toFloat() / w.toFloat()
+            val asymmetryY = kotlin.math.abs(topPad - bottomPad).toFloat() / h.toFloat()
+
+            // Leave already well-centered, tightly-framed logos untouched.
+            if (maxMarginRatioX <= 0.04f && maxMarginRatioY <= 0.04f &&
+                asymmetryX <= 0.02f && asymmetryY <= 0.02f
+            ) {
+                return src
+            }
+
+            val contentW = (maxX - minX + 1).coerceAtLeast(1)
+            val contentH = (maxY - minY + 1).coerceAtLeast(1)
+            val contentMax = maxOf(contentW, contentH)
+            val uniformPad = (contentMax * 0.03f).toInt().coerceAtLeast(1)
+            val rawSquare = contentMax + uniformPad * 2
+            val targetSquare = rawSquare.coerceAtMost(maxOf(w, h).coerceAtLeast(contentMax))
+            val drawScale = if (rawSquare > targetSquare) {
+                (targetSquare - 2).coerceAtLeast(1).toFloat() / contentMax.toFloat()
+            } else {
+                1f
+            }
+            val dstW = (contentW * drawScale).toInt().coerceAtLeast(1)
+            val dstH = (contentH * drawScale).toInt().coerceAtLeast(1)
+            val dstLeft = (targetSquare - dstW) / 2
+            val dstTop = (targetSquare - dstH) / 2
+
+            return runCatching {
+                val out = Bitmap.createBitmap(targetSquare, targetSquare, Bitmap.Config.ARGB_8888)
+                if (drawScale == 1f && dstW == contentW && dstH == contentH) {
+                    val outPixels = IntArray(targetSquare * targetSquare)
+                    for (row in 0 until contentH) {
+                        val srcOffset = (minY + row) * w + minX
+                        val dstOffset = (dstTop + row) * targetSquare + dstLeft
+                        System.arraycopy(pixels, srcOffset, outPixels, dstOffset, contentW)
+                    }
+                    out.setPixels(outPixels, 0, targetSquare, 0, 0, targetSquare, targetSquare)
+                } else {
+                    val cropped = Bitmap.createBitmap(src, minX, minY, contentW, contentH)
+                    val scaled = Bitmap.createScaledBitmap(cropped, dstW, dstH, true)
+                    val scaledPixels = IntArray(dstW * dstH)
+                    scaled.getPixels(scaledPixels, 0, dstW, 0, 0, dstW, dstH)
+                    val outPixels = IntArray(targetSquare * targetSquare)
+                    for (row in 0 until dstH) {
+                        val srcOffset = row * dstW
+                        val dstOffset = (dstTop + row) * targetSquare + dstLeft
+                        System.arraycopy(scaledPixels, srcOffset, outPixels, dstOffset, dstW)
+                    }
+                    out.setPixels(outPixels, 0, targetSquare, 0, 0, targetSquare, targetSquare)
+                    if (scaled !== cropped) scaled.recycle()
+                    if (cropped !== src) cropped.recycle()
+                }
+                out
+            }.getOrDefault(src)
+        }
+
         internal fun needsLightContourStroke(src: Bitmap): Boolean {
             val w = src.width
             val h = src.height
@@ -1732,18 +1819,19 @@ class TvImageLoader private constructor(context: Context) {
         private val stripWhiteBox: Boolean
     ) : coil.transform.Transformation {
         override val cacheKey: String = if (stripWhiteBox) {
-            "zentv_match_logo_polish_strip_v3"
+            "zentv_match_logo_polish_strip_v4"
         } else {
-            "zentv_match_logo_polish_stroke_v3"
+            "zentv_match_logo_polish_stroke_v4"
         }
 
         override suspend fun transform(input: Bitmap, size: coil.size.Size): Bitmap {
             val capped = downscaleOversizedBitmap(input, maxEdgePx = MATCH_LOGO_DECODE_PX)
             val cleaned = if (stripWhiteBox) removeSolidWhiteBackground(capped) else capped
-            return if (needsLightContourStroke(cleaned)) {
-                addWhiteOuterStroke(cleaned)
+            val centered = centerAndTrimLogo(cleaned)
+            return if (needsLightContourStroke(centered)) {
+                addWhiteOuterStroke(centered)
             } else {
-                cleaned
+                centered
             }
         }
 

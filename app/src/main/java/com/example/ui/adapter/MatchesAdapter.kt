@@ -18,6 +18,7 @@ import com.example.data.image.TvImageLoader
 import com.example.data.matches.BeinArabicEpgRepository
 import com.example.data.matches.MatchStatus
 import com.example.data.matches.SportMatch
+import com.example.ui.MatchCardDrawableFactory
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
 
@@ -163,6 +164,8 @@ class MatchesAdapter(
         private var lastAppliedTier: LayoutTier? = null
         private var lastVisualMode: Int = -1 // 0=live, 1=ended_score, 2=ended_ft, 3=upcoming
         private var lastCompactMode: Boolean? = null
+        private var lastBgStyle: MatchCardDrawableFactory.Style? = null
+        private var lastBgRadiusDp: Float = -1f
         private var lastHomeLogoUrl: String? = null
         private var lastAwayLogoUrl: String? = null
         private var lastKickoffRaw: String? = null
@@ -177,7 +180,10 @@ class MatchesAdapter(
         }
 
         init {
-            FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
+            val isTv = MobileScreenHelper.isTelevisionDevice(itemView.context)
+            val focusScale = if (isTv) TV_FOCUS_SCALE else 1.0f
+            val focusElevation = if (isTv) 2f else 0f
+            FocusUtils.applyFocusHighlight(itemView, scale = focusScale, elevationDp = focusElevation, duration = 150L)
             FocusUtils.applyPressFeedback(itemView, pressScale = 0.97f)
             FocusUtils.applyDpadPressFeedback(itemView, pressFactor = 0.97f)
         }
@@ -284,12 +290,23 @@ class MatchesAdapter(
                 else -> 3
             }
 
+            val bgStyle = when (visualMode) {
+                0 -> MatchCardDrawableFactory.Style.LIVE
+                1, 2 -> MatchCardDrawableFactory.Style.ENDED
+                else -> MatchCardDrawableFactory.Style.UPCOMING
+            }
+            val radiusDp = MatchCardDrawableFactory.radiusDpFor(tier == LayoutTier.MOBILE_PORTRAIT)
+            if (lastBgStyle != bgStyle || lastBgRadiusDp != radiusDp) {
+                lastBgStyle = bgStyle
+                lastBgRadiusDp = radiusDp
+                itemView.background = MatchCardDrawableFactory.create(bgStyle, density, radiusDp)
+            }
+
             if (lastVisualMode != visualMode || lastCompactMode != isCompact) {
                 lastVisualMode = visualMode
                 lastCompactMode = isCompact
                 when (visualMode) {
                     0 -> {
-                        itemView.setBackgroundResource(R.drawable.bg_match_card_live)
                         itemView.setOnClickListener(liveClickListener)
                         itemView.isClickable = true
                         ivHomeLogo.clearColorFilter()
@@ -304,7 +321,6 @@ class MatchesAdapter(
                         tvCenterSub.visibility = View.GONE
                     }
                     1 -> {
-                        itemView.setBackgroundResource(R.drawable.bg_match_card_ended)
                         itemView.setOnClickListener(null)
                         itemView.isClickable = false
                         ivHomeLogo.colorFilter = ENDED_LOGO_FILTER
@@ -321,7 +337,6 @@ class MatchesAdapter(
                         tvCenterSub.visibility = View.VISIBLE
                     }
                     2 -> {
-                        itemView.setBackgroundResource(R.drawable.bg_match_card_ended)
                         itemView.setOnClickListener(null)
                         itemView.isClickable = false
                         ivHomeLogo.colorFilter = ENDED_LOGO_FILTER
@@ -336,7 +351,6 @@ class MatchesAdapter(
                         tvCenterSub.visibility = View.GONE
                     }
                     else -> {
-                        itemView.setBackgroundResource(R.drawable.bg_match_card_upcoming)
                         itemView.setOnClickListener(null)
                         itemView.isClickable = false
                         ivHomeLogo.clearColorFilter()
@@ -390,6 +404,9 @@ class MatchesAdapter(
 
     companion object {
         const val PAYLOAD_LAYOUT_TIER = "payload_layout_tier"
+        // Favorites category TV focus enlargement is 1.015f; match bars use 15% less gain:
+        // 1.0f + (1.015f - 1.0f) * 0.85f = 1.01275f
+        const val TV_FOCUS_SCALE = 1.01275f
 
         private val ENDED_LOGO_FILTER: ColorMatrixColorFilter by lazy {
             val saturation = ColorMatrix().apply { setSaturation(0.45f) }

@@ -90,7 +90,6 @@
     <string name="setting_full_hls_mode_on">On</string>
     <string name="setting_full_hls_mode_off">Off</string>
     <string name="setting_stalkerhek_title">Stalkerhek</string>
-    <string name="setting_predictive_back_title">Predictive back</string>
     <string name="back_press_again_to_exit">Press back again to exit</string>
     <string name="matches_source_dialog_title">Match source</string>
     <string name="match_source_bein_name">beIN Sports</string>

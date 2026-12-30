@@ -194,19 +194,20 @@ class MatchesSourceDialog(
     private fun applySpec(config: android.content.res.Configuration? = null) {
         val m = ZenDialogSpec.of(context, config)
         val px: (Float) -> Int = { ZenDialogSpec.dp(context, it) }
-        val pad = px(m.paddingDp)
-        val ctrlH = px(m.controlHeightDp).coerceAtLeast(px(40f))
+        val padH = px(m.paddingDp + 6f)
+        val padV = px(m.paddingDp + 4f)
+        val ctrlH = px(m.controlHeightDp).coerceAtLeast(px(44f))
         val btnMinW = px(m.footerBtnMinWidthDp)
 
-        rootView.setPadding(pad, pad, pad, pad)
+        rootView.setPadding(padH, padV, padH, padV)
         tvTitle.textSize = m.formTitleSizeSp
 
-        (llBeinCategorySection.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.headerToContentDp)
+        (llBeinCategorySection.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.headerToContentDp + 4f)
         tvBeinCategoryHeader.textSize = m.labelSizeSp
-        (rvBeinCategories.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.labelToFieldDp)
-        (tvEmptyCategories.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.labelToFieldDp)
+        (rvBeinCategories.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.labelToFieldDp + 4f)
+        (tvEmptyCategories.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.labelToFieldDp + 4f)
 
-        (footerRow.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.footerTopGapDp)
+        (footerRow.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin = px(m.footerTopGapDp + 6f)
         listOf(btnCancel, btnSave).forEach { btn ->
             btn.textSize = m.buttonTextSizeSp
             btn.minWidth = btnMinW
@@ -261,13 +262,13 @@ class MatchesSourceDialog(
             val chromeHeight = rootView.measuredHeight
             rvBeinCategories.visibility = View.VISIBLE
 
-            val rowApproxPx = ZenDialogSpec.dp(context, 50f)
+            val rowApproxPx = ZenDialogSpec.dp(context, 60f)
             val naturalListCap = minOf(
                 rowApproxPx * favoriteCategories.size.coerceAtLeast(1),
-                ZenDialogSpec.dp(context, if (m.isMobileLandscape) 190f else 310f)
+                ZenDialogSpec.dp(context, if (m.isMobileLandscape) 196f else 336f)
             )
-            val availForList = (maxHeight - chromeHeight).coerceAtLeast(ZenDialogSpec.dp(context, 48f))
-            val desiredListHeight = if (favoriteCategories.size <= 3 && rowApproxPx * favoriteCategories.size <= availForList) {
+            val availForList = (maxHeight - chromeHeight).coerceAtLeast(ZenDialogSpec.dp(context, 52f))
+            val desiredListHeight = if (favoriteCategories.size <= 4 && rowApproxPx * favoriteCategories.size <= availForList) {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             } else {
                 minOf(naturalListCap, availForList)
@@ -352,6 +353,7 @@ class MatchesSourceDialog(
     ) : RecyclerView.Adapter<CategoryOptionAdapter.VH>() {
 
         inner class VH(itemView: View) : RecyclerView.ViewHolder(itemView) {
+            val ivLead: ImageView = itemView.findViewById(R.id.iv_bein_cat_star)
             val tvName: TextView = itemView.findViewById(R.id.tv_bein_cat_name)
             val tvSub: TextView = itemView.findViewById(R.id.tv_bein_cat_sub)
             val ivCheck: ImageView = itemView.findViewById(R.id.iv_bein_cat_check)
@@ -359,6 +361,7 @@ class MatchesSourceDialog(
             private val primary = ContextCompat.getColor(itemView.context, R.color.zen_text_primary)
             private var boundOpt: BeinFavoriteCategoryOption? = null
             private var lastTitle: String? = null
+            private var lastSub: String? = null
             private var lastSelected: Boolean? = null
 
             init {
@@ -399,6 +402,7 @@ class MatchesSourceDialog(
 
             fun bind(opt: BeinFavoriteCategoryOption, position: Int) {
                 boundOpt = opt
+                ivLead.visibility = View.GONE
                 val isSelected = opt.id in selectedIds
                 if (lastSelected != isSelected) {
                     lastSelected = isSelected
@@ -413,9 +417,16 @@ class MatchesSourceDialog(
                     lastTitle = opt.displayTitle
                     ArabicTypography.setText(tvName, opt.displayTitle, bold = true)
                 }
-                val subText = opt.subtitle
-                if (tvSub.text != subText) {
-                    tvSub.text = subText
+                val subText = com.example.data.matches.BeinChannelResolver.sanitizeCategorySubtitle(opt.subtitle)
+                if (lastSub != subText) {
+                    lastSub = subText
+                    if (subText.isEmpty()) {
+                        tvSub.text = ""
+                        tvSub.visibility = View.GONE
+                    } else {
+                        tvSub.text = subText
+                        tvSub.visibility = View.VISIBLE
+                    }
                 }
                 itemView.nextFocusUpId = if (position == 0) itemView.id else View.NO_ID
                 itemView.nextFocusDownId = if (position == options.lastIndex) {

@@ -4080,8 +4080,18 @@ class StalkerController(
             layoutEmpty.visibility = View.GONE
             rvStalker.visibility = View.VISIBLE
             (rvStalker.layoutManager as? GridLayoutManager)?.spanSizeLookup?.invalidateSpanIndexCache()
-            if (pendingDrillForward == null) {
-                pendingDrillForward = (restoreId == null && restoreScrollPos == RecyclerView.NO_POSITION)
+            val isInPlaceRestore = (restoreId != null || restoreScrollPos != RecyclerView.NO_POSITION)
+            if (isInPlaceRestore) {
+                pendingDrillForward = null
+                ZenMotion.cancelPendingPreDrawAnim(rvStalker)
+                ZenMotion.cancelViewZeroScale(rvStalker)
+                rvStalker.animate().cancel()
+                rvStalker.alpha = 1f
+                rvStalker.translationX = 0f
+                rvStalker.scaleX = 1f
+                rvStalker.scaleY = 1f
+            } else if (pendingDrillForward == null) {
+                pendingDrillForward = true
             }
             adapter.submitList(cached.map { StalkerListItem.MediaRow(it) }) {
                 if (expectedGen == loadGeneration &&

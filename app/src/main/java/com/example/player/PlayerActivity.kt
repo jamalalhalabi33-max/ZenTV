@@ -105,6 +105,11 @@ class PlayerActivity : AppCompatActivity() {
     private var rawSurfaceView: SurfaceView? = null
     private var rawTextureView: TextureView? = null
     private var liveStartupShutter: View? = null
+    private var liveRevealGeneration: Int = 0
+    private var liveSurfaceChangedConfirmed: Boolean = false
+    private var vodRevealGeneration: Int = 0
+    private var vodHasRenderedFirstFrame: Boolean = false
+    private var vodSizeKnown: Boolean = false
     private var freezeFrameOverlay: ImageView? = null
     private var freezeFrameBitmap: Bitmap? = null
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
@@ -397,8 +402,14 @@ class PlayerActivity : AppCompatActivity() {
                 setKeepContentOnPlayerReset(true)
                 setShutterBackgroundColor(if (prevController == null) Color.BLACK else Color.TRANSPARENT)
                 setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                if (prevController == null) {
+                    videoSurfaceView?.alpha = 0f
+                }
             }
             vodPlayerView = pv
+            vodHasRenderedFirstFrame = prevController != null
+            vodSizeKnown = prevController != null && currentVideoWidth > 0 && currentVideoHeight > 0
+            vodRevealGeneration++
             container.addView(pv, 0)
 
             val subOverlay = aiSubtitleView ?: SubtitleView(this).apply {
@@ -467,18 +478,55 @@ class PlayerActivity : AppCompatActivity() {
             vodEngine = engine
             val exoPlayer = engine.initPlayer()
 
+            val revealVodSurfaceWhenSettled = {
+                val targetPv = vodPlayerView
+                val surf = targetPv?.videoSurfaceView
+                if (targetPv != null && surf != null && surf.alpha < 0.99f &&
+                    vodHasRenderedFirstFrame && vodSizeKnown
+                ) {
+                    val gen = ++vodRevealGeneration
+                    targetPv.setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
+                    targetPv.requestLayout()
+                    surf.postOnAnimation {
+                        if (gen != vodRevealGeneration || isFinishing || isDestroyed) return@postOnAnimation
+                        surf.postOnAnimation {
+                            if (gen != vodRevealGeneration || isFinishing || isDestroyed) return@postOnAnimation
+                            if (vodPlayerView === targetPv) {
+                                surf.alpha = 1f
+                            }
+                        }
+                    }
+                }
+            }
+
             exoPlayer.addListener(object : Player.Listener {
+                override fun onRenderedFirstFrame() {
+                    vodHasRenderedFirstFrame = true
+                    if (vodSizeKnown) {
+                        revealVodSurfaceWhenSettled()
+                    } else {
+                        val gen = vodRevealGeneration
+                        mainHandler.postDelayed({
+                            if (gen == vodRevealGeneration && !isFinishing && !isDestroyed) {
+                                vodPlayerView?.videoSurfaceView?.alpha = 1f
+                            }
+                        }, 180L)
+                    }
+                }
+
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         currentVideoWidth = videoSize.width
                         currentVideoHeight = videoSize.height
                         currentPixelWidthHeightRatio = videoSize.pixelWidthHeightRatio
+                        vodSizeKnown = true
                         if (!isTv) {
                             vodPlayerView?.apply {
                                 setResizeMode(androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT)
                                 requestLayout()
                             }
                         }
+                        revealVodSurfaceWhenSettled()
                     }
                 }
 
@@ -977,25 +1025,61 @@ class PlayerActivity : AppCompatActivity() {
                 currentPixelWidthHeightRatio = 1f
             }
 
+            // On mobile portrait, pre-size the video surface to a centered 16:9 frame instead of
+            // MATCH_PARENT so BlastBufferQueue / MediaCodec can never flash a full-height stretched
+            // frame before the first onVideoSizeChanged callback arrives.
+            val containerW = container.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            val containerH = container.height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+            val isPortraitBounds = !MobileScreenHelper.isTelevisionDevice(this) &&
+                containerW > 0 && containerH > containerW
+            val initialVideoLp = if (isPortraitBounds) {
+                FrameLayout.LayoutParams(
+                    containerW,
+                    (containerW * 9f / 16f).toInt().coerceAtLeast(1),
+                    Gravity.CENTER
+                )
+            } else {
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+            }
+            liveRevealGeneration++
+            liveSurfaceChangedConfirmed = false
+
             if (settings.useSurfaceView) {
                 val surfaceView = SurfaceView(this).apply {
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
+                    layoutParams = initialVideoLp
+                    alpha = 0f
                     isClickable = false
                     isFocusable = false
                     holder.setKeepScreenOn(true)
+                    holder.addCallback(object : android.view.SurfaceHolder.Callback {
+                        override fun surfaceCreated(holder: android.view.SurfaceHolder) = Unit
+                        override fun surfaceChanged(
+                            holder: android.view.SurfaceHolder,
+                            format: Int,
+                            width: Int,
+                            height: Int
+                        ) {
+                            if (width > 0 && height > 0) {
+                                liveSurfaceChangedConfirmed = true
+                                maybeRevealLiveVideoSurface(forceFallbackDelay = false)
+                            }
+                        }
+                        override fun surfaceDestroyed(holder: android.view.SurfaceHolder) {
+                            liveSurfaceChangedConfirmed = false
+                        }
+                    })
                 }
                 rawSurfaceView = surfaceView
                 container.addView(surfaceView)
                 exoPlayer.setVideoSurfaceView(surfaceView)
             } else {
                 val textureView = TextureView(this).apply {
-                    layoutParams = FrameLayout.LayoutParams(
-                        FrameLayout.LayoutParams.MATCH_PARENT,
-                        FrameLayout.LayoutParams.MATCH_PARENT
-                    )
+                    layoutParams = initialVideoLp
+                    alpha = 0f
                     isClickable = false
                     isFocusable = false
                     keepScreenOn = true
@@ -1139,6 +1223,11 @@ class PlayerActivity : AppCompatActivity() {
         streamEngine = null
         rawSurfaceView = null
         rawTextureView = null
+        liveRevealGeneration++
+        liveSurfaceChangedConfirmed = false
+        vodRevealGeneration++
+        vodHasRenderedFirstFrame = false
+        vodSizeKnown = false
         mainHandler.removeCallbacks(liveShutterFallbackRunnable)
         liveStartupShutter = null
         clearFreezeFrameOverlay()
@@ -1543,11 +1632,18 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private val liveShutterFallbackRunnable = Runnable {
+        val videoView: View? = rawSurfaceView ?: rawTextureView
+        videoView?.alpha = 1f
         liveStartupShutter?.let { shutter ->
             if (shutter.visibility == View.VISIBLE) {
                 shutter.visibility = View.GONE
             }
         }
+    }
+
+    private fun revealLiveVideoNow(shutter: View, videoView: View) {
+        videoView.alpha = 1f
+        shutter.visibility = View.GONE
     }
 
     private fun maybeRevealLiveVideoSurface(forceFallbackDelay: Boolean) {
@@ -1563,17 +1659,27 @@ class PlayerActivity : AppCompatActivity() {
             val boundsMatch = targetW > 0 && targetH > 0 &&
                 kotlin.math.abs(videoView.width - targetW) <= 1 &&
                 kotlin.math.abs(videoView.height - targetH) <= 1
+            val isPortraitMobile = !MobileScreenHelper.isTelevisionDevice(this) &&
+                (rootContainer?.let { it.height > it.width } == true)
             mainHandler.removeCallbacks(liveShutterFallbackRunnable)
-            if (boundsMatch) {
-                shutter.visibility = View.GONE
-            } else {
-                // Wait one vsync frame after SurfaceView/TextureView immediate layout so SurfaceFlinger
-                // commits the properly scaled buffer before revealing it.
+            if (boundsMatch && (!isPortraitMobile || liveSurfaceChangedConfirmed || rawTextureView != null)) {
+                // Always wait 2 vsync frames after immediate layout so SurfaceFlinger /
+                // BlastBufferQueue finishes committing the contained video geometry before reveal.
+                val gen = ++liveRevealGeneration
                 videoView.postOnAnimation {
-                    if (!isFinishing && !isDestroyed && liveStartupShutter === shutter) {
-                        shutter.visibility = View.GONE
+                    if (gen != liveRevealGeneration || isFinishing || isDestroyed || liveStartupShutter !== shutter) {
+                        return@postOnAnimation
+                    }
+                    videoView.postOnAnimation {
+                        if (gen != liveRevealGeneration || isFinishing || isDestroyed || liveStartupShutter !== shutter) {
+                            return@postOnAnimation
+                        }
+                        revealLiveVideoNow(shutter, videoView)
                     }
                 }
+            } else {
+                // Wait for SurfaceFlinger surfaceChanged + fallback safety cap so we never stay black.
+                mainHandler.postDelayed(liveShutterFallbackRunnable, 140L)
             }
             return
         }
@@ -1646,6 +1752,9 @@ class PlayerActivity : AppCompatActivity() {
         if (!alreadyFullMatchParent &&
             (sizeDeltaSignificant || lp.gravity != android.view.Gravity.CENTER)
         ) {
+            if (sizeDeltaSignificant && videoView is SurfaceView) {
+                liveSurfaceChangedConfirmed = false
+            }
             lp.width = targetW
             lp.height = targetH
             lp.gravity = android.view.Gravity.CENTER

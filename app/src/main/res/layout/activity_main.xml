@@ -865,8 +865,8 @@
                 android:id="@+id/fl_matches_container"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:clipChildren="true"
-                android:clipToPadding="true">
+                android:clipChildren="false"
+                android:clipToPadding="false">
 
                 <LinearLayout
                     android:id="@+id/layout_matches_empty"
@@ -941,7 +941,9 @@
                     android:clipToPadding="false"
                     android:descendantFocusability="afterDescendants"
                     android:overScrollMode="never"
+                    android:paddingStart="4dp"
                     android:paddingTop="14dp"
+                    android:paddingEnd="4dp"
                     android:paddingBottom="16dp"
                     android:scrollbars="none"
                     android:visibility="gone" />

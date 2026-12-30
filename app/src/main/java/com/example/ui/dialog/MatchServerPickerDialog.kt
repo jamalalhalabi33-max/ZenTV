@@ -201,6 +201,7 @@ class MatchServerPickerDialog(
                 FocusUtils.applyPressFeedback(itemView, pressScale = 0.98f)
                 FocusUtils.applyDpadPressFeedback(itemView, pressFactor = 0.98f)
                 ivLead.setImageResource(R.drawable.ic_stalker_live)
+                ivLead.visibility = View.VISIBLE
                 ivTrail.setImageResource(R.drawable.ic_play)
                 ivTrail.visibility = View.VISIBLE
                 itemView.nextFocusLeftId = itemView.id
@@ -236,6 +237,7 @@ class MatchServerPickerDialog(
                 ArabicTypography.setText(tvName, server.displayName, bold = true)
                 val sub = server.categoryTitle.ifBlank { context.getString(R.string.match_source_bein_name) }
                 tvSub.text = sub
+                tvSub.visibility = View.VISIBLE
                 itemView.nextFocusUpId = if (position == 0) itemView.id else View.NO_ID
                 itemView.nextFocusDownId = if (position == servers.lastIndex) R.id.btn_matches_source_cancel else View.NO_ID
             }
