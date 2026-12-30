@@ -132,11 +132,12 @@ class MatchServerOverlayController(
 
     init {
         circleIconView = ImageView(context).apply {
-            setImageResource(R.drawable.ic_lan)
+            setImageResource(R.drawable.ic_match_server_glyph)
+            scaleType = ImageView.ScaleType.FIT_CENTER
             imageTintList = ColorStateList.valueOf(COLOR_GOLD)
             layoutParams = FrameLayout.LayoutParams(
-                dpInt(19f),
-                dpInt(19f),
+                dpInt(23f),
+                dpInt(23f),
                 Gravity.CENTER
             )
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -220,6 +221,9 @@ class MatchServerOverlayController(
         morphCard.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus) noteUserInteraction()
             morphCard.updateStrokeState(focused = hasFocus || isMenuExpanded)
+            circleIconView.imageTintList = ColorStateList.valueOf(
+                if (hasFocus && !isMenuExpanded) COLOR_GOLD_BRIGHT else COLOR_GOLD
+            )
         }
         morphCard.setOnKeyListener { _, keyCode, event ->
             if (event.action != KeyEvent.ACTION_DOWN) return@setOnKeyListener false
@@ -655,12 +659,17 @@ class MatchServerOverlayController(
 
         morphCard.setMorphBounds(w, h, r)
 
-        // Crossfade circle icon ↔ server list cleanly inside the single clipping outline
-        val circleAlpha = (1f - clampedForAlpha / 0.25f).coerceIn(0f, 1f)
+        // Smoothstep fade of the broadcast icon when expanding/collapsing, with subtle scale settle
+        val rawCircle = (1f - clampedForAlpha / 0.34f).coerceIn(0f, 1f)
+        val circleAlpha = rawCircle * rawCircle * (3f - 2f * rawCircle)
+        val iconScale = 0.84f + 0.16f * circleAlpha
         circleContent.alpha = circleAlpha
+        circleIconView.scaleX = iconScale
+        circleIconView.scaleY = iconScale
         circleContent.visibility = if (circleAlpha > 0.01f) View.VISIBLE else View.GONE
 
-        val menuAlpha = ((clampedForAlpha - 0.16f) / 0.56f).coerceIn(0f, 1f)
+        val rawMenu = ((clampedForAlpha - 0.18f) / 0.54f).coerceIn(0f, 1f)
+        val menuAlpha = rawMenu * rawMenu * (3f - 2f * rawMenu)
         menuContent.alpha = menuAlpha
         menuContent.visibility = if (menuAlpha > 0.01f) View.VISIBLE else View.GONE
     }
@@ -952,6 +961,7 @@ class MatchServerOverlayController(
             val title = TextView(parent.context).apply {
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
+                textAlignment = View.TEXT_ALIGNMENT_GRAVITY
                 textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -995,7 +1005,8 @@ class MatchServerOverlayController(
                 onClick: (MatchServerSpec) -> Unit,
                 onKey: (Int, KeyEvent) -> Boolean
             ) {
-                ArabicTypography.setText(title, spec.displayName, bold = isSelected)
+                val cleanLabel = com.example.data.matches.BeinChannelResolver.formatDisplayNameForUi(spec.displayName)
+                ArabicTypography.setText(title, cleanLabel, bold = isSelected)
                 title.setTextColor(if (isSelected) COLOR_GOLD_BRIGHT else COLOR_CREAM)
 
                 updateVisual(isSelected = isSelected, isFocused = row.hasFocus())

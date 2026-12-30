@@ -50,6 +50,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class StalkerController(
     private val activity: FragmentActivity,
@@ -65,6 +66,7 @@ class StalkerController(
     private val onOpenFromFavorites: () -> Unit,
     private val onContentFocusLockStart: (() -> Unit)? = null,
     private val onContentFocusReady: (() -> Unit)? = null,
+    private val onBeforeTargetFocusRequest: (() -> Unit)? = null,
     private val onReturnToFavorites: () -> Unit,
     private val onFavoritesDirty: () -> Unit,
     private val onStateChanged: (() -> Unit)? = null,
@@ -109,8 +111,9 @@ class StalkerController(
             (am?.memoryClass ?: 128) <= 128 ||
             (memInfo.totalMem in 1L..(1536L * 1024L * 1024L))
     }
+    @Volatile
     private var cachedPortals: List<StalkerPortal>? = null
-    private val cachedPortalsById = HashMap<String, StalkerPortal>(4)
+    private val cachedPortalsById = ConcurrentHashMap<String, StalkerPortal>(4)
     private val cachedSectionCategories = LruCache<String, List<StalkerCategory>>(if (isLowRamDevice) 6 else 18)
     private val cachedStalkerFavItems = LruCache<String, List<StalkerMediaItem>>(if (isLowRamDevice) 4 else 16)
     private var unfilteredPortals: List<StalkerPortal> = emptyList()
@@ -126,7 +129,7 @@ class StalkerController(
     private var unfilteredContainerHasMore = false
     private var unfilteredContainerTotalItems = 0
     private var unfilteredContainerContextKey = ""
-    private val portalFavoriteIdsCache = HashMap<String, MutableSet<String>>(4)
+    private val portalFavoriteIdsCache = ConcurrentHashMap<String, MutableSet<String>>(4)
     private val inFlightFavKeys = HashSet<String>()
     private val categoryCacheJobs = HashMap<String, Job>()
     private var showingCachedFavCategoryId: String? = null
@@ -490,6 +493,7 @@ class StalkerController(
     internal var posterColumnsCount: Int = 2
         private set
     private var preloadedFrontierItemIdx: Int = -1
+    private var restoreFocusGeneration: Long = 0L
     private var currentImageHeaders: Map<String, String> = emptyMap()
 
     companion object {
@@ -504,6 +508,8 @@ class StalkerController(
         private const val BG_HUGE_VOD_PREFETCH_ITEMS = 420
         private const val SERVER_SEARCH_DEBOUNCE_MS = 180L
         private const val SERVER_SEARCH_EAGER_MAX_PAGE = 6
+        private const val RESTORE_FOCUS_PATIENCE_MS = 1000L
+        private const val RESTORE_FOCUS_POLL_INTERVAL_MS = 80L
 
         internal fun isStaleTruncatedMeta(
             isAllCategory: Boolean,
@@ -5379,21 +5385,41 @@ class StalkerController(
         )
     }
 
-    fun restoreFocus(fallbackPos: Int, itemId: String?) {
+    fun findAttachedTargetView(fallbackPos: Int, itemId: String?): View? {
+        if (!rvStalker.isAttachedToWindow) return null
         val pos = if (itemId != null) {
             val found = adapter.findPositionByItemId(itemId)
             if (found != RecyclerView.NO_POSITION) found else fallbackPos
         } else {
             fallbackPos
         }
-        val count = adapter.itemCount
-        if (pos in 0 until count) {
-            val existingView = if (rvStalker.isAttachedToWindow) {
-                rvStalker.findViewHolderForAdapterPosition(pos)?.itemView
+        return if (pos in 0 until adapter.itemCount) {
+            rvStalker.findViewHolderForAdapterPosition(pos)?.itemView
+        } else {
+            null
+        }
+    }
+
+    fun restoreFocus(fallbackPos: Int, itemId: String?) {
+        val resolveTargetPos: () -> Int = {
+            val candidate = if (itemId != null) {
+                val found = adapter.findPositionByItemId(itemId)
+                if (found != RecyclerView.NO_POSITION) found else fallbackPos
             } else {
-                null
+                fallbackPos
             }
+            if (candidate in 0 until adapter.itemCount) candidate else RecyclerView.NO_POSITION
+        }
+
+        val initialPos = resolveTargetPos()
+        if (initialPos == RecyclerView.NO_POSITION && fallbackPos < 0 && itemId == null) {
+            onContentFocusReady?.invoke()
+            return
+        }
+        if (initialPos != RecyclerView.NO_POSITION && rvStalker.isAttachedToWindow) {
+            val existingView = rvStalker.findViewHolderForAdapterPosition(initialPos)?.itemView
             if (existingView != null && existingView.isFocusable) {
+                onBeforeTargetFocusRequest?.invoke()
                 if (existingView.hasFocus() || existingView.requestFocus()) {
                     rvStalker.post {
                         if (!activity.isFinishing && !activity.isDestroyed) {
@@ -5403,18 +5429,92 @@ class StalkerController(
                     return
                 }
             }
-            rvStalker.scrollToPosition(pos)
-            rvStalker.post {
-                if (activity.isFinishing || activity.isDestroyed || !rvStalker.isAttachedToWindow) {
-                    onContentFocusReady?.invoke()
-                    return@post
-                }
-                rvStalker.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
-                    ?: rvStalker.requestFocus()
+            rvStalker.scrollToPosition(initialPos)
+        }
+
+        val tryFocusAndUnlock: (Boolean) -> Boolean = { allowFallback ->
+            if (activity.isFinishing || activity.isDestroyed || !rvStalker.isAttachedToWindow) {
                 onContentFocusReady?.invoke()
+                true
+            } else {
+                val pos = resolveTargetPos()
+                val targetView = if (pos != RecyclerView.NO_POSITION) {
+                    rvStalker.findViewHolderForAdapterPosition(pos)?.itemView
+                } else {
+                    null
+                }
+                if (targetView != null && targetView.isFocusable) {
+                    onBeforeTargetFocusRequest?.invoke()
+                    val focused = targetView.hasFocus() || targetView.requestFocus()
+                    if (focused || allowFallback) {
+                        if (!focused) rvStalker.requestFocus()
+                        onContentFocusReady?.invoke()
+                        true
+                    } else {
+                        false
+                    }
+                } else if (allowFallback) {
+                    onBeforeTargetFocusRequest?.invoke()
+                    if (adapter.itemCount > 0) {
+                        if (pos != RecyclerView.NO_POSITION) {
+                            rvStalker.scrollToPosition(pos)
+                        }
+                        rvStalker.requestFocus()
+                    }
+                    onContentFocusReady?.invoke()
+                    true
+                } else {
+                    false
+                }
             }
-        } else {
-            onContentFocusReady?.invoke()
+        }
+
+        val waitToken = ++restoreFocusGeneration
+        rvStalker.post {
+            if (waitToken != restoreFocusGeneration) return@post
+            if (tryFocusAndUnlock(false)) return@post
+            val posNow = resolveTargetPos()
+            if (posNow != RecyclerView.NO_POSITION) {
+                rvStalker.layoutManager?.scrollToPosition(posNow)
+            }
+            var finished = false
+            lateinit var layoutListener: View.OnLayoutChangeListener
+            lateinit var pollRunnable: Runnable
+            lateinit var timeoutRunnable: Runnable
+            val cleanup = {
+                rvStalker.removeOnLayoutChangeListener(layoutListener)
+                rvStalker.removeCallbacks(pollRunnable)
+                rvStalker.removeCallbacks(timeoutRunnable)
+            }
+            timeoutRunnable = Runnable {
+                if (finished || waitToken != restoreFocusGeneration) return@Runnable
+                finished = true
+                cleanup()
+                tryFocusAndUnlock(true)
+            }
+            pollRunnable = Runnable {
+                if (finished || waitToken != restoreFocusGeneration) return@Runnable
+                val nextPos = resolveTargetPos()
+                if (nextPos != RecyclerView.NO_POSITION) {
+                    rvStalker.layoutManager?.scrollToPosition(nextPos)
+                }
+                if (tryFocusAndUnlock(false)) {
+                    finished = true
+                    cleanup()
+                } else {
+                    rvStalker.postDelayed(pollRunnable, RESTORE_FOCUS_POLL_INTERVAL_MS)
+                }
+            }
+            layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (finished || waitToken != restoreFocusGeneration) return@OnLayoutChangeListener
+                if (tryFocusAndUnlock(false)) {
+                    finished = true
+                    cleanup()
+                }
+            }
+            rvStalker.addOnLayoutChangeListener(layoutListener)
+            rvStalker.postDelayed(pollRunnable, RESTORE_FOCUS_POLL_INTERVAL_MS)
+            rvStalker.postDelayed(timeoutRunnable, RESTORE_FOCUS_PATIENCE_MS)
         }
     }
 

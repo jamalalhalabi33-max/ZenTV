@@ -33,6 +33,7 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.view.ViewTreeObserver
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
@@ -266,7 +267,9 @@ class MainActivity : FragmentActivity() {
     private var isRestoringUi = false
     private var startupFocusGuardPending = false
     private var contentFocusLockActive = false
+    private var patientReturnFocusLockActive = false
     private var contentFocusLockGeneration: Long = 0L
+    private var pendingScrollFocusGeneration: Long = 0L
     private val releaseContentFocusLockRunnable = Runnable { endContentFocusLock() }
     private var returnedFromPlayerElapsedMs = 0L
     private var lastPlayedChannelPos = RecyclerView.NO_POSITION
@@ -317,6 +320,7 @@ class MainActivity : FragmentActivity() {
             cachedM3uFavChannelsByCatId.evictAll()
         }
     }
+    @Volatile
     private var unfilteredMatches: List<SportMatch> = emptyList()
     private var matchesVersion = 0
     private var lastMatchesFetchElapsedMs = 0L
@@ -612,7 +616,11 @@ class MainActivity : FragmentActivity() {
             splashFadeZeroScaleAnim?.cancel()
             splashFadeZeroScaleAnim = null
             overlay.animate().cancel()
-            overlay.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            if (!isLowRamDevice && overlay.isAttachedToWindow && overlay.isHardwareAccelerated) {
+                overlay.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            } else if (overlay.layerType != View.LAYER_TYPE_NONE) {
+                overlay.setLayerType(View.LAYER_TYPE_NONE, null)
+            }
             if (ValueAnimator.areAnimatorsEnabled()) {
                 overlay.animate()
                     .alpha(0f)
@@ -660,15 +668,18 @@ class MainActivity : FragmentActivity() {
                 throw ce
             } catch (t: Throwable) {
                 Log.w("ZenTV", "Splash warmup partial error: ${t.message}")
+            } finally {
+                if (!isFinishing && !isDestroyed && splashOverlayView === overlay) {
+                    val elapsed = SystemClock.elapsedRealtime() - splashShownAtMs
+                    val remainingMin = (minSplashDurationMs - elapsed).coerceAtLeast(0L)
+                    if (remainingMin > 0L) {
+                        delay(remainingMin)
+                    }
+                    if (!isFinishing && !isDestroyed && splashOverlayView === overlay) {
+                        overlay.post(startFadeOut)
+                    }
+                }
             }
-            if (isFinishing || isDestroyed || splashOverlayView !== overlay) return@launch
-            val elapsed = SystemClock.elapsedRealtime() - splashShownAtMs
-            val remainingMin = (minSplashDurationMs - elapsed).coerceAtLeast(0L)
-            if (remainingMin > 0L) {
-                delay(remainingMin)
-            }
-            if (isFinishing || isDestroyed || splashOverlayView !== overlay) return@launch
-            overlay.post(startFadeOut)
         }
     }
 
@@ -849,12 +860,13 @@ class MainActivity : FragmentActivity() {
             contentFlipper.displayedChild = currentTab
         }
 
-        // STEP 2 & STEP 3: Full TWO-PASS warmup for animations, popups, dialogs, interactions, and all tabs
+        // STEP 2 & STEP 3: Full TWO-PASS warmup for animations, liquid morphs, popups, interactions, and tabs.
+        // Dialog XML inflation/measure runs once (pass 1) to prevent cold-start ANR/OOM on 1GB Android TV hardware.
         for (warmPass in 1..2) {
             if (isFinishing || isDestroyed) return
             ZenMotion.warmUp()
-            warmUpDrawablesFontsAndDialogs(includeLayoutMeasure = true)
-            preWarmTabsBehindSplash(forceRelayout = warmPass == 2)
+            warmUpDrawablesFontsAndDialogs(includeLayoutMeasure = warmPass == 1)
+            preWarmTabsBehindSplash(forceRelayout = warmPass == 2 && !isLowRamDevice)
             warmUpViewAnimationsAndInteractions()
             if (warmPass == 1) {
                 kotlinx.coroutines.delay(16L)
@@ -1149,25 +1161,28 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun applyAvailableUpdateToUi(found: com.example.data.update.AppUpdateInfo?) {
+        if (isFinishing || isDestroyed) return
         val changed = cachedAvailableUpdate != found
         cachedAvailableUpdate = found
         if (::playerAdapter.isInitialized) {
-            if (changed || (found != null && playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) < 0)) {
-                val atTop = ::rvPlayers.isInitialized && rvPlayers.computeVerticalScrollOffset() <= 0
-                playerAdapter.updateAvailableUpdate(found, this)
-                lastRenderedSettingsKey = buildCurrentSettingsKey()
-                if (found != null && ::rvPlayers.isInitialized) {
-                    rvPlayers.post {
-                        if (!isFinishing && !isDestroyed && currentTab == TAB_SETTINGS &&
-                            playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) >= 0 &&
-                            (atTop || !rvPlayers.hasFocus() || rvPlayers.computeVerticalScrollOffset() <= 0)
-                        ) {
-                            rvPlayers.scrollToPosition(0)
+            runCatching {
+                if (changed || (found != null && playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) < 0)) {
+                    val atTop = ::rvPlayers.isInitialized && rvPlayers.computeVerticalScrollOffset() <= 0
+                    playerAdapter.updateAvailableUpdate(found, this)
+                    lastRenderedSettingsKey = buildCurrentSettingsKey()
+                    if (found != null && ::rvPlayers.isInitialized) {
+                        rvPlayers.post {
+                            if (!isFinishing && !isDestroyed && currentTab == TAB_SETTINGS &&
+                                playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) >= 0 &&
+                                (atTop || !rvPlayers.hasFocus() || rvPlayers.computeVerticalScrollOffset() <= 0)
+                            ) {
+                                rvPlayers.scrollToPosition(0)
+                            }
                         }
                     }
-                }
-                if (splashOverlayView != null) {
-                    preWarmTabsBehindSplash()
+                    if (splashOverlayView != null) {
+                        preWarmTabsBehindSplash()
+                    }
                 }
             }
         }
@@ -1225,7 +1240,11 @@ class MainActivity : FragmentActivity() {
                 .remove(KEY_AWAITING_PLAYER_RETURN_TS)
                 .apply()
             if (::mainContentContainer.isInitialized) {
-                beginContentFocusLock(if (mainContentContainer.hasFocus()) null else contentFlipper)
+                val keepExistingFocus = isCurrentFocusOnLastPlayedTarget()
+                beginContentFocusLock(
+                    anchorView = if (keepExistingFocus) null else contentFlipper,
+                    patientReturn = !keepExistingFocus
+                )
             }
             cancelActiveGridAnimationsForReturn()
             restoreLastPlayedFocus(isPlayerReturn = true)
@@ -1465,6 +1484,10 @@ class MainActivity : FragmentActivity() {
             event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
         ) {
             startupFocusGuardPending = false
+            if (patientReturnFocusLockActive) {
+                // Hold focus calmly nowhere while the exited item finishes loading/layout.
+                return true
+            }
             if (event.action == KeyEvent.ACTION_DOWN &&
                 (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_UP)
             ) {
@@ -1573,6 +1596,10 @@ class MainActivity : FragmentActivity() {
         private const val KEY_STORAGE_PROMPTED = "storage_prompted_once"
         private const val SEARCH_COUNT_CAP = 10000
         private const val PLAYER_RETURN_BACK_GUARD_MS = 850L
+        private const val PATIENT_RETURN_FOCUS_WAIT_MS = 1000L
+        private const val PATIENT_RETURN_LOCK_TIMEOUT_MS = 1150L
+        private const val NORMAL_SCROLL_FOCUS_WAIT_MS = 280L
+        private const val SCROLL_FOCUS_POLL_INTERVAL_MS = 80L
         private const val DOUBLE_BACK_EXIT_WINDOW_MS = 2000L
         private const val HELD_DPAD_MIN_INTERVAL_MS = 32L
         private const val HELD_DPAD_FRAME_TIMEOUT_MS = 84L
@@ -1727,7 +1754,9 @@ class MainActivity : FragmentActivity() {
             vNavTopSpacer.visibility = View.GONE
             vNavSpacer.visibility = View.GONE
             navRail.setBackgroundResource(R.drawable.bg_mobile_bottom_nav)
+            navRail.outlineProvider = ViewOutlineProvider.BACKGROUND
             navRail.elevation = dpToPx(12f).toFloat()
+            navRail.translationZ = 0f
             navRail.setPadding(dpToPx(10f), dpToPx(10f), dpToPx(10f), dpToPx(10f))
 
             llNavTabsContainer.orientation = LinearLayout.HORIZONTAL
@@ -1787,7 +1816,9 @@ class MainActivity : FragmentActivity() {
 
             val railWidthPx = dpToPx(if (isShortLandscape) 186f else 216f)
             navRail.setBackgroundResource(R.drawable.bg_nav_rail)
+            navRail.outlineProvider = null
             navRail.elevation = 0f
+            navRail.translationZ = dpToPx(12f).toFloat()
             navRail.layoutParams = LinearLayout.LayoutParams(
                 railWidthPx,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -2753,8 +2784,10 @@ class MainActivity : FragmentActivity() {
                 val lagOffsetY = pillScaleScratch[2] * focusDirY * focusLagScalePx
                 vNavFocusPill.translationX = navFocusStartX + deltaX * p
                 vNavFocusPill.translationY = navFocusStartY + deltaY * p + lagOffsetY
+                val availPadPerSide = (navRail.paddingLeft - dpToPx(2f)).coerceAtLeast(0)
+                val maxFocusScaleX = if (targetW > 0) 1f + (availPadPerSide * 2f) / targetW.toFloat() else 1f
                 vNavFocusPill.scaleY = pillScaleScratch[0]
-                vNavFocusPill.scaleX = pillScaleScratch[1]
+                vNavFocusPill.scaleX = pillScaleScratch[1].coerceAtMost(maxFocusScaleX)
             }
             if (startAlpha < 0.99f) {
                 vNavFocusPill.alpha = (startAlpha + (1f - startAlpha) * p).coerceIn(0f, 1f)
@@ -3087,8 +3120,10 @@ class MainActivity : FragmentActivity() {
             } else {
                 vNavSlidingPill.translationX = pillStartX + deltaX * p
                 vNavSlidingPill.translationY = pillStartY + deltaY * p + lagOffset
+                val availPadPerSide = (navRail.paddingLeft - dpToPx(2f)).coerceAtLeast(0)
+                val maxPillScaleX = if (targetW > 0) 1f + (availPadPerSide * 2f) / targetW.toFloat() else 1f
                 vNavSlidingPill.scaleY = pillScaleScratch[0]
-                vNavSlidingPill.scaleX = pillScaleScratch[1]
+                vNavSlidingPill.scaleX = pillScaleScratch[1].coerceAtMost(maxPillScaleX)
             }
         }
 
@@ -3640,6 +3675,7 @@ class MainActivity : FragmentActivity() {
             },
             onContentFocusLockStart = { beginContentFocusLock(contentFlipper) },
             onContentFocusReady = { endContentFocusLock() },
+            onBeforeTargetFocusRequest = { prepareContentFlipperForTargetFocus() },
             onReturnToFavorites = {
                 beginContentFocusLock(contentFlipper)
                 clearHomeFavoriteSessionState()
@@ -3917,7 +3953,7 @@ class MainActivity : FragmentActivity() {
                             pendingChannelFocusId = null
                             pendingChannelFocusPos = RecyclerView.NO_POSITION
                             scrollToPositionAndFocus(rvChannels, resolvedPos)
-                        } else if (contentFocusLockActive) {
+                        } else if (contentFocusLockActive && !(patientReturnFocusLockActive && pendingChannelFocusId != null)) {
                             endContentFocusLock()
                         }
                     }
@@ -4432,10 +4468,21 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun beginContentFocusLock(anchorView: View? = null): Long {
+    private fun prepareContentFlipperForTargetFocus() {
+        if (::contentFlipper.isInitialized) {
+            contentFlipper.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        }
+    }
+
+    private fun beginContentFocusLock(
+        anchorView: View? = null,
+        patientReturn: Boolean = false
+    ): Long {
         if (!::navRail.isInitialized || !::contentFlipper.isInitialized) return contentFocusLockGeneration
         rootMainContainer.removeCallbacks(releaseContentFocusLockRunnable)
         contentFocusLockActive = true
+        val effectivePatientReturn = patientReturn || patientReturnFocusLockActive
+        patientReturnFocusLockActive = effectivePatientReturn
         val token = ++contentFocusLockGeneration
         if (::etSearchQuery.isInitialized) {
             etSearchQuery.isFocusable = false
@@ -4444,12 +4491,21 @@ class MainActivity : FragmentActivity() {
         if (::contentTopBar.isInitialized) {
             (contentTopBar as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
-        if (anchorView != null && anchorView.visibility == View.VISIBLE && anchorView.isFocusable) {
+        if (effectivePatientReturn) {
+            contentFlipper.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+            if (currentFocus !== contentFlipper) {
+                contentFlipper.requestFocus()
+            }
+        } else if (anchorView != null && anchorView.visibility == View.VISIBLE && anchorView.isFocusable) {
             anchorView.requestFocus()
         } else if (!mainContentContainer.hasFocus()) {
             contentFlipper.requestFocus()
         }
-        val timeoutMs = if (MobileScreenHelper.isTelevisionDevice(this)) 2400L else 650L
+        val timeoutMs = when {
+            effectivePatientReturn -> PATIENT_RETURN_LOCK_TIMEOUT_MS
+            MobileScreenHelper.isTelevisionDevice(this) -> 2400L
+            else -> 650L
+        }
         rootMainContainer.postDelayed(releaseContentFocusLockRunnable, timeoutMs)
         return token
     }
@@ -4460,6 +4516,8 @@ class MainActivity : FragmentActivity() {
             rootMainContainer.removeCallbacks(releaseContentFocusLockRunnable)
         }
         contentFocusLockActive = false
+        patientReturnFocusLockActive = false
+        prepareContentFlipperForTargetFocus()
         if (::etSearchQuery.isInitialized) {
             etSearchQuery.isFocusable = true
         }
@@ -5180,11 +5238,8 @@ class MainActivity : FragmentActivity() {
             val startTvIncoming = {
                 if (tabTransitionEpoch == epoch) {
                     if (animatorsEnabled) {
-                        if (!isLowRamDevice && incoming.isAttachedToWindow && incoming.isHardwareAccelerated &&
-                            incoming.layerType != View.LAYER_TYPE_HARDWARE
-                        ) {
-                            incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                            runCatching { incoming.buildLayer() }
+                        if (incoming.layerType != View.LAYER_TYPE_NONE) {
+                            incoming.setLayerType(View.LAYER_TYPE_NONE, null)
                         }
                         val inAnim = incoming.animate()
                             .alpha(1f)
@@ -5282,10 +5337,6 @@ class MainActivity : FragmentActivity() {
 
         val exitScale = if (isPortraitMobile) ZenMotion.TAB_FOCUS_EXIT_SCALE_MOBILE else 1f
         val enterScale = if (isPortraitMobile) ZenMotion.TAB_FOCUS_ENTER_SCALE_MOBILE else 1f
-        val useHardwareLayer = !isLowRamDevice &&
-            animatorsEnabled &&
-            contentFlipper.isAttachedToWindow &&
-            contentFlipper.isHardwareAccelerated
         val outDriftRatio = if (isPortraitMobile) 0.28f else 0.35f
 
         val hasVisibleOutgoing = outgoing != null && startOutAlpha > 0.08f
@@ -5303,10 +5354,7 @@ class MainActivity : FragmentActivity() {
             outgoing.translationZ = 0f
             outgoing.scaleX = 1f
             outgoing.scaleY = 1f
-            if (useHardwareLayer && outgoing.layerType != View.LAYER_TYPE_HARDWARE) {
-                outgoing.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                runCatching { outgoing.buildLayer() }
-            } else if (!useHardwareLayer && outgoing.layerType != View.LAYER_TYPE_NONE) {
+            if (outgoing.layerType != View.LAYER_TYPE_NONE) {
                 outgoing.setLayerType(View.LAYER_TYPE_NONE, null)
             }
             (outgoing as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
@@ -5424,10 +5472,7 @@ class MainActivity : FragmentActivity() {
                 val laidH = if (incoming.height > 0) incoming.height else contentFlipper.height
                 incoming.pivotX = laidW * 0.5f
                 incoming.pivotY = laidH * 0.5f
-                if (useHardwareLayer && incoming.layerType != View.LAYER_TYPE_HARDWARE) {
-                    incoming.setLayerType(View.LAYER_TYPE_HARDWARE, null)
-                    runCatching { incoming.buildLayer() }
-                } else if (!useHardwareLayer && incoming.layerType != View.LAYER_TYPE_NONE) {
+                if (incoming.layerType != View.LAYER_TYPE_NONE) {
                     incoming.setLayerType(View.LAYER_TYPE_NONE, null)
                 }
                 if (animatorsEnabled) {
@@ -6143,11 +6188,13 @@ class MainActivity : FragmentActivity() {
             }
         }
         if (focusGrid) {
-            if (channelAdapter.itemCount > 0) {
+            val waitingForSpecificChannel = pendingChannelFocusId != null || pendingChannelFocusPos >= 0
+            if (channelAdapter.itemCount > 0 && !waitingForSpecificChannel && !patientReturnFocusLockActive) {
+                prepareContentFlipperForTargetFocus()
                 rvChannels.requestFocus()
                 endContentFocusLock()
             } else {
-                // Keep navRail focus-locked until PagingData delivers items so focus cannot jump to et_search_query
+                // Keep focus calmly locked until PagingData delivers and resolves the target channel
                 beginContentFocusLock(contentFlipper)
             }
         }
@@ -6478,18 +6525,18 @@ class MainActivity : FragmentActivity() {
         val isShortLandscape = !isTv && MobileScreenHelper.isShortLandscape(this, cfg)
 
         val topBarVisible = contentTopBar.visibility == View.VISIBLE
-        // On mobile, clip content_flipper and main_content_container strictly so bouncy overscroll
-        // and scrolled-off cards can NEVER bleed behind top headers (e.g., "← Favorites  Alwan Sports").
-        // On TV, keep clipChildren=false so 1.03x focus scaling on cards never clips.
+        // Keep content_flipper and main_content_container unclipped so horizontal enter/close tab
+        // glides never razor-slice card edges at the side padding gutter. Individual mobile lists
+        // (rvChannels/rvCategories/rvStalker) still clip vertically so scrolled rows never bleed behind headers.
         val allowChildBleed = isTv
-        if (contentFlipper.clipChildren != !allowChildBleed) {
-            contentFlipper.clipChildren = !allowChildBleed
+        if (contentFlipper.clipChildren) {
+            contentFlipper.clipChildren = false
         }
-        if (contentFlipper.clipToPadding != !allowChildBleed) {
-            contentFlipper.clipToPadding = !allowChildBleed
+        if (contentFlipper.clipToPadding) {
+            contentFlipper.clipToPadding = false
         }
-        // Keep mainContentContainer unclipped so top-bar action squares never clip on landscape or TV;
-        // mobile bouncy overscroll stays strictly clipped inside contentFlipper and each RecyclerView.
+        // Keep mainContentContainer unclipped so top-bar action squares and horizontal tab glides never clip;
+        // mobile scrolled-off rows stay vertically clipped inside their own RecyclerView bounds.
         if (mainContentContainer.clipChildren) {
             mainContentContainer.clipChildren = false
         }
@@ -7317,8 +7364,29 @@ class MainActivity : FragmentActivity() {
                 } else if (focusGrid) {
                     if (query.isNotEmpty()) rvFavorites.scrollToPosition(0)
                     if (rvFavorites.childCount > 0) {
+                        prepareContentFlipperForTargetFocus()
                         rvFavorites.requestFocus()
                         endContentFocusLock(lockToken)
+                    } else if (patientReturnFocusLockActive) {
+                        rvFavorites.post {
+                            if (!isFinishing && !isDestroyed &&
+                                currentTab == TAB_FAVORITES &&
+                                rvFavorites.visibility == View.VISIBLE &&
+                                favoritesAdapter.itemCount > 0 &&
+                                !etSearchQuery.isCursorVisible
+                            ) {
+                                val retryPos = resolveFavoriteRestorePosition(query, restoreChannelId, restorePosition)
+                                if (retryPos in items.indices) {
+                                    scrollToPositionAndFocus(rvFavorites, retryPos)
+                                } else {
+                                    prepareContentFlipperForTargetFocus()
+                                    rvFavorites.requestFocus()
+                                    endContentFocusLock(lockToken)
+                                }
+                            } else if (lockToken == contentFocusLockGeneration) {
+                                endContentFocusLock(lockToken)
+                            }
+                        }
                     } else {
                         if (currentFocus == null || (etSearchQuery.hasFocus() && !etSearchQuery.isCursorVisible)) {
                             endContentFocusLock(lockToken)
@@ -7331,6 +7399,7 @@ class MainActivity : FragmentActivity() {
                                 favoritesAdapter.itemCount > 0 &&
                                 !etSearchQuery.isCursorVisible
                             ) {
+                                prepareContentFlipperForTargetFocus()
                                 rvFavorites.requestFocus()
                             }
                             endContentFocusLock(lockToken)
@@ -8439,9 +8508,12 @@ class MainActivity : FragmentActivity() {
                     val targetPos = if (query.isEmpty()) restorePosition else RecyclerView.NO_POSITION
                     if (targetPos in visible.indices) {
                         scrollToPositionAndFocus(rvMatches, targetPos)
-                    } else if (focusGrid) {
+                    } else if (focusGrid && !patientReturnFocusLockActive) {
                         rvMatches.scrollToPosition(0)
+                        prepareContentFlipperForTargetFocus()
                         rvMatches.requestFocus()
+                    } else if (focusGrid && patientReturnFocusLockActive) {
+                        endContentFocusLock()
                     } else if (query.isEmpty() && rvMatches.computeVerticalScrollOffset() == 0 &&
                         savedScrollStateByTabKey.containsKey(currentTabStateKey(TAB_MATCHES))
                     ) {
@@ -9430,9 +9502,9 @@ class MainActivity : FragmentActivity() {
             deactivateSearchCursor()
         }
 
-        // Lock navRail & search bar immediately BEFORE any async restore or tab swap so Android TV
-        // never flashes D-pad focus onto et_search_query while the list reloads after exiting PlayerActivity.
-        beginContentFocusLock(contentFlipper)
+        // Lock navRail, search bar, and contentFlipper descendants immediately BEFORE any async
+        // restore or tab swap so Android TV waits calmly with zero flicker until the exited card is ready.
+        beginContentFocusLock(contentFlipper, patientReturn = true)
 
         val fallbackToFavoritesRoot: () -> Unit = {
             clearHomeFavoriteSessionState()
@@ -9620,6 +9692,60 @@ class MainActivity : FragmentActivity() {
         activeRv.itemAnimator = null
     }
 
+    private fun findLastPlayedViewHolderViewIfAttached(): View? {
+        val targetId = lastPlayedChannelId
+        return when {
+            lastPlayedInMatches && currentTab == TAB_MATCHES && rvMatches.visibility == View.VISIBLE -> {
+                if (lastPlayedMatchPos in 0 until matchesAdapter.itemCount) {
+                    rvMatches.findViewHolderForAdapterPosition(lastPlayedMatchPos)?.itemView
+                } else null
+            }
+            currentTab == TAB_HOME && homeMode == HomeMode.STALKER && rvStalker.visibility == View.VISIBLE &&
+                (lastPlayedInStalker || stalkerController.returnToFavoritesOnBack) -> {
+                stalkerController.findAttachedTargetView(lastPlayedStalkerPos, lastPlayedStalkerId)
+            }
+            lastPlayedInFavorites && currentTab == TAB_FAVORITES && rvFavorites.visibility == View.VISIBLE -> {
+                val stkId = lastPlayedStalkerId
+                val pos = when {
+                    stkId != null -> {
+                        val foundStk = favoritesAdapter.findPositionByStalkerFavoriteId(stkId)
+                        if (foundStk != RecyclerView.NO_POSITION) foundStk else lastPlayedChannelPos
+                    }
+                    targetId != null -> {
+                        val found = favoritesAdapter.findPositionByChannelId(targetId)
+                        if (found != RecyclerView.NO_POSITION) found else lastPlayedChannelPos
+                    }
+                    else -> lastPlayedChannelPos
+                }
+                if (pos in 0 until favoritesAdapter.itemCount) {
+                    rvFavorites.findViewHolderForAdapterPosition(pos)?.itemView
+                } else null
+            }
+            currentTab == TAB_HOME && homeMode == HomeMode.M3U && browseLevel == 2 && rvChannels.visibility == View.VISIBLE -> {
+                val adapterCount = rvChannels.adapter?.itemCount ?: 0
+                val pos = if (targetId != null) {
+                    val found = if (rvChannels.adapter === cachedCategoryAdapter) {
+                        cachedCategoryAdapter.currentList.indexOfFirst { it.id == targetId }
+                    } else {
+                        channelAdapter.findPositionByChannelId(targetId)
+                    }
+                    if (found != RecyclerView.NO_POSITION && found >= 0) found else lastPlayedChannelPos
+                } else {
+                    lastPlayedChannelPos
+                }
+                if (pos in 0 until adapterCount) {
+                    rvChannels.findViewHolderForAdapterPosition(pos)?.itemView
+                } else null
+            }
+            else -> null
+        }
+    }
+
+    private fun isCurrentFocusOnLastPlayedTarget(): Boolean {
+        val targetView = findLastPlayedViewHolderViewIfAttached() ?: return false
+        return targetView.hasFocus()
+    }
+
     private fun restoreLastPlayedFocus(isPlayerReturn: Boolean = false) {
         val targetId = lastPlayedChannelId
         if (lastPlayedInMatches && currentTab == TAB_MATCHES) {
@@ -9646,8 +9772,13 @@ class MainActivity : FragmentActivity() {
                 }
                 else -> lastPlayedChannelPos
             }
-            if (pos >= 0) scrollToPositionAndFocus(rvFavorites, pos) else endContentFocusLock()
+            if (pos >= 0 && favoritesAdapter.itemCount > 0) {
+                scrollToPositionAndFocus(rvFavorites, pos)
+            } else if (!patientReturnFocusLockActive || (favoritesAdapter.itemCount > 0 && pos < 0)) {
+                endContentFocusLock()
+            }
         } else if (currentTab == TAB_HOME && homeMode == HomeMode.M3U && browseLevel == 2 && rvChannels.visibility == View.VISIBLE) {
+            val count = rvChannels.adapter?.itemCount ?: 0
             val pos = if (targetId != null) {
                 val found = if (rvChannels.adapter === cachedCategoryAdapter) {
                     cachedCategoryAdapter.currentList.indexOfFirst { it.id == targetId }
@@ -9658,7 +9789,11 @@ class MainActivity : FragmentActivity() {
             } else {
                 lastPlayedChannelPos
             }
-            if (pos >= 0) scrollToPositionAndFocus(rvChannels, pos) else endContentFocusLock()
+            if (pos >= 0 && count > 0) {
+                scrollToPositionAndFocus(rvChannels, pos)
+            } else if (!patientReturnFocusLockActive || (count > 0 && pos < 0)) {
+                endContentFocusLock()
+            }
         } else {
             endContentFocusLock()
         }
@@ -9667,18 +9802,26 @@ class MainActivity : FragmentActivity() {
     private fun scrollToPositionAndFocus(rv: RecyclerView, position: Int) {
         val count = rv.adapter?.itemCount ?: 0
         if (position !in 0 until count) {
-            endContentFocusLock()
+            if (!patientReturnFocusLockActive || count > 0) {
+                endContentFocusLock()
+            }
             return
         }
+        val waitToken = ++pendingScrollFocusGeneration
+        val isPatientWait = patientReturnFocusLockActive
+        val timeoutMs = if (isPatientWait) PATIENT_RETURN_FOCUS_WAIT_MS else NORMAL_SCROLL_FOCUS_WAIT_MS
         val existingView = rv.findViewHolderForAdapterPosition(position)?.itemView
         if (existingView != null && rv.isAttachedToWindow && existingView.isFocusable) {
+            prepareContentFlipperForTargetFocus()
             if (existingView.hasFocus() || existingView.requestFocus()) {
                 rv.post {
-                    if (!isFinishing && !isDestroyed) {
+                    if (!isFinishing && !isDestroyed && waitToken == pendingScrollFocusGeneration) {
                         endContentFocusLock()
                     }
                 }
                 return
+            } else if (isPatientWait && ::contentFlipper.isInitialized) {
+                contentFlipper.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
             }
         }
         rv.scrollToPosition(position)
@@ -9690,15 +9833,20 @@ class MainActivity : FragmentActivity() {
                 val holder = rv.findViewHolderForAdapterPosition(position)
                 val targetView = holder?.itemView
                 if (targetView != null && targetView.isFocusable) {
+                    prepareContentFlipperForTargetFocus()
                     val focused = targetView.hasFocus() || targetView.requestFocus()
                     if (focused || allowFallback) {
                         if (!focused) rv.requestFocus()
                         endContentFocusLock()
                         true
                     } else {
+                        if (isPatientWait && ::contentFlipper.isInitialized) {
+                            contentFlipper.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        }
                         false
                     }
                 } else if (allowFallback) {
+                    prepareContentFlipperForTargetFocus()
                     rv.requestFocus()
                     endContentFocusLock()
                     true
@@ -9708,26 +9856,44 @@ class MainActivity : FragmentActivity() {
             }
         }
         rv.post {
+            if (waitToken != pendingScrollFocusGeneration) return@post
             if (tryFocusAndUnlock(false)) return@post
             rv.layoutManager?.scrollToPosition(position)
             var finished = false
             lateinit var layoutListener: View.OnLayoutChangeListener
-            val timeoutRunnable = Runnable {
-                if (finished) return@Runnable
-                finished = true
+            lateinit var pollRunnable: Runnable
+            lateinit var timeoutRunnable: Runnable
+            val cleanup = {
                 rv.removeOnLayoutChangeListener(layoutListener)
+                rv.removeCallbacks(pollRunnable)
+                rv.removeCallbacks(timeoutRunnable)
+            }
+            timeoutRunnable = Runnable {
+                if (finished || waitToken != pendingScrollFocusGeneration) return@Runnable
+                finished = true
+                cleanup()
                 tryFocusAndUnlock(true)
             }
-            layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                if (finished) return@OnLayoutChangeListener
+            pollRunnable = Runnable {
+                if (finished || waitToken != pendingScrollFocusGeneration) return@Runnable
+                rv.layoutManager?.scrollToPosition(position)
                 if (tryFocusAndUnlock(false)) {
                     finished = true
-                    rv.removeOnLayoutChangeListener(layoutListener)
-                    rv.removeCallbacks(timeoutRunnable)
+                    cleanup()
+                } else {
+                    rv.postDelayed(pollRunnable, SCROLL_FOCUS_POLL_INTERVAL_MS)
+                }
+            }
+            layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                if (finished || waitToken != pendingScrollFocusGeneration) return@OnLayoutChangeListener
+                if (tryFocusAndUnlock(false)) {
+                    finished = true
+                    cleanup()
                 }
             }
             rv.addOnLayoutChangeListener(layoutListener)
-            rv.postDelayed(timeoutRunnable, 220L)
+            rv.postDelayed(pollRunnable, SCROLL_FOCUS_POLL_INTERVAL_MS)
+            rv.postDelayed(timeoutRunnable, timeoutMs)
         }
     }
 

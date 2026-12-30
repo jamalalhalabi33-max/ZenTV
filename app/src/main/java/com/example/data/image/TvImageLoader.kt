@@ -1200,7 +1200,7 @@ class TvImageLoader private constructor(context: Context) {
         }
         if (uniqueUrls.isEmpty()) return@withContext
 
-        val sem = Semaphore(if (isLowRamDevice) 4 else 8)
+        val sem = Semaphore(if (isLowRamDevice) 2 else 6)
         val appCtx = context.applicationContext
         val jobs = uniqueUrls.map { validUrl ->
             async {

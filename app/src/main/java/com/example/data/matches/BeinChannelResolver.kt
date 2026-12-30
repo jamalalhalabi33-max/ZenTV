@@ -94,6 +94,117 @@ object BeinChannelResolver {
         return trimmed
     }
 
+    private val DISPLAY_SEPARATOR_REGEX = Regex("""[\u2013\u2014\u2015\u2212|¦_\u00B7\u2022/\\\[\]{}()]+""")
+    private val DISPLAY_EDGE_PUNCT_REGEX = Regex("""^[\-:.,;!?'`~*#]+|[\-:.,;!?'`~*#]+$""")
+    private val DISPLAY_MULTI_SPACE_REGEX = Regex("""\s+""")
+    private val DISPLAY_STANDALONE_DASH_REGEX = Regex("""(?<!\S)-+(?!\S)""")
+    private val DISPLAY_SEP_TAG_REGEX = Regex(
+        """(?<=^|[\s\u2013\u2014\u2015\u2212|¦_\u00B7\u2022/\\\[\]{}():\-])([A-Za-z]{2,3})(?=$|[\s\u2013\u2014\u2015\u2212|¦_\u00B7\u2022/\\\[\]{}():\-])"""
+    )
+
+    // Always stripped as standalone tokens in frontend display (case-insensitive)
+    private val ALWAYS_STRIP_DISPLAY_TOKENS: Set<String> = hashSetOf(
+        "tv", "ucl", "uel", "uecl",
+        "ar", "ara", "tr", "tur", "fr", "fra", "fre", "en", "eng", "de", "deu", "ger",
+        "es", "spa", "it", "ita", "pt", "por", "nl", "nld", "dut", "ru", "rus", "pl", "pol",
+        "gr", "ell", "gre", "uk", "gb", "us", "sa", "ae", "eg", "qa", "ma", "dz", "tn",
+        "kw", "om", "bh", "jo", "lb", "iq", "sy", "ye", "sd", "ly", "ps", "ca", "au",
+        "br", "mx", "jp", "kr", "cn", "se", "dk", "fi", "ch", "cz", "sk", "hu", "ro",
+        "bg", "hr", "rs", "si", "ua", "kz", "il", "ir", "pk", "eu", "int", "ww", "fa",
+        "hi", "ur", "ku", "sw", "af", "az", "ka", "hy", "sr", "bs", "sq", "mk", "sl"
+    )
+
+    // Full ISO 3166-1 alpha-2 & ISO 639-1 2-letter code set (stripped when uppercase or adjacent to separator)
+    private val ALL_ISO_TWO_LETTER_CODES: Set<String> = hashSetOf(
+        "aa", "ab", "ad", "ae", "af", "ag", "ai", "ak", "al", "am", "an", "ao", "aq", "ar", "as", "at", "au", "av", "aw", "ax", "ay", "az",
+        "ba", "bb", "bd", "be", "bf", "bg", "bh", "bi", "bj", "bl", "bm", "bn", "bo", "bq", "br", "bs", "bt", "bv", "bw", "by", "bz",
+        "ca", "cc", "cd", "ce", "cf", "cg", "ch", "ci", "ck", "cl", "cm", "cn", "co", "cr", "cs", "cu", "cv", "cw", "cx", "cy", "cz",
+        "da", "de", "dj", "dk", "dm", "do", "dv", "dz",
+        "ec", "ee", "eg", "eh", "el", "en", "eo", "er", "es", "et", "eu",
+        "fa", "ff", "fi", "fj", "fk", "fm", "fo", "fr", "fy",
+        "ga", "gb", "gd", "ge", "gf", "gg", "gh", "gi", "gl", "gm", "gn", "gp", "gq", "gr", "gs", "gt", "gu", "gw", "gy",
+        "ha", "he", "hi", "hk", "hm", "hn", "ho", "hr", "ht", "hu", "hy", "hz",
+        "ia", "id", "ie", "ig", "ii", "ik", "il", "im", "in", "io", "iq", "ir", "is", "it", "iu",
+        "ja", "je", "jm", "jo", "jp", "jv",
+        "ka", "ke", "kg", "kh", "ki", "kj", "kk", "kl", "km", "kn", "ko", "kp", "kr", "ks", "ku", "kv", "kw", "ky", "kz",
+        "la", "lb", "lc", "lg", "li", "lk", "ln", "lo", "lr", "ls", "lt", "lu", "lv", "ly",
+        "ma", "mc", "md", "me", "mf", "mg", "mh", "mi", "mk", "ml", "mm", "mn", "mo", "mp", "mq", "mr", "ms", "mt", "mu", "mv", "mw", "mx", "my", "mz",
+        "na", "nb", "nc", "nd", "ne", "nf", "ng", "ni", "nl", "nn", "no", "np", "nr", "nu", "nv", "ny", "nz",
+        "oc", "oj", "om", "or", "os",
+        "pa", "pe", "pf", "pg", "ph", "pi", "pk", "pl", "pm", "pn", "pr", "ps", "pt", "pw", "py",
+        "qa", "qu",
+        "re", "rm", "rn", "ro", "rs", "ru", "rw",
+        "sa", "sb", "sc", "sd", "se", "sg", "sh", "si", "sj", "sk", "sl", "sm", "sn", "so", "sr", "ss", "st", "su", "sv", "sw", "sx", "sy", "sz",
+        "ta", "tc", "td", "te", "tf", "tg", "th", "ti", "tj", "tk", "tl", "tm", "tn", "to", "tr", "ts", "tt", "tv", "tw", "ty", "tz",
+        "ua", "ug", "uk", "um", "ur", "us", "uy", "uz",
+        "va", "vc", "ve", "vg", "vi", "vn", "vo", "vu",
+        "wa", "wf", "wo", "ws", "ww",
+        "xh",
+        "ye", "yi", "yo", "yt",
+        "za", "zh", "zm", "zu", "zw"
+    )
+
+    /**
+     * Produces a cleaner label strictly for frontend UI display (Match Source picker and
+     * in-player server list). Never alters stored category/channel titles or backend matching keys.
+     */
+    fun formatDisplayNameForUi(raw: String): String {
+        val original = raw.trim()
+        if (original.isEmpty()) return ""
+
+        // Track 2-letter tokens that were directly bordered by separator glyphs (e.g. "NO |", "— IT —", "IS_")
+        val sepChars = "\u2013\u2014\u2015\u2212|¦_\u00B7\u2022/\\:-"
+        val borderedTokens = HashSet<String>()
+        for (match in DISPLAY_SEP_TAG_REGEX.findAll(original)) {
+            val tok = match.groupValues[1]
+            if (tok.length == 2) {
+                val start = match.range.first
+                val end = match.range.last + 1
+                val leftChar = if (start > 0) original[start - 1] else ' '
+                val rightChar = if (end < original.length) original[end] else ' '
+                val leftSep = start == 0 || leftChar in sepChars
+                val rightSep = end == original.length || rightChar in sepChars
+                if (leftSep || rightSep) {
+                    borderedTokens.add(tok.lowercase(java.util.Locale.US))
+                }
+            }
+        }
+
+        // Replace decorative/delimiter glyphs with spaces so words cleanly separate
+        val replaced = DISPLAY_SEPARATOR_REGEX.replace(original, " ")
+            .replace(DISPLAY_STANDALONE_DASH_REGEX, " ")
+            .replace(':', ' ')
+        val cleanedNoSeparators = DISPLAY_MULTI_SPACE_REGEX.replace(replaced, " ")
+            .replace(DISPLAY_EDGE_PUNCT_REGEX, "")
+            .trim()
+
+        if (cleanedNoSeparators.isEmpty()) return original
+
+        val rawTokens = cleanedNoSeparators.split(' ').filter { it.isNotBlank() }
+        val kept = ArrayList<String>(rawTokens.size)
+        for (token in rawTokens) {
+            val stripped = DISPLAY_EDGE_PUNCT_REGEX.replace(token, "")
+            if (stripped.isEmpty()) continue
+            val lower = stripped.lowercase(java.util.Locale.US)
+            val isUpperAscii = stripped.length == 2 && stripped.all { it in 'A'..'Z' }
+            val shouldDrop = when {
+                lower in ALWAYS_STRIP_DISPLAY_TOKENS -> true
+                lower.length == 2 && lower in ALL_ISO_TWO_LETTER_CODES && (isUpperAscii || lower in borderedTokens) -> true
+                else -> false
+            }
+            if (!shouldDrop) {
+                kept.add(stripped)
+            }
+        }
+
+        val result = kept.joinToString(" ")
+            .let { DISPLAY_MULTI_SPACE_REGEX.replace(it, " ") }
+            .replace(DISPLAY_EDGE_PUNCT_REGEX, "")
+            .trim()
+
+        return result.ifEmpty { cleanedNoSeparators.ifEmpty { original } }
+    }
+
     fun loadFavoriteCategoryOptions(db: ZenDatabaseHelper): List<BeinFavoriteCategoryOption> {
         val options = ArrayList<BeinFavoriteCategoryOption>()
         val m3uCats: List<FavoriteCategory> = db.getFavoriteCategories()

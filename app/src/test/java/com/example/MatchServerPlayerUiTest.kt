@@ -204,9 +204,17 @@ class MatchServerPlayerUiTest {
         val row0 = rv.getChildAt(0) as LinearLayout
         val row1 = rv.getChildAt(1) as LinearLayout
         assertEquals(2, row0.childCount) // dot + single title TextView
-        assertEquals("AR| BEIN SPORTS 1 4K S1", (row0.getChildAt(1) as TextView).text.toString())
+        assertEquals("BEIN SPORTS 1 4K S1", (row0.getChildAt(1) as TextView).text.toString())
+        assertEquals(View.TEXT_ALIGNMENT_GRAVITY, (row0.getChildAt(1) as TextView).textAlignment)
+        assertEquals(View.GONE, controller.getCircleContentForTest().visibility)
+        assertEquals(0f, controller.getCircleContentForTest().alpha, 0.01f)
         assertNotNull("Active row uses subtle tinted background", row0.background)
         assertNull("Unselected row must have null background to prevent hairline line artifacts", row1.background)
+
+        controller.collapseMenu(requestButtonFocus = false)
+        shadowOf(Looper.getMainLooper()).idleFor(450L, TimeUnit.MILLISECONDS)
+        assertEquals(View.VISIBLE, controller.getCircleContentForTest().visibility)
+        assertEquals(1f, controller.getCircleContentForTest().alpha, 0.02f)
     }
 
     @Test

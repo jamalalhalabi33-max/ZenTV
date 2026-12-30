@@ -22,12 +22,14 @@ class ZenTvApplication : Application() {
         }
         val prevHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            com.example.diagnostics.ZenLogRecorder.error(
-                category = com.example.diagnostics.ZenLogRecorder.LogCategory.SYSTEM,
-                source = "UncaughtException/${thread.name}",
-                message = throwable.message ?: throwable.javaClass.simpleName,
-                throwable = throwable
-            )
+            runCatching {
+                com.example.diagnostics.ZenLogRecorder.error(
+                    category = com.example.diagnostics.ZenLogRecorder.LogCategory.SYSTEM,
+                    source = "UncaughtException/${thread.name}",
+                    message = throwable.message ?: throwable.javaClass.simpleName,
+                    throwable = throwable
+                )
+            }
             if (thread !== Looper.getMainLooper().thread) {
                 // Silently ignore background thread exceptions (e.g., SocketException: Broken pipe / Connection reset)
                 return@setDefaultUncaughtExceptionHandler

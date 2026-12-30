@@ -9451,16 +9451,24 @@ class ExampleRobolectricTest {
             val activity = controller.get()
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
 
-            // 2. Verify mobile clipping prevents scrolled/bouncing cards bleeding behind top header
+            // 2. Verify horizontal glide containers stay unclipped (no left/right razor-cutting)
+            //    while mobile rv_channels clips scrolled rows vertically behind top headers.
+            val rootMain = activity.findViewById<android.view.ViewGroup>(R.id.root_main_container)
+            val navRail = activity.findViewById<android.view.ViewGroup>(R.id.nav_rail)
             val contentFlipper = activity.findViewById<android.view.ViewGroup>(R.id.content_flipper)
             val mainContainer = activity.findViewById<android.view.ViewGroup>(R.id.main_content_container)
             val homeContainer = activity.findViewById<android.view.ViewGroup>(R.id.fl_home_container)
+            val settingsContainer = activity.findViewById<android.view.ViewGroup>(R.id.fl_settings_container)
             val rvChannels = activity.findViewById<androidx.recyclerview.widget.RecyclerView>(R.id.rv_channels)
-            assertTrue("Home container must clip children", homeContainer.clipChildren)
+            assertFalse("root_main_container must not clip children", rootMain.clipChildren)
+            assertFalse("nav_rail must not clip children", navRail.clipChildren)
+            assertFalse("nav_rail must not clip to padding", navRail.clipToPadding)
+            assertFalse("content_flipper must not clip children during tab glides", contentFlipper.clipChildren)
+            assertFalse("main_content_container must not clip children", mainContainer.clipChildren)
+            assertFalse("fl_home_container must not clip children", homeContainer.clipChildren)
+            assertFalse("fl_settings_container must not clip children", settingsContainer.clipChildren)
             if (!com.example.ui.util.MobileScreenHelper.isTelevisionDevice(activity)) {
-                assertTrue("Mobile content_flipper must clip children", contentFlipper.clipChildren)
-                assertTrue("Mobile main_content_container must clip children", mainContainer.clipChildren)
-                assertTrue("Mobile rv_channels must clip children", rvChannels.clipChildren)
+                assertTrue("Mobile rv_channels must clip children vertically", rvChannels.clipChildren)
             }
 
             // 3. Verify animateDrillWhenReady (push & pop), animateHeaderTitleShift, animateEmptyStateFadeIn

@@ -262,7 +262,7 @@ class MatchesSourceDialog(
             val chromeHeight = rootView.measuredHeight
             rvBeinCategories.visibility = View.VISIBLE
 
-            val rowApproxPx = ZenDialogSpec.dp(context, 60f)
+            val rowApproxPx = ZenDialogSpec.dp(context, 64f)
             val naturalListCap = minOf(
                 rowApproxPx * favoriteCategories.size.coerceAtLeast(1),
                 ZenDialogSpec.dp(context, if (m.isMobileLandscape) 196f else 336f)
@@ -303,10 +303,9 @@ class MatchesSourceDialog(
         return view.layoutDirection == View.LAYOUT_DIRECTION_RTL || configRtl
     }
 
-    private fun selectedOrFirstCategoryIndex(): Int {
-        if (favoriteCategories.isEmpty()) return -1
-        val idx = favoriteCategories.indexOfFirst { it.id in selectedIds }
-        return if (idx >= 0) idx else 0
+    private fun resetListToTop() {
+        (rvBeinCategories.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(0, 0)
+            ?: rvBeinCategories.scrollToPosition(0)
     }
 
     private fun focusCategoryAt(index: Int): Boolean {
@@ -338,8 +337,14 @@ class MatchesSourceDialog(
         unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
             onConfigurationChanged(newConfig)
         }
-        if (focusCategoriesImmediately && favoriteCategories.isNotEmpty()) {
-            rvBeinCategories.post { focusCategoryAt(selectedOrFirstCategoryIndex()) }
+        if (favoriteCategories.isNotEmpty()) {
+            resetListToTop()
+            rvBeinCategories.post {
+                resetListToTop()
+                if (focusCategoriesImmediately) {
+                    focusCategoryAt(0)
+                }
+            }
         } else if (btnSave.visibility == View.VISIBLE) {
             btnSave.post { btnSave.requestFocus() }
         } else {
@@ -368,6 +373,9 @@ class MatchesSourceDialog(
                 if (itemView.id == View.NO_ID) {
                     itemView.id = View.generateViewId()
                 }
+                tvName.gravity = Gravity.LEFT or Gravity.CENTER_VERTICAL
+                tvName.textAlignment = View.TEXT_ALIGNMENT_GRAVITY
+                tvName.textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                 FocusUtils.applyFocusHighlight(itemView, scale = 1.0f, elevationDp = 0f)
                 FocusUtils.applyPressFeedback(itemView, pressScale = 0.98f)
                 itemView.nextFocusLeftId = itemView.id
@@ -413,21 +421,16 @@ class MatchesSourceDialog(
                     )
                     ivCheck.visibility = View.VISIBLE
                 }
-                if (lastTitle != opt.displayTitle) {
-                    lastTitle = opt.displayTitle
-                    ArabicTypography.setText(tvName, opt.displayTitle, bold = true)
+                val cleanTitle = com.example.data.matches.BeinChannelResolver.formatDisplayNameForUi(opt.displayTitle)
+                if (lastTitle != cleanTitle) {
+                    lastTitle = cleanTitle
+                    ArabicTypography.setText(tvName, cleanTitle, bold = true)
                 }
-                val subText = com.example.data.matches.BeinChannelResolver.sanitizeCategorySubtitle(opt.subtitle)
-                if (lastSub != subText) {
-                    lastSub = subText
-                    if (subText.isEmpty()) {
-                        tvSub.text = ""
-                        tvSub.visibility = View.GONE
-                    } else {
-                        tvSub.text = subText
-                        tvSub.visibility = View.VISIBLE
-                    }
+                if (lastSub != "") {
+                    lastSub = ""
+                    tvSub.text = ""
                 }
+                tvSub.visibility = View.GONE
                 itemView.nextFocusUpId = if (position == 0) itemView.id else View.NO_ID
                 itemView.nextFocusDownId = if (position == options.lastIndex) {
                     if (btnSave.visibility == View.VISIBLE) R.id.btn_matches_source_save else R.id.btn_matches_source_cancel

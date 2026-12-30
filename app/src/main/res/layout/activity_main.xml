@@ -6,6 +6,8 @@
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@drawable/bg_cinema_atmosphere"
+    android:clipChildren="false"
+    android:clipToPadding="false"
     android:layoutDirection="ltr"
     android:orientation="horizontal">
 
@@ -25,6 +27,8 @@
         android:layout_width="222dp"
         android:layout_height="match_parent"
         android:background="@drawable/bg_nav_rail"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:orientation="vertical"
         android:paddingStart="12dp"
         android:paddingTop="0dp"
@@ -607,8 +611,8 @@
                 android:id="@+id/fl_home_container"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:clipChildren="true"
-                android:clipToPadding="true">
+                android:clipChildren="false"
+                android:clipToPadding="false">
 
                 <LinearLayout
                     android:id="@+id/layout_playlist_empty"
@@ -994,8 +998,8 @@
                 android:id="@+id/fl_settings_container"
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
-                android:clipChildren="true"
-                android:clipToPadding="true"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:paddingStart="4dp"
                 android:paddingEnd="4dp">
 
