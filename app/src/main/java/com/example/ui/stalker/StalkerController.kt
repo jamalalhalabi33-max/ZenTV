@@ -494,6 +494,7 @@ class StalkerController(
         private set
     private var preloadedFrontierItemIdx: Int = -1
     private var restoreFocusGeneration: Long = 0L
+    private var activeRestoreFocusCleanup: (() -> Unit)? = null
     private var currentImageHeaders: Map<String, String> = emptyMap()
 
     companion object {
@@ -508,7 +509,7 @@ class StalkerController(
         private const val BG_HUGE_VOD_PREFETCH_ITEMS = 420
         private const val SERVER_SEARCH_DEBOUNCE_MS = 180L
         private const val SERVER_SEARCH_EAGER_MAX_PAGE = 6
-        private const val RESTORE_FOCUS_PATIENCE_MS = 1000L
+        private const val RESTORE_FOCUS_PATIENCE_MS = 8000L
         private const val RESTORE_FOCUS_POLL_INTERVAL_MS = 80L
 
         internal fun isStaleTruncatedMeta(
@@ -590,11 +591,11 @@ class StalkerController(
         rvStalker.layoutManager = gridLm
         rvStalker.adapter = adapter
         rvStalker.setHasFixedSize(false)
-        rvStalker.setItemViewCacheSize(8)
-        rvStalker.recycledViewPool.setMaxRecycledViews(StalkerBrowseAdapter.VIEW_TYPE_CATEGORY, 20)
-        rvStalker.recycledViewPool.setMaxRecycledViews(StalkerBrowseAdapter.VIEW_TYPE_CHANNEL, 14)
-        rvStalker.recycledViewPool.setMaxRecycledViews(StalkerBrowseAdapter.VIEW_TYPE_FAV_CHANNEL, 14)
-        rvStalker.recycledViewPool.setMaxRecycledViews(StalkerBrowseAdapter.VIEW_TYPE_MEDIA_POSTER, 24)
+        rvStalker.setItemViewCacheSize(if (isLowRamDevice) 3 else 8)
+        rvStalker.recycledViewPool.setMaxRecycledViews(StalkerBrowseAdapter.VIEW_TYPE_CATEGORY, if (isLowRamDevice) 10 else 20)
+        rvStalker.recycledViewPool.setMaxRecycledViews(StalkerBrowseAdapter.VIEW_TYPE_CHANNEL, if (isLowRamDevice) 8 else 14)
+        rvStalker.recycledViewPool.setMaxRecycledViews(StalkerBrowseAdapter.VIEW_TYPE_FAV_CHANNEL, if (isLowRamDevice) 8 else 14)
+        rvStalker.recycledViewPool.setMaxRecycledViews(StalkerBrowseAdapter.VIEW_TYPE_MEDIA_POSTER, if (isLowRamDevice) 12 else 24)
         rvStalker.itemAnimator = null
 
         rvStalker.addOnScrollListener(object : RecyclerView.OnScrollListener() {
@@ -1181,6 +1182,7 @@ class StalkerController(
                 consumeDrillAnimation()
                 rvStalker.post {
                     if (!activity.isFinishing && !activity.isDestroyed && rvStalker.isAttachedToWindow) {
+                        onBeforeTargetFocusRequest?.invoke()
                         rvStalker.findViewHolderForAdapterPosition(safePos)?.itemView?.requestFocus()
                             ?: rvStalker.requestFocus()
                     }
@@ -1428,6 +1430,7 @@ class StalkerController(
                             !activity.isDestroyed &&
                             rvStalker.isAttachedToWindow
                         ) {
+                            onBeforeTargetFocusRequest?.invoke()
                             rvStalker.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
                                 ?: rvStalker.requestFocus()
                         }
@@ -2010,6 +2013,7 @@ class StalkerController(
                         !activity.isDestroyed &&
                         rvStalker.isAttachedToWindow
                     ) {
+                        onBeforeTargetFocusRequest?.invoke()
                         rvStalker.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
                             ?: rvStalker.requestFocus()
                     }
@@ -3198,18 +3202,7 @@ class StalkerController(
                                 else -> 0
                             }
                             if ((focusGrid || restoreId != null || restoreScrollPos >= 0) && rvStalker.isAttachedToWindow) {
-                                rvStalker.scrollToPosition(targetPos)
-                                rvStalker.post {
-                                    if (expectedGen != loadGeneration ||
-                                        activity.isFinishing ||
-                                        activity.isDestroyed ||
-                                        !rvStalker.isAttachedToWindow
-                                    ) {
-                                        return@post
-                                    }
-                                    rvStalker.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
-                                        ?: rvStalker.requestFocus()
-                                }
+                                restoreFocus(targetPos, restoreId)
                             }
                         }
                     }
@@ -3584,6 +3577,7 @@ class StalkerController(
                 consumeDrillAnimation()
                 resetAndTriggerInitialPosterPreload()
                 if (!activity.isFinishing && !activity.isDestroyed && rvStalker.isAttachedToWindow) {
+                    onBeforeTargetFocusRequest?.invoke()
                     rvStalker.scrollToPosition(0)
                     rvStalker.requestFocus()
                 }
@@ -4123,6 +4117,7 @@ class StalkerController(
                                 !activity.isDestroyed &&
                                 rvStalker.isAttachedToWindow
                             ) {
+                                onBeforeTargetFocusRequest?.invoke()
                                 rvStalker.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
                                     ?: rvStalker.requestFocus()
                             }
@@ -5445,7 +5440,8 @@ class StalkerController(
                 }
                 if (targetView != null && targetView.isFocusable) {
                     onBeforeTargetFocusRequest?.invoke()
-                    val focused = targetView.hasFocus() || targetView.requestFocus()
+                    val touchModeCannotFocus = targetView.isInTouchMode && !targetView.isFocusableInTouchMode
+                    val focused = if (touchModeCannotFocus) true else (targetView.hasFocus() || targetView.requestFocus())
                     if (focused || allowFallback) {
                         if (!focused) rvStalker.requestFocus()
                         onContentFocusReady?.invoke()
@@ -5459,7 +5455,13 @@ class StalkerController(
                         if (pos != RecyclerView.NO_POSITION) {
                             rvStalker.scrollToPosition(pos)
                         }
-                        rvStalker.requestFocus()
+                        val firstFocusable = (0 until rvStalker.childCount)
+                            .asSequence()
+                            .mapNotNull { rvStalker.getChildAt(it) }
+                            .firstOrNull { it.visibility == View.VISIBLE && it.isFocusable }
+                        if (firstFocusable == null || !firstFocusable.requestFocus()) {
+                            rvStalker.requestFocus()
+                        }
                     }
                     onContentFocusReady?.invoke()
                     true
@@ -5469,6 +5471,8 @@ class StalkerController(
             }
         }
 
+        activeRestoreFocusCleanup?.invoke()
+        activeRestoreFocusCleanup = null
         val waitToken = ++restoreFocusGeneration
         rvStalker.post {
             if (waitToken != restoreFocusGeneration) return@post
@@ -5485,7 +5489,11 @@ class StalkerController(
                 rvStalker.removeOnLayoutChangeListener(layoutListener)
                 rvStalker.removeCallbacks(pollRunnable)
                 rvStalker.removeCallbacks(timeoutRunnable)
+                if (waitToken == restoreFocusGeneration) {
+                    activeRestoreFocusCleanup = null
+                }
             }
+            activeRestoreFocusCleanup = cleanup
             timeoutRunnable = Runnable {
                 if (finished || waitToken != restoreFocusGeneration) return@Runnable
                 finished = true
@@ -5516,6 +5524,30 @@ class StalkerController(
             rvStalker.postDelayed(pollRunnable, RESTORE_FOCUS_POLL_INTERVAL_MS)
             rvStalker.postDelayed(timeoutRunnable, RESTORE_FOCUS_PATIENCE_MS)
         }
+    }
+
+    fun onDestroy() {
+        restoreFocusGeneration++
+        activeRestoreFocusCleanup?.invoke()
+        activeRestoreFocusCleanup = null
+        progressShowRunnable?.let { rvStalker.removeCallbacks(it) }
+        progressShowRunnable = null
+        fetchJob?.cancel()
+        fetchJob = null
+        pageJob?.cancel()
+        pageJob = null
+        searchFilterJob?.cancel()
+        searchFilterJob = null
+        catalogPersistJob?.cancel()
+        catalogPersistJob = null
+        warmFastCatalogJob?.cancel()
+        warmFastCatalogJob = null
+        openFavoriteJob?.cancel()
+        openFavoriteJob = null
+        playMediaJob?.cancel()
+        playMediaJob = null
+        cancelBackgroundCatalogIndexer()
+        cancelHybridSearch()
     }
 
     fun onConfigurationChanged(config: Configuration = activity.resources.configuration) {

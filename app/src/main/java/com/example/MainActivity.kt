@@ -270,7 +270,13 @@ class MainActivity : FragmentActivity() {
     private var patientReturnFocusLockActive = false
     private var contentFocusLockGeneration: Long = 0L
     private var pendingScrollFocusGeneration: Long = 0L
+    private var activeScrollFocusCleanup: (() -> Unit)? = null
     private val releaseContentFocusLockRunnable = Runnable { endContentFocusLock() }
+    private val updateViewportInsetsRunnable = Runnable {
+        if (!isFinishing && !isDestroyed) {
+            updateContentViewportInsets()
+        }
+    }
     private var returnedFromPlayerElapsedMs = 0L
     private var lastPlayedChannelPos = RecyclerView.NO_POSITION
     private var lastPlayedChannelId: String? = null
@@ -1352,6 +1358,35 @@ class MainActivity : FragmentActivity() {
         settingsLoadJob = null
         cancelAllTabAnimations()
         stopAllSkeletons()
+        pendingScrollFocusGeneration++
+        activeScrollFocusCleanup?.invoke()
+        activeScrollFocusCleanup = null
+        if (::rootMainContainer.isInitialized) {
+            rootMainContainer.removeCallbacks(releaseContentFocusLockRunnable)
+        }
+        if (::contentTopBar.isInitialized) {
+            contentTopBar.removeCallbacks(updateViewportInsetsRunnable)
+        }
+        if (::rvPlaylists.isInitialized) ZenMotion.cancelPendingPreDrawAnim(rvPlaylists)
+        if (::rvCategories.isInitialized) ZenMotion.cancelPendingPreDrawAnim(rvCategories)
+        if (::rvChannels.isInitialized) ZenMotion.cancelPendingPreDrawAnim(rvChannels)
+        if (::rvStalker.isInitialized) ZenMotion.cancelPendingPreDrawAnim(rvStalker)
+        if (::rvFavorites.isInitialized) ZenMotion.cancelPendingPreDrawAnim(rvFavorites)
+        if (::rvMatches.isInitialized) ZenMotion.cancelPendingPreDrawAnim(rvMatches)
+        if (::rvPlayers.isInitialized) ZenMotion.cancelPendingPreDrawAnim(rvPlayers)
+        pagingJob?.cancel()
+        pagingJob = null
+        countJob?.cancel()
+        countJob = null
+        openCategoryJob?.cancel()
+        openCategoryJob = null
+        openFavoriteJob?.cancel()
+        openFavoriteJob = null
+        displayCachedFavJob?.cancel()
+        displayCachedFavJob = null
+        if (::stalkerController.isInitialized) {
+            stalkerController.onDestroy()
+        }
         mobileSearchZeroScaleAnim?.cancel()
         mobileSearchZeroScaleAnim = null
         mobileSearchAnimator?.cancel()
@@ -1641,8 +1676,8 @@ class MainActivity : FragmentActivity() {
         private const val KEY_STORAGE_PROMPTED = "storage_prompted_once"
         private const val SEARCH_COUNT_CAP = 10000
         private const val PLAYER_RETURN_BACK_GUARD_MS = 850L
-        private const val PATIENT_RETURN_FOCUS_WAIT_MS = 1000L
-        private const val PATIENT_RETURN_LOCK_TIMEOUT_MS = 1150L
+        private const val PATIENT_RETURN_FOCUS_WAIT_MS = 8000L
+        private const val PATIENT_RETURN_LOCK_TIMEOUT_MS = 8500L
         private const val NORMAL_SCROLL_FOCUS_WAIT_MS = 280L
         private const val SCROLL_FOCUS_POLL_INTERVAL_MS = 80L
         private const val DOUBLE_BACK_EXIT_WINDOW_MS = 2000L
@@ -3501,7 +3536,8 @@ class MainActivity : FragmentActivity() {
         }
         contentTopBar.addOnLayoutChangeListener { v, _, top, _, bottom, _, oldTop, _, oldBottom ->
             if ((bottom - top) != (oldBottom - oldTop)) {
-                v.post { updateContentViewportInsets() }
+                v.removeCallbacks(updateViewportInsetsRunnable)
+                v.post(updateViewportInsetsRunnable)
             }
         }
 
@@ -4572,6 +4608,35 @@ class MainActivity : FragmentActivity() {
         if (::contentTopBar.isInitialized) {
             (contentTopBar as? ViewGroup)?.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
+        // Never leave D-pad focus invisibly stranded on contentFlipper after unlocking.
+        if (::contentFlipper.isInitialized && currentFocus === contentFlipper && !isFinishing && !isDestroyed) {
+            val target = findLastPlayedViewHolderViewIfAttached()
+            val landedOnTarget = target != null && target.isFocusable && target.requestFocus()
+            if (!landedOnTarget) {
+                val activeRv = activeRecyclerViewForTab(currentTab)
+                val landedOnItem = activeRv != null &&
+                    activeRv.visibility == View.VISIBLE &&
+                    (activeRv.adapter?.itemCount ?: 0) > 0 &&
+                    focusFirstVisibleItemOrRv(activeRv)
+                if (!landedOnItem) {
+                    if (::btnPlaylistBack.isInitialized && btnPlaylistBack.visibility == View.VISIBLE && btnPlaylistBack.isFocusable) {
+                        btnPlaylistBack.requestFocus()
+                    } else if (::navRail.isInitialized) {
+                        activeSidebarTabView().requestFocus()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun focusFirstVisibleItemOrRv(rv: RecyclerView): Boolean {
+        for (i in 0 until rv.childCount) {
+            val child = rv.getChildAt(i) ?: continue
+            if (child.visibility == View.VISIBLE && child.isFocusable && child.requestFocus()) {
+                return true
+            }
+        }
+        return rv.requestFocus()
     }
 
     private fun deactivateSearchCursor() {
@@ -7548,6 +7613,7 @@ class MainActivity : FragmentActivity() {
                             if (targetPos in channels.indices) {
                                 scrollToPositionAndFocus(rvChannels, targetPos)
                             } else if (focusGrid) {
+                                prepareContentFlipperForTargetFocus()
                                 rvChannels.scrollToPosition(0)
                                 rvChannels.requestFocus()
                                 endContentFocusLock()
@@ -9850,14 +9916,18 @@ class MainActivity : FragmentActivity() {
 
     private fun scrollToPositionAndFocus(rv: RecyclerView, position: Int) {
         val count = rv.adapter?.itemCount ?: 0
+        val isPatientWait = patientReturnFocusLockActive
         if (position !in 0 until count) {
-            if (!patientReturnFocusLockActive || count > 0) {
+            // During patient player return, keep waiting calmly while remaining pages load
+            // instead of dropping focus early when page 1 doesn't contain the target yet.
+            if (!isPatientWait) {
                 endContentFocusLock()
             }
             return
         }
+        activeScrollFocusCleanup?.invoke()
+        activeScrollFocusCleanup = null
         val waitToken = ++pendingScrollFocusGeneration
-        val isPatientWait = patientReturnFocusLockActive
         val timeoutMs = if (isPatientWait) PATIENT_RETURN_FOCUS_WAIT_MS else NORMAL_SCROLL_FOCUS_WAIT_MS
         val existingView = rv.findViewHolderForAdapterPosition(position)?.itemView
         if (existingView != null && rv.isAttachedToWindow && existingView.isFocusable) {
@@ -9883,9 +9953,10 @@ class MainActivity : FragmentActivity() {
                 val targetView = holder?.itemView
                 if (targetView != null && targetView.isFocusable) {
                     prepareContentFlipperForTargetFocus()
-                    val focused = targetView.hasFocus() || targetView.requestFocus()
+                    val touchModeCannotFocus = targetView.isInTouchMode && !targetView.isFocusableInTouchMode
+                    val focused = if (touchModeCannotFocus) true else (targetView.hasFocus() || targetView.requestFocus())
                     if (focused || allowFallback) {
-                        if (!focused) rv.requestFocus()
+                        if (!focused) focusFirstVisibleItemOrRv(rv)
                         endContentFocusLock()
                         true
                     } else {
@@ -9896,7 +9967,7 @@ class MainActivity : FragmentActivity() {
                     }
                 } else if (allowFallback) {
                     prepareContentFlipperForTargetFocus()
-                    rv.requestFocus()
+                    focusFirstVisibleItemOrRv(rv)
                     endContentFocusLock()
                     true
                 } else {
@@ -9916,7 +9987,11 @@ class MainActivity : FragmentActivity() {
                 rv.removeOnLayoutChangeListener(layoutListener)
                 rv.removeCallbacks(pollRunnable)
                 rv.removeCallbacks(timeoutRunnable)
+                if (waitToken == pendingScrollFocusGeneration) {
+                    activeScrollFocusCleanup = null
+                }
             }
+            activeScrollFocusCleanup = cleanup
             timeoutRunnable = Runnable {
                 if (finished || waitToken != pendingScrollFocusGeneration) return@Runnable
                 finished = true

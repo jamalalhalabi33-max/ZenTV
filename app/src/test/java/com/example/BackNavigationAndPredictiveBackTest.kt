@@ -238,7 +238,7 @@ class BackNavigationAndPredictiveBackTest {
     }
 
     @Test
-    fun `scrollToPositionAndFocus waits past 220ms during patient return before falling back`() {
+    fun `scrollToPositionAndFocus waits past 1s during patient return and lands on target item when ready`() {
         val activity = Robolectric.buildActivity(MainActivity::class.java)
             .create()
             .start()
@@ -252,14 +252,21 @@ class BackNavigationAndPredictiveBackTest {
             layoutManager = LinearLayoutManager(activity)
             adapter = object : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
                 override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-                    val v = View(parent.context).apply { isFocusable = true }
+                    val v = View(parent.context).apply {
+                        layoutParams = RecyclerView.LayoutParams(
+                            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                            60
+                        )
+                        isFocusable = true
+                        isFocusableInTouchMode = true
+                    }
                     return object : RecyclerView.ViewHolder(v) {}
                 }
                 override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {}
                 override fun getItemCount(): Int = 10
             }
         }
-        // Attach without laying out so findViewHolderForAdapterPosition returns null.
+        // Attach without laying out so findViewHolderForAdapterPosition returns null initially.
         contentFlipper.addView(rv, 100, 100)
         shadowOf(Looper.getMainLooper()).idle()
         assertTrue(rv.isAttachedToWindow)
@@ -280,19 +287,27 @@ class BackNavigationAndPredictiveBackTest {
         scrollMethod.isAccessible = true
         scrollMethod.invoke(activity, rv, 5)
 
-        // At 400ms (well past the old 220ms panic timeout), focus lock must still be patiently waiting.
-        shadowOf(Looper.getMainLooper()).idleFor(400, TimeUnit.MILLISECONDS)
-        assertTrue("Expected patient focus lock to stay active at 400ms", getField(activity, "patientReturnFocusLockActive") as Boolean)
+        // At 1500ms (past the old premature 1s surrender), focus lock must still patiently wait.
+        shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
+        assertTrue("Expected patient focus lock to stay active at 1500ms", getField(activity, "patientReturnFocusLockActive") as Boolean)
         assertEquals(android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS, contentFlipper.descendantFocusability)
 
-        // After the 1000ms patience window elapses, it gracefully unlocks and restores containers.
-        shadowOf(Looper.getMainLooper()).idleFor(700, TimeUnit.MILLISECONDS)
-        assertFalse("Expected patient focus lock to release after ~1s", getField(activity, "patientReturnFocusLockActive") as Boolean)
+        // Once the list actually lays out and item 5 exists, focus must land on item 5 and unlock.
+        rv.measure(
+            View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY)
+        )
+        rv.layout(0, 0, 400, 400)
+        shadowOf(Looper.getMainLooper()).idleFor(120, TimeUnit.MILLISECONDS)
+        assertFalse("Expected patient focus lock to unlock once target landed", getField(activity, "patientReturnFocusLockActive") as Boolean)
         assertEquals(android.view.ViewGroup.FOCUS_AFTER_DESCENDANTS, contentFlipper.descendantFocusability)
+        assertTrue("Focus must never remain stranded on contentFlipper", activity.currentFocus !== contentFlipper)
+        val targetView = rv.findViewHolderForAdapterPosition(5)?.itemView
+        assertTrue("Expected focus to land directly on item 5", targetView != null && targetView.hasFocus())
     }
 
     @Test
-    fun `stalker restoreFocus waits patiently instead of unlocking on first post`() {
+    fun `stalker restoreFocus waits past 1s and unlocks only after target arrives or safety ceiling`() {
         val activity = Robolectric.buildActivity(MainActivity::class.java)
             .create()
             .start()
@@ -307,17 +322,37 @@ class BackNavigationAndPredictiveBackTest {
         assertTrue(rv.isAttachedToWindow)
         val stalker = getField(activity, "stalkerController") as com.example.ui.stalker.StalkerController
         var readyCalls = 0
+        var beforeFocusCalls = 0
         setField(stalker, "onContentFocusReady", { readyCalls++ })
+        setField(stalker, "onBeforeTargetFocusRequest", { beforeFocusCalls++ })
 
         stalker.restoreFocus(fallbackPos = 7, itemId = "missing_yet")
 
-        // First post + 400ms must NOT immediately panic-unlock.
-        shadowOf(Looper.getMainLooper()).idleFor(400, TimeUnit.MILLISECONDS)
-        assertEquals("Stalker restoreFocus should wait patiently at 400ms", 0, readyCalls)
+        // At 1500ms (past the old premature 1s surrender), it must still patiently wait.
+        shadowOf(Looper.getMainLooper()).idleFor(1500, TimeUnit.MILLISECONDS)
+        assertEquals("Stalker restoreFocus should wait patiently at 1500ms", 0, readyCalls)
 
-        // After 1000ms patience window elapses, it gracefully calls onContentFocusReady once.
-        shadowOf(Looper.getMainLooper()).idleFor(700, TimeUnit.MILLISECONDS)
-        assertEquals("Stalker restoreFocus should unlock after ~1s", 1, readyCalls)
+        // After the 8s safety ceiling elapses, it gracefully unlocks once without hanging forever.
+        shadowOf(Looper.getMainLooper()).idleFor(7000, TimeUnit.MILLISECONDS)
+        assertEquals("Stalker restoreFocus should unlock after safety ceiling", 1, readyCalls)
+        assertTrue("onBeforeTargetFocusRequest must run before unlocking", beforeFocusCalls >= 1)
+    }
+
+    @Test
+    fun `content_flipper uses ZenTopClipViewFlipper that clips top edge only`() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java)
+            .create()
+            .start()
+            .resume()
+            .get()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val flipper = activity.findViewById<android.widget.ViewFlipper>(R.id.content_flipper)
+        assertTrue(
+            "content_flipper must be ZenTopClipViewFlipper",
+            flipper is com.example.ui.view.ZenTopClipViewFlipper
+        )
+        assertFalse("content_flipper keeps clipChildren=false for horizontal tab glides", flipper.clipChildren)
     }
 
     private fun getField(target: Any, name: String): Any? {

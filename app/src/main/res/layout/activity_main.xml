@@ -594,7 +594,7 @@
             android:visibility="gone" />
 
         <!-- VIEW FLIPPER: 0=HOME, 1=FAVORITES, 2=MATCHES, 3=SETTINGS -->
-        <ViewFlipper
+        <com.example.ui.view.ZenTopClipViewFlipper
             android:id="@+id/content_flipper"
             android:layout_width="match_parent"
             android:layout_height="0dp"
@@ -1016,7 +1016,7 @@
                     android:scrollbars="none" />
             </FrameLayout>
 
-        </ViewFlipper>
+        </com.example.ui.view.ZenTopClipViewFlipper>
 
     </LinearLayout>
 
