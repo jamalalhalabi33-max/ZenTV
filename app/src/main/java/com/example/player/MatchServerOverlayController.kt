@@ -8,7 +8,10 @@ import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Outline
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
@@ -75,6 +78,11 @@ class MatchServerOverlayController(
     private var morphAnimator: ValueAnimator? = null
     private val springOut = FloatArray(2)
     private var visibilityAnimator: ValueAnimator? = null
+    // Drive show/hide fade & scale strictly on the circle/canvas itself — NEVER via morphCard
+    // scaleX around pivotX=24dp or rootOverlay alpha offscreen layers (prevents Mali-450/API 28 TV
+    // left-half clipping on first show and reappear).
+    private var visibilityAlpha = 1f
+    private var visibilityScale = 1f
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autoHideRunnable = Runnable { onAutoHideTimeout() }
@@ -123,13 +131,13 @@ class MatchServerOverlayController(
         clipChildren = false
         clipToPadding = false
         visibility = View.GONE
-        alpha = 0f
+        alpha = 1f
         tag = "match_server_overlay_root"
     }
 
     private val morphCard = LiquidMorphCard(context).apply {
         layoutDirection = View.LAYOUT_DIRECTION_LTR
-        clipChildren = true
+        clipChildren = false
         clipToPadding = false
         isFocusable = true
         isFocusableInTouchMode = isTv
@@ -137,6 +145,10 @@ class MatchServerOverlayController(
         outlineProvider = MorphOutlineProvider(this)
         clipToOutline = false
         elevation = 0f // Zero dynamic outline shadow tessellation on low-end TV GPUs
+        pivotX = 0f
+        pivotY = 0f
+        scaleX = 1f
+        scaleY = 1f
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             defaultFocusHighlightEnabled = false
         }
@@ -152,6 +164,7 @@ class MatchServerOverlayController(
 
     init {
         circleIconView = ImageView(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             setImageResource(R.drawable.ic_match_server_glyph)
             scaleType = ImageView.ScaleType.FIT_CENTER
             imageTintList = ColorStateList.valueOf(COLOR_GOLD)
@@ -165,6 +178,8 @@ class MatchServerOverlayController(
         }
         circleContent = FrameLayout(context).apply {
             layoutDirection = View.LAYOUT_DIRECTION_LTR
+            clipChildren = false
+            clipToPadding = false
             isClickable = false
             isFocusable = false
             addView(circleIconView)
@@ -172,7 +187,14 @@ class MatchServerOverlayController(
                 circleSizePx,
                 circleSizePx,
                 Gravity.BOTTOM or Gravity.LEFT
-            )
+            ).apply {
+                leftMargin = 0
+                rightMargin = 0
+                topMargin = 0
+                bottomMargin = 0
+                marginStart = 0
+                marginEnd = 0
+            }
             tag = "match_server_circle_content"
         }
 
@@ -237,7 +259,14 @@ class MatchServerOverlayController(
                 expandedWidthPx,
                 expandedHeightPx,
                 Gravity.BOTTOM or Gravity.LEFT
-            )
+            ).apply {
+                leftMargin = 0
+                rightMargin = 0
+                topMargin = 0
+                bottomMargin = 0
+                marginStart = 0
+                marginEnd = 0
+            }
             tag = "match_server_menu_content"
         }
 
@@ -508,19 +537,30 @@ class MatchServerOverlayController(
             applyMorphFrame(0f)
         }
 
-        val startAlpha = if (rootOverlay.visibility == View.VISIBLE) rootOverlay.alpha else 0f
+        val startAlpha = if (rootOverlay.visibility == View.VISIBLE) visibilityAlpha else 0f
         val targetAlpha = if (visible) 1f else 0f
-        val startScale = if (rootOverlay.visibility == View.VISIBLE) morphCard.scaleX else 0.54f
+        val startScale = if (rootOverlay.visibility == View.VISIBLE) visibilityScale else 0.54f
         val targetScale = if (visible) 1f else 0.54f
 
-        // Pin scale pivot cleanly to the center of the collapsed bottom-left circle
-        morphCard.pivotX = circleSizePx * 0.5f
-        morphCard.pivotY = expandedHeightPx - circleSizePx * 0.5f
+        // Always keep morphCard itself unscaled and unpivoted so TV HWUI never clips half the circle.
+        rootOverlay.alpha = 1f
+        morphCard.pivotX = 0f
+        morphCard.pivotY = 0f
+        morphCard.scaleX = 1f
+        morphCard.scaleY = 1f
+        morphCard.clipToOutline = isMenuExpanded
 
         if (visible) {
+            visibilityAlpha = startAlpha
+            visibilityScale = startScale
+            applyVisibilityFrame(startAlpha, startScale)
             rootOverlay.visibility = View.VISIBLE
             rootOverlay.bringToFront()
-            morphCard.invalidateOutline()
+            if (!morphCard.isLaidOut) {
+                morphCard.requestLayout()
+            }
+            morphCard.invalidate()
+            circleContent.invalidate()
             resetAutoHideTimer()
             if (focusOnShow && !isMenuExpanded) {
                 morphCard.post(focusButtonRunnable)
@@ -530,32 +570,23 @@ class MatchServerOverlayController(
         }
 
         if (!ValueAnimator.areAnimatorsEnabled()) {
-            rootOverlay.alpha = targetAlpha
-            morphCard.scaleX = targetScale
-            morphCard.scaleY = targetScale
+            applyVisibilityFrame(targetAlpha, targetScale)
             if (!visible) {
                 rootOverlay.visibility = View.GONE
-                morphCard.scaleX = 1f
-                morphCard.scaleY = 1f
+                applyVisibilityFrame(0f, 1f)
             }
             return
         }
 
-        val dur = ZenMotion.effectiveDurationMs(context, if (visible) 230L else 190L, isTv)
+        val dur = ZenMotion.effectiveDurationMs(context, if (visible) 220L else 185L, isTv)
         visibilityAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = dur
-            interpolator = if (visible) {
-                ZenMotion.SPRING_APPLE_PILL_INTERPOLATOR
-            } else {
-                ZenMotion.DECELERATE_INTERPOLATOR
-            }
+            interpolator = ZenMotion.DECELERATE_INTERPOLATOR
             addUpdateListener { va ->
-                val f = va.animatedValue as Float
+                val f = (va.animatedValue as Float).coerceIn(0f, 1f)
                 val clampedAlpha = (startAlpha + (targetAlpha - startAlpha) * f).coerceIn(0f, 1f)
-                val scale = startScale + (targetScale - startScale) * f
-                rootOverlay.alpha = clampedAlpha
-                morphCard.scaleX = scale
-                morphCard.scaleY = scale
+                val scale = (startScale + (targetScale - startScale) * f).coerceIn(0.54f, 1f)
+                applyVisibilityFrame(clampedAlpha, scale)
             }
             addListener(object : AnimatorListenerAdapter() {
                 private var cancelled = false
@@ -564,15 +595,37 @@ class MatchServerOverlayController(
                 }
                 override fun onAnimationEnd(animation: Animator) {
                     visibilityAnimator = null
-                    if (!cancelled && !isOverlayVisible) {
-                        rootOverlay.visibility = View.GONE
-                        morphCard.scaleX = 1f
-                        morphCard.scaleY = 1f
+                    if (!cancelled) {
+                        if (isOverlayVisible) {
+                            applyVisibilityFrame(1f, 1f)
+                            morphCard.invalidate()
+                            circleContent.invalidate()
+                        } else {
+                            rootOverlay.visibility = View.GONE
+                            applyVisibilityFrame(0f, 1f)
+                        }
                     }
                 }
             })
             start()
         }
+    }
+
+    private fun applyVisibilityFrame(alpha: Float, scale: Float) {
+        val clampedAlpha = alpha.coerceIn(0f, 1f)
+        val clampedScale = scale.coerceIn(0.54f, 1f)
+        visibilityAlpha = clampedAlpha
+        visibilityScale = clampedScale
+        rootOverlay.alpha = 1f
+        morphCard.scaleX = 1f
+        morphCard.scaleY = 1f
+        morphCard.pivotX = 0f
+        morphCard.pivotY = 0f
+        circleContent.pivotX = circleSizePx * 0.5f
+        circleContent.pivotY = circleSizePx * 0.5f
+        circleContent.scaleX = clampedScale
+        circleContent.scaleY = clampedScale
+        applyMorphFrame(morphProgress)
     }
 
     fun expandMenu(focusActiveRow: Boolean = isTv) {
@@ -585,6 +638,13 @@ class MatchServerOverlayController(
         } else {
             resetAutoHideTimer()
         }
+        visibilityAnimator?.cancel()
+        visibilityAnimator = null
+        visibilityAlpha = 1f
+        visibilityScale = 1f
+        circleContent.scaleX = 1f
+        circleContent.scaleY = 1f
+        rootOverlay.alpha = 1f
         isMenuExpanded = true
         recomputeMetrics()
         morphCard.isFocusable = false
@@ -715,24 +775,26 @@ class MatchServerOverlayController(
             morphCard.clipToOutline = shouldClipOutline
             if (shouldClipOutline) morphCard.invalidateOutline()
         }
-        if (!shouldClipOutline) {
-            morphCard.pivotX = circleSizePx * 0.5f
-            morphCard.pivotY = expandedHeightPx - circleSizePx * 0.5f
-        }
+        if (morphCard.pivotX != 0f) morphCard.pivotX = 0f
+        if (morphCard.pivotY != 0f) morphCard.pivotY = 0f
+        if (morphCard.scaleX != 1f) morphCard.scaleX = 1f
+        if (morphCard.scaleY != 1f) morphCard.scaleY = 1f
 
         // Smoothstep fade of the broadcast icon when expanding/collapsing, with subtle scale settle
         val rawCircle = (1f - clampedForAlpha / 0.34f).coerceIn(0f, 1f)
         val circleAlpha = rawCircle * rawCircle * (3f - 2f * rawCircle)
         val iconScale = 0.84f + 0.16f * circleAlpha
-        circleContent.alpha = circleAlpha
+        val effectiveCircleAlpha = circleAlpha * visibilityAlpha
+        circleContent.alpha = effectiveCircleAlpha
         circleIconView.scaleX = iconScale
         circleIconView.scaleY = iconScale
-        circleContent.visibility = if (circleAlpha > 0.01f) View.VISIBLE else View.GONE
+        circleContent.visibility = if (effectiveCircleAlpha > 0.01f) View.VISIBLE else View.GONE
 
         val rawMenu = ((clampedForAlpha - 0.18f) / 0.54f).coerceIn(0f, 1f)
         val menuAlpha = rawMenu * rawMenu * (3f - 2f * rawMenu)
-        menuContent.alpha = menuAlpha
-        menuContent.visibility = if (menuAlpha > 0.01f) View.VISIBLE else View.GONE
+        val effectiveMenuAlpha = menuAlpha * visibilityAlpha
+        menuContent.alpha = effectiveMenuAlpha
+        menuContent.visibility = if (effectiveMenuAlpha > 0.01f) View.VISIBLE else View.GONE
     }
 
     private fun recomputeMetrics() {
@@ -763,12 +825,26 @@ class MatchServerOverlayController(
             lp.width = circleSizePx
             lp.height = circleSizePx
             lp.gravity = Gravity.BOTTOM or Gravity.LEFT
+            lp.leftMargin = 0
+            lp.rightMargin = 0
+            lp.topMargin = 0
+            lp.bottomMargin = 0
+            lp.marginStart = 0
+            lp.marginEnd = 0
             circleContent.layoutParams = lp
         }
+        circleContent.pivotX = circleSizePx * 0.5f
+        circleContent.pivotY = circleSizePx * 0.5f
         (menuContent.layoutParams as? FrameLayout.LayoutParams)?.let { lp ->
             lp.width = expandedWidthPx
             lp.height = expandedHeightPx
             lp.gravity = Gravity.BOTTOM or Gravity.LEFT
+            lp.leftMargin = 0
+            lp.rightMargin = 0
+            lp.topMargin = 0
+            lp.bottomMargin = 0
+            lp.marginStart = 0
+            lp.marginEnd = 0
             menuContent.layoutParams = lp
         }
         applyCardLayoutParams()
@@ -777,10 +853,17 @@ class MatchServerOverlayController(
     private fun applyCardLayoutParams() {
         val lp = (morphCard.layoutParams as? FrameLayout.LayoutParams)
             ?: FrameLayout.LayoutParams(expandedWidthPx, expandedHeightPx, Gravity.BOTTOM or Gravity.LEFT)
+        val leftMarginPx = baseMarginLeftPx + insetLeftPx
+        val bottomMarginPx = baseMarginBottomPx + insetBottomPx
         lp.width = expandedWidthPx
         lp.height = expandedHeightPx
         lp.gravity = Gravity.BOTTOM or Gravity.LEFT
-        lp.setMargins(baseMarginLeftPx + insetLeftPx, 0, 0, baseMarginBottomPx + insetBottomPx)
+        lp.leftMargin = leftMarginPx
+        lp.rightMargin = 0
+        lp.topMargin = 0
+        lp.bottomMargin = bottomMarginPx
+        lp.marginStart = leftMarginPx
+        lp.marginEnd = 0
         morphCard.layoutParams = lp
     }
 
@@ -799,10 +882,16 @@ class MatchServerOverlayController(
         morphCard.isFocusableInTouchMode = isTv
         morphProgress = 0f
         morphVelocity = 0f
+        visibilityAlpha = 0f
+        visibilityScale = 1f
         morphCard.scaleX = 1f
         morphCard.scaleY = 1f
+        morphCard.pivotX = 0f
+        morphCard.pivotY = 0f
+        circleContent.scaleX = 1f
+        circleContent.scaleY = 1f
         applyMorphFrame(0f)
-        rootOverlay.alpha = 0f
+        rootOverlay.alpha = 1f
         rootOverlay.visibility = View.GONE
     }
 
@@ -852,16 +941,25 @@ class MatchServerOverlayController(
     internal fun getAutoHideDelayMsForTest(): Long = AUTO_HIDE_DELAY_MS
 
     /**
-     * Hardware-clipped rounded container that draws its single [GradientDrawable] strictly inside
-     * the live bottom-left morphed rectangle — zero per-frame relayout of parent/SurfaceView.
+     * Rounded morph container that draws its Obsidian Gold surface directly via [Canvas.drawRoundRect]
+     * inside the live bottom-left morphed rectangle — zero per-frame relayout of parent/SurfaceView,
+     * zero GradientDrawable clip/bounds cache glitches on low-end Android TV GPUs, and zero scaling
+     * around an off-center pivot on the 248dp container.
      */
     private inner class LiquidMorphCard(context: Context) : FrameLayout(context) {
-        private val surfaceDrawable = GradientDrawable().apply {
-            shape = GradientDrawable.RECTANGLE
-            setColor(COLOR_SURFACE)
-            setStroke(dpInt(1.1f).coerceAtLeast(1), COLOR_STROKE_DEFAULT)
-            cornerRadius = circleCornerPx
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = COLOR_SURFACE
         }
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = COLOR_STROKE_DEFAULT
+            strokeWidth = dpInt(1.1f).coerceAtLeast(1).toFloat()
+        }
+        private val drawRect = RectF()
+        private var currentBgColor = COLOR_SURFACE
+        private var currentStrokeColor = COLOR_STROKE_DEFAULT
+
         var morphLeft = 0f
             private set
         var morphTop = 0f
@@ -887,15 +985,17 @@ class MatchServerOverlayController(
 
         override fun onAttachedToWindow() {
             super.onAttachedToWindow()
-            invalidateOutline()
+            pivotX = 0f
+            pivotY = 0f
+            if (clipToOutline) invalidateOutline()
         }
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
             if (w > 0 && h > 0) {
-                pivotX = circleSizePx * 0.5f
-                pivotY = h - circleSizePx * 0.5f
-                invalidateOutline()
+                pivotX = 0f
+                pivotY = 0f
+                if (clipToOutline) invalidateOutline()
             }
         }
 
@@ -912,21 +1012,14 @@ class MatchServerOverlayController(
             val t = morphTop.roundToInt()
             val r = morphRight.roundToInt().coerceAtLeast(l + 1)
             val b = morphBottom.roundToInt().coerceAtLeast(t + 1)
-            val inset = (currentStrokeW / 2).coerceAtLeast(0)
 
-            surfaceDrawable.cornerRadius = morphRadius
-            surfaceDrawable.setBounds(
-                (l + inset).coerceAtMost(r - 1),
-                (t + inset).coerceAtMost(b - 1),
-                (r - inset).coerceAtLeast(l + 1),
-                (b - inset).coerceAtLeast(t + 1)
-            )
-
-            if (l != lastOutlineL ||
-                t != lastOutlineT ||
-                r != lastOutlineR ||
-                b != lastOutlineB ||
-                abs(morphRadius - lastOutlineRadius) >= 0.5f
+            if (clipToOutline && (
+                    l != lastOutlineL ||
+                        t != lastOutlineT ||
+                        r != lastOutlineR ||
+                        b != lastOutlineB ||
+                        abs(morphRadius - lastOutlineRadius) >= 0.5f
+                    )
             ) {
                 lastOutlineL = l
                 lastOutlineT = t
@@ -941,30 +1034,58 @@ class MatchServerOverlayController(
         fun updateStrokeState(focused: Boolean) {
             val strokeW = if (focused && !isMenuExpanded) dpInt(1.6f).coerceAtLeast(2) else dpInt(1.1f).coerceAtLeast(1)
             currentStrokeW = strokeW
-            val strokeColor = when {
+            currentStrokeColor = when {
                 isMenuExpanded -> COLOR_STROKE_MENU
                 focused -> COLOR_GOLD_BRIGHT
                 else -> COLOR_STROKE_DEFAULT
             }
-            val bgColor = if (focused && !isMenuExpanded) COLOR_SURFACE_FOCUSED else COLOR_SURFACE
-            surfaceDrawable.setColor(bgColor)
-            surfaceDrawable.setStroke(strokeW, strokeColor)
+            currentBgColor = if (focused && !isMenuExpanded) COLOR_SURFACE_FOCUSED else COLOR_SURFACE
             invalidate()
         }
 
         override fun draw(canvas: Canvas) {
-            val l = morphLeft.roundToInt()
-            val t = morphTop.roundToInt()
-            val r = morphRight.roundToInt().coerceAtLeast(l + 1)
-            val b = morphBottom.roundToInt().coerceAtLeast(t + 1)
-            val inset = (currentStrokeW / 2).coerceAtLeast(0)
-            surfaceDrawable.setBounds(
-                (l + inset).coerceAtMost(r - 1),
-                (t + inset).coerceAtMost(b - 1),
-                (r - inset).coerceAtLeast(l + 1),
-                (b - inset).coerceAtLeast(t + 1)
-            )
-            surfaceDrawable.draw(canvas)
+            val a = (visibilityAlpha.coerceIn(0f, 1f) * 255f).roundToInt().coerceIn(0, 255)
+            if (a > 0) {
+                val strokeW = currentStrokeW.toFloat()
+                val halfStroke = strokeW * 0.5f
+                val drawL: Float
+                val drawT: Float
+                val drawR: Float
+                val drawB: Float
+                val drawRadius: Float
+                if (morphProgress <= 0.005f && !isMenuExpanded && visibilityScale < 0.999f) {
+                    val s = visibilityScale.coerceIn(0.54f, 1f)
+                    val cx = (morphLeft + morphRight) * 0.5f
+                    val cy = (morphTop + morphBottom) * 0.5f
+                    val hw = (morphRight - morphLeft) * 0.5f * s
+                    val hh = (morphBottom - morphTop) * 0.5f * s
+                    drawL = cx - hw
+                    drawT = cy - hh
+                    drawR = cx + hw
+                    drawB = cy + hh
+                    drawRadius = (morphRadius * s).coerceAtLeast(0f)
+                } else {
+                    drawL = morphLeft
+                    drawT = morphTop
+                    drawR = morphRight
+                    drawB = morphBottom
+                    drawRadius = morphRadius
+                }
+                drawRect.set(
+                    (drawL + halfStroke).coerceAtMost(drawR - halfStroke),
+                    (drawT + halfStroke).coerceAtMost(drawB - halfStroke),
+                    (drawR - halfStroke).coerceAtLeast(drawL + halfStroke),
+                    (drawB - halfStroke).coerceAtLeast(drawT + halfStroke)
+                )
+                fillPaint.color = currentBgColor
+                fillPaint.alpha = (Color.alpha(currentBgColor) * a) / 255
+                canvas.drawRoundRect(drawRect, drawRadius, drawRadius, fillPaint)
+
+                strokePaint.color = currentStrokeColor
+                strokePaint.strokeWidth = strokeW
+                strokePaint.alpha = (Color.alpha(currentStrokeColor) * a) / 255
+                canvas.drawRoundRect(drawRect, drawRadius, drawRadius, strokePaint)
+            }
             super.draw(canvas)
         }
 

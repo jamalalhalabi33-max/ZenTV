@@ -102,6 +102,7 @@ class PlayerAdapter(
     private var lastRowClickAtMs: Long = Long.MIN_VALUE
     private var attachedRecyclerView: RecyclerView? = null
     private var pendingDeferredRebuild: Boolean = false
+    var onUpdateRowInserted: (() -> Unit)? = null
     private val deferredRebuildRunnable = Runnable {
         pendingDeferredRebuild = false
         val rv = attachedRecyclerView
@@ -276,12 +277,17 @@ class PlayerAdapter(
         }
         val nextItems = buildVisibleItems(context)
         if (nextItems == items) return
+        val updateInsertedAtTop = items.none { it is PlayerListRow.UpdateAvailableSetting } &&
+            nextItems.firstOrNull() is PlayerListRow.UpdateAvailableSetting
         if (items.isEmpty() || nextItems.isEmpty()) {
             val oldSnapshot = items.toList()
             items.clear()
             items.addAll(nextItems)
             try {
                 notifyDataSetChanged()
+                if (updateInsertedAtTop) {
+                    onUpdateRowInserted?.invoke()
+                }
             } catch (_: IllegalStateException) {
                 items.clear()
                 items.addAll(oldSnapshot)
@@ -303,6 +309,9 @@ class PlayerAdapter(
         items.addAll(nextItems)
         try {
             diff.dispatchUpdatesTo(this)
+            if (updateInsertedAtTop) {
+                onUpdateRowInserted?.invoke()
+            }
         } catch (_: IllegalStateException) {
             items.clear()
             items.addAll(oldSnapshot)

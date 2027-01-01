@@ -1189,14 +1189,18 @@ class MainActivity : FragmentActivity() {
             }
             if (!isFinishing && !isDestroyed &&
                 !com.example.data.update.GitHubReleaseUpdater.hasCheckedSuccessfully() &&
-                appUpdateRetryCount < 2
+                appUpdateRetryCount < 3
             ) {
                 withContext(Dispatchers.Main) {
                     if (!isFinishing && !isDestroyed &&
                         !com.example.data.update.GitHubReleaseUpdater.hasCheckedSuccessfully() &&
-                        appUpdateRetryCount < 2
+                        appUpdateRetryCount < 3
                     ) {
-                        val delayMs = if (appUpdateRetryCount == 0) 3_000L else 8_000L
+                        val delayMs = when (appUpdateRetryCount) {
+                            0 -> 3_000L
+                            1 -> 8_000L
+                            else -> 15_000L
+                        }
                         appUpdateRetryCount++
                         appUpdateRetryJob?.cancel()
                         appUpdateRetryJob = lifecycleScope.launch {
@@ -1231,6 +1235,30 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun revealUpdateBarAtTopIfAppropriate() {
+        if (isFinishing || isDestroyed || !::rvPlayers.isInitialized || !::playerAdapter.isInitialized) return
+        val performScroll = {
+            if (!isFinishing && !isDestroyed &&
+                ::rvPlayers.isInitialized && ::playerAdapter.isInitialized &&
+                !rvPlayers.isComputingLayout && !rvPlayers.isInLayout &&
+                playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) >= 0
+            ) {
+                val lm = rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager
+                val firstVisible = lm?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
+                val nearTop = firstVisible == RecyclerView.NO_POSITION ||
+                    firstVisible <= 1 ||
+                    rvPlayers.computeVerticalScrollOffset() <= 0
+                if (currentTab != TAB_SETTINGS || nearTop || !rvPlayers.hasFocus()) {
+                    runCatching {
+                        lm?.scrollToPositionWithOffset(0, 0) ?: rvPlayers.scrollToPosition(0)
+                    }
+                }
+            }
+        }
+        performScroll()
+        rvPlayers.post { performScroll() }
+    }
+
     private fun applyAvailableUpdateToUi(found: com.example.data.update.AppUpdateInfo?) {
         if (isFinishing || isDestroyed) return
         if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
@@ -1241,33 +1269,18 @@ class MainActivity : FragmentActivity() {
         cachedAvailableUpdate = found
         if (::playerAdapter.isInitialized) {
             runCatching {
-                if (changed || (found != null && playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) < 0)) {
-                    val atTop = ::rvPlayers.isInitialized && runCatching {
-                        val lm = rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager
-                        (lm?.findFirstCompletelyVisibleItemPosition() ?: 0) <= 0 ||
-                            rvPlayers.computeVerticalScrollOffset() <= 0
-                    }.getOrDefault(true)
+                val missingRow = found != null &&
+                    currentSearchQuery.isBlank() &&
+                    playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) < 0
+                if (changed || missingRow) {
                     playerAdapter.updateAvailableUpdate(found, this)
-                    lastRenderedSettingsKey = buildCurrentSettingsKey()
+                    val rowPresent = found == null ||
+                        currentSearchQuery.isNotBlank() ||
+                        playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) >= 0
+                    // Never latch a clean settings key if DiffUtil deferred insertion mid-layout.
+                    lastRenderedSettingsKey = if (rowPresent) buildCurrentSettingsKey() else null
                     if (found != null && ::rvPlayers.isInitialized) {
-                        // Always pull row 0 into view when DiffUtil inserts the update bar above
-                        // an existing SectionHeader anchor, even if Settings is currently off-screen.
-                        val scrollToTop = {
-                            if (!isFinishing && !isDestroyed &&
-                                ::rvPlayers.isInitialized &&
-                                !rvPlayers.isComputingLayout && !rvPlayers.isInLayout &&
-                                playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) >= 0 &&
-                                (currentTab != TAB_SETTINGS || atTop || !rvPlayers.hasFocus() || rvPlayers.computeVerticalScrollOffset() <= 0)
-                            ) {
-                                runCatching {
-                                    (rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
-                                        ?.scrollToPositionWithOffset(0, 0)
-                                        ?: rvPlayers.scrollToPosition(0)
-                                }
-                            }
-                        }
-                        scrollToTop()
-                        rvPlayers.post { scrollToTop() }
+                        revealUpdateBarAtTopIfAppropriate()
                     }
                     if (splashOverlayView != null) {
                         preWarmTabsBehindSplash()
@@ -1342,8 +1355,10 @@ class MainActivity : FragmentActivity() {
         }
         val epgExpired = BeinArabicEpgRepository.purgeExpiredCacheIfAny()
         val logosExpired = com.example.data.matches.FootballLogosCcRepository.purgeExpiredCacheIfAny()
+        val hasExistingMatches = unfilteredMatches.isNotEmpty() ||
+            (::matchesAdapter.isInitialized && matchesAdapter.itemCount > 0)
         if (epgExpired || logosExpired || BeinArabicEpgRepository.isDirectBeinUpdateDue()) {
-            if (returningFromPlayer && unfilteredMatches.isNotEmpty()) {
+            if (returningFromPlayer && hasExistingMatches) {
                 BeinArabicEpgRepository.prefetchDirectBeinAsync()
                 if (currentTab == TAB_MATCHES && (matchesTickerJob == null || matchesTickerJob?.isActive == false)) {
                     startMatchesAutoUpdateTicker()
@@ -4172,6 +4187,10 @@ class MainActivity : FragmentActivity() {
             onLoggingClick = { toggleDiagnosticLogging() },
             onUpdateClick = { info -> showAppUpdateDialog(info) }
         )
+        playerAdapter.onUpdateRowInserted = {
+            lastRenderedSettingsKey = buildCurrentSettingsKey()
+            revealUpdateBarAtTopIfAppropriate()
+        }
         rvPlayers.adapter = playerAdapter
     }
 
@@ -5169,18 +5188,23 @@ class MainActivity : FragmentActivity() {
         val key = currentTabStateKey(TAB_SETTINGS)
         savedScrollStateByTabKey.remove(key)
         savedFocusPosByTabKey.remove(key)
-        if (::rvPlayers.isInitialized && ::playerAdapter.isInitialized &&
-            !rvPlayers.isComputingLayout && !rvPlayers.isInLayout
-        ) {
-            runCatching {
-                val lm = rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager
-                val firstVisible = lm?.findFirstCompletelyVisibleItemPosition() ?: RecyclerView.NO_POSITION
-                if (rvPlayers.computeVerticalScrollOffset() != 0 ||
-                    (playerAdapter.itemCount > 0 && firstVisible != 0)
-                ) {
-                    lm?.scrollToPositionWithOffset(0, 0)
-                        ?: rvPlayers.scrollToPosition(0)
+        if (!::rvPlayers.isInitialized || !::playerAdapter.isInitialized) return
+        if (rvPlayers.isComputingLayout || rvPlayers.isInLayout) {
+            rvPlayers.post {
+                if (!isFinishing && !isDestroyed && pendingSettingsFocusRowTag == null) {
+                    resetSettingsScrollToTop()
                 }
+            }
+            return
+        }
+        runCatching {
+            val lm = rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager
+            val firstVisible = lm?.findFirstCompletelyVisibleItemPosition() ?: RecyclerView.NO_POSITION
+            if (rvPlayers.computeVerticalScrollOffset() != 0 ||
+                (playerAdapter.itemCount > 0 && firstVisible != 0)
+            ) {
+                lm?.scrollToPositionWithOffset(0, 0)
+                    ?: rvPlayers.scrollToPosition(0)
             }
         }
     }
@@ -9100,8 +9124,10 @@ class MainActivity : FragmentActivity() {
             val query = currentSearchQuery.trim()
             val availableUpdate = cachedAvailableUpdate ?: com.example.data.update.GitHubReleaseUpdater.getCachedUpdate()
             val settingsKey = buildCurrentSettingsKey(players)
-            if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
-                lastRenderedSettingsKey = settingsKey
+            val updateRowMissing = availableUpdate != null &&
+                query.isEmpty() &&
+                playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) < 0
+            if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0 || updateRowMissing) {
                 playerAdapter.submitData(
                     newList = players,
                     currentPrefPackage = currentPref,
@@ -9114,6 +9140,10 @@ class MainActivity : FragmentActivity() {
                     availableUpdate = availableUpdate,
                     query = query
                 )
+                val rowReady = availableUpdate == null ||
+                    query.isNotEmpty() ||
+                    playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) >= 0
+                lastRenderedSettingsKey = if (rowReady) settingsKey else null
             }
         }.onFailure { err ->
             android.util.Log.w("ZenTV", "Failed binding settings adapter safely: ${err.message}")
@@ -9945,10 +9975,10 @@ class MainActivity : FragmentActivity() {
     private fun restoreLastPlayedFocus(isPlayerReturn: Boolean = false) {
         val targetId = lastPlayedChannelId
         if (lastPlayedInMatches && currentTab == TAB_MATCHES) {
-            if (isPlayerReturn && matchesAdapter.itemCount > 0) {
+            if (matchesAdapter.itemCount > 0) {
                 val safePos = lastPlayedMatchPos.coerceIn(0, matchesAdapter.itemCount - 1)
                 scrollToPositionAndFocus(rvMatches, safePos)
-            } else {
+            } else if (!isPlayerReturn || unfilteredMatches.isEmpty()) {
                 loadTodayMatches(focusGrid = true, restorePosition = lastPlayedMatchPos)
             }
         } else if (currentTab == TAB_HOME && homeMode == HomeMode.STALKER && rvStalker.visibility == View.VISIBLE &&
@@ -10158,7 +10188,7 @@ class MainActivity : FragmentActivity() {
         if (fullTrim || currentTab != TAB_SETTINGS) {
             cachedPlayersList = null
         }
-        if (fullTrim || currentTab != TAB_MATCHES) {
+        if ((fullTrim && !keepActiveFav && !awaitingPlayerReturn) || currentTab != TAB_MATCHES) {
             unfilteredMatches = emptyList()
             lastRenderedMatchesKey = null
         }

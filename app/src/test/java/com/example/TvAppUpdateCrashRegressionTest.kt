@@ -232,4 +232,256 @@ class TvAppUpdateCrashRegressionTest {
         assertNotNull(parsed)
         assertEquals("1.50", parsed!!.versionName)
     }
+
+    @Test
+    fun atomWithOnlyOtherEditionTags_fallsBackToLatestRedirectWithoutLockingOut() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val atomHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val latestHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val logOnlyAtom = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/log-v1.90"/>
+              </entry>
+            </feed>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val serverThread = Thread {
+            while (running.get()) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                Thread {
+                    runCatching {
+                        sock.use { s ->
+                            val reader = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
+                            val reqLine = reader.readLine() ?: return@use
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            val out = s.getOutputStream()
+                            if (reqLine.contains("/releases.atom")) {
+                                atomHits.incrementAndGet()
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/atom+xml\r\nContent-Length: ${logOnlyAtom.size}\r\nConnection: close\r\n\r\n").toByteArray()
+                                )
+                                out.write(logOnlyAtom)
+                            } else if (reqLine.contains("/releases/latest")) {
+                                latestHits.incrementAndGet()
+                                out.write(
+                                    ("HTTP/1.1 302 Found\r\nLocation: https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.80\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").toByteArray()
+                                )
+                            } else {
+                                out.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                            }
+                            out.flush()
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val client = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val found = GitHubReleaseUpdater.checkForUpdateOnce(
+                context = ctx,
+                currentVersionName = "1.70",
+                isLogEdition = false,
+                feedUrlOverride = "http://127.0.0.1:$port/releases.atom",
+                latestUrlOverride = "http://127.0.0.1:$port/releases/latest",
+                clientOverride = client
+            )
+            assertEquals(1, atomHits.get())
+            assertEquals(1, latestHits.get())
+            assertTrue(GitHubReleaseUpdater.hasCheckedSuccessfully())
+            assertNotNull(found)
+            assertEquals("1.80", found!!.versionName)
+            assertEquals("v1.80", found.tagName)
+            assertEquals("ZenTV-v1.80.apk", found.assetName)
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            serverThread.interrupt()
+        }
+    }
+
+    @Test
+    fun atomWithEmptyFeed_fallsBackToReleasesApiWhenLatestUnavailable() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val running = java.util.concurrent.atomic.AtomicBoolean(true)
+        val apiHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val emptyFeed = """<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"></feed>"""
+            .toByteArray(Charsets.UTF_8)
+        val apiJson = """
+            [{"tag_name":"v1.85","draft":false,"html_url":"https://github.com/jamalalhalabi33-max/ZenTV/releases/tag/v1.85","assets":[{"name":"ZenTV-v1.85.apk","browser_download_url":"https://github.com/jamalalhalabi33-max/ZenTV/releases/download/v1.85/ZenTV-v1.85.apk","size":19000000}]}]
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val serverThread = Thread {
+            while (running.get()) {
+                val sock = runCatching { server.accept() }.getOrNull() ?: break
+                Thread {
+                    runCatching {
+                        sock.use { s ->
+                            val reader = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
+                            val reqLine = reader.readLine() ?: return@use
+                            while (true) {
+                                val line = reader.readLine() ?: break
+                                if (line.isEmpty()) break
+                            }
+                            val out = s.getOutputStream()
+                            if (reqLine.contains("/releases.atom")) {
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/atom+xml\r\nContent-Length: ${emptyFeed.size}\r\nConnection: close\r\n\r\n").toByteArray()
+                                )
+                                out.write(emptyFeed)
+                            } else if (reqLine.contains("/api/releases")) {
+                                apiHits.incrementAndGet()
+                                out.write(
+                                    ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${apiJson.size}\r\nConnection: close\r\n\r\n").toByteArray()
+                                )
+                                out.write(apiJson)
+                            } else {
+                                out.write("HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                            }
+                            out.flush()
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val client = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(3, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val found = GitHubReleaseUpdater.checkForUpdateOnce(
+                context = ctx,
+                currentVersionName = "1.70",
+                isLogEdition = false,
+                feedUrlOverride = "http://127.0.0.1:$port/releases.atom",
+                latestUrlOverride = "http://127.0.0.1:$port/releases/latest",
+                apiFallbackUrlOverride = "http://127.0.0.1:$port/api/releases",
+                clientOverride = client
+            )
+            assertEquals(1, apiHits.get())
+            assertNotNull(found)
+            assertEquals("1.85", found!!.versionName)
+            assertEquals(19000000L, found.assetSizeBytes)
+        } finally {
+            running.set(false)
+            runCatching { server.close() }
+            serverThread.interrupt()
+        }
+    }
+
+    @Test
+    fun ttlExpiry_allowsRecheckOnLongLivedTvProcess() {
+        val checkedField = GitHubReleaseUpdater::class.java.getDeclaredField("hasCheckedThisLaunch")
+        checkedField.isAccessible = true
+        checkedField.setBoolean(GitHubReleaseUpdater, true)
+
+        val cachedField = GitHubReleaseUpdater::class.java.getDeclaredField("cachedUpdate")
+        cachedField.isAccessible = true
+        cachedField.set(GitHubReleaseUpdater, null)
+
+        val tsField = GitHubReleaseUpdater::class.java.getDeclaredField("lastCheckedAtMs")
+        tsField.isAccessible = true
+        tsField.setLong(GitHubReleaseUpdater, System.currentTimeMillis())
+        assertTrue(GitHubReleaseUpdater.hasCheckedSuccessfully())
+
+        // Simulate TV process left alive in background for 5 minutes after an up-to-date check.
+        tsField.setLong(GitHubReleaseUpdater, System.currentTimeMillis() - 5 * 60 * 1000L)
+        assertFalse(GitHubReleaseUpdater.hasCheckedSuccessfully())
+    }
+
+    @Test
+    fun playerAdapter_onUpdateRowInserted_firesAfterDeferredRebuildOnTv() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        activity.setTheme(R.style.Theme_ZenTV)
+        var insertedCallbacks = 0
+        val adapter = PlayerAdapter(onPlayerSelected = {}).apply {
+            onUpdateRowInserted = { insertedCallbacks++ }
+        }
+        val rv = RecyclerView(activity).apply {
+            layoutManager = LinearLayoutManager(activity)
+            this.adapter = adapter
+        }
+        activity.setContentView(rv)
+        val players = listOf(
+            VideoPlayerApp(label = "Built-in", packageName = "builtin", activityName = "", icon = null, isBuiltIn = true)
+        )
+        adapter.submitData(players, currentPrefPackage = null, availableUpdate = null)
+        rv.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(960, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(540, android.view.View.MeasureSpec.EXACTLY)
+        )
+        rv.layout(0, 0, 960, 540)
+
+        val field = RecyclerView::class.java.getDeclaredField("mLayoutOrScrollCounter")
+        field.isAccessible = true
+        field.setInt(rv, 1)
+        try {
+            adapter.updateAvailableUpdate(sampleUpdate, activity)
+            assertEquals(0, insertedCallbacks)
+        } finally {
+            field.setInt(rv, 0)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, insertedCallbacks)
+        assertEquals(0, adapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE))
+    }
+
+    @Test
+    fun mainActivity_tvApi28_lateUpdateAfterSettingsOpened_revealsRowZeroWithoutStaleKey() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        (ctx.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager)?.let {
+            shadowOf(it).currentModeType = Configuration.UI_MODE_TYPE_TELEVISION
+        }
+        val checkedField = GitHubReleaseUpdater::class.java.getDeclaredField("hasCheckedThisLaunch")
+        checkedField.isAccessible = true
+        checkedField.setBoolean(GitHubReleaseUpdater, true)
+        val tsField = GitHubReleaseUpdater::class.java.getDeclaredField("lastCheckedAtMs")
+        tsField.isAccessible = true
+        tsField.setLong(GitHubReleaseUpdater, System.currentTimeMillis())
+
+        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        val activity = controller.get()
+        shadowOf(Looper.getMainLooper()).idle()
+
+        val rvPlayers = activity.findViewById<RecyclerView>(R.id.rv_players)
+        val playerAdapter = rvPlayers.adapter as PlayerAdapter
+        assertEquals(-1, playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE))
+
+        // Simulate a stale lastRenderedSettingsKey already containing the update tag
+        // while the row is still missing from PlayerAdapter, then call bindSettingsAdapter.
+        val cachedField = MainActivity::class.java.getDeclaredField("cachedAvailableUpdate")
+        cachedField.isAccessible = true
+        cachedField.set(activity, sampleUpdate)
+        val keyMethod = MainActivity::class.java.getDeclaredMethod("buildCurrentSettingsKey", List::class.java)
+        keyMethod.isAccessible = true
+        val staleKey = keyMethod.invoke(activity, emptyList<VideoPlayerApp>()) as String
+        val lastKeyField = MainActivity::class.java.getDeclaredField("lastRenderedSettingsKey")
+        lastKeyField.isAccessible = true
+        lastKeyField.set(activity, staleKey)
+
+        val bindMethod = MainActivity::class.java.getDeclaredMethod("bindSettingsAdapter", List::class.java)
+        bindMethod.isAccessible = true
+        bindMethod.invoke(activity, emptyList<VideoPlayerApp>())
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals(0, playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE))
+        val lm = rvPlayers.layoutManager as LinearLayoutManager
+        assertTrue(lm.findFirstVisibleItemPosition() <= 0)
+
+        controller.pause().stop().destroy()
+    }
 }

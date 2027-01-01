@@ -34,11 +34,19 @@ object GitHubReleaseUpdater {
     const val REPO_NAME = "ZenTV"
     const val RELEASES_ATOM_URL =
         "https://github.com/$REPO_OWNER/$REPO_NAME/releases.atom"
+    const val RELEASES_LATEST_URL =
+        "https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest"
     const val RELEASES_API_URL =
-        "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=15"
+        "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=30"
+
+    private const val NO_UPDATE_CACHE_TTL_MS = 2 * 60 * 1000L
+    private const val FOUND_UPDATE_CACHE_TTL_MS = 30 * 60 * 1000L
 
     @Volatile
     private var hasCheckedThisLaunch: Boolean = false
+
+    @Volatile
+    private var lastCheckedAtMs: Long = 0L
 
     @Volatile
     private var cachedUpdate: AppUpdateInfo? = null
@@ -65,15 +73,53 @@ object GitHubReleaseUpdater {
             .build()
     }
 
+    // Secondary HTTP/1.1 + system-DNS client used only when primary HTTP/2 or FastDns fails on TV.
+    private val http1FallbackClient: OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .dns(okhttp3.Dns.SYSTEM)
+            .connectionPool(okhttp3.ConnectionPool(1, 15, TimeUnit.SECONDS))
+            .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
+            .retryOnConnectionFailure(true)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    // No-redirect client used to read GitHub's zero-rate-limit /releases/latest Location header.
+    private val latestRedirectClient: OkHttpClient by lazy {
+        http1FallbackClient.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
     fun getCachedUpdate(): AppUpdateInfo? = cachedUpdate
 
-    fun hasCheckedSuccessfully(): Boolean = hasCheckedThisLaunch
+    fun hasCheckedSuccessfully(): Boolean {
+        if (!hasCheckedThisLaunch) return false
+        val lastMs = lastCheckedAtMs
+        if (lastMs <= 0L) return true
+        val ttl = if (cachedUpdate != null) FOUND_UPDATE_CACHE_TTL_MS else NO_UPDATE_CACHE_TTL_MS
+        val elapsed = System.currentTimeMillis() - lastMs
+        // Guard against clock skew moving backward on Android TV boxes without RTC battery.
+        return elapsed in 0L until ttl
+    }
+
+    private fun recordSuccessfulCheck(update: AppUpdateInfo?) {
+        cachedUpdate = update
+        lastCheckedAtMs = System.currentTimeMillis()
+        hasCheckedThisLaunch = true
+    }
 
     /**
-     * Checks the repository's `releases.atom` feed once per successful check in this process
-     * launch unless [forceRefresh] is true. If `releases.atom` fails or returns an unusable body,
-     * falls back to the public GitHub Releases JSON API so Android TV devices with flaky proxies
-     * or CDN hiccups can still discover updates. Transient failures never lock out retries.
+     * Checks the repository's `releases.atom` feed once per TTL window unless [forceRefresh] is true.
+     * Falls back to GitHub's zero-rate-limit `/releases/latest` redirect (standard edition) and the
+     * public Releases JSON API (with HTTP/1.1 + system-DNS retry on TV) whenever `releases.atom`
+     * fails, returns an unusable body, or contains zero tags matching this edition.
+     * Transient failures never lock out retries.
      */
     fun checkForUpdateOnce(
         context: Context,
@@ -82,99 +128,231 @@ object GitHubReleaseUpdater {
         isLogEdition: Boolean = BuildConfig.LOG_EDITION,
         feedUrlOverride: String? = null,
         clientOverride: OkHttpClient? = null,
-        apiFallbackUrlOverride: String? = null
+        apiFallbackUrlOverride: String? = null,
+        latestUrlOverride: String? = null
     ): AppUpdateInfo? {
-        if (!forceRefresh && hasCheckedThisLaunch) {
+        if (!forceRefresh && hasCheckedSuccessfully()) {
             return cachedUpdate
         }
         synchronized(checkLock) {
-            if (!forceRefresh && hasCheckedThisLaunch) {
+            if (!forceRefresh && hasCheckedSuccessfully()) {
                 return cachedUpdate
             }
 
             val client = clientOverride ?: updateClient
+            val allowHttp1Retry = clientOverride == null
             val targetUrl = feedUrlOverride ?: RELEASES_ATOM_URL
+            val latestUrl = latestUrlOverride ?: if (feedUrlOverride == null && !isLogEdition) RELEASES_LATEST_URL else null
             val fallbackUrl = apiFallbackUrlOverride ?: if (feedUrlOverride == null) RELEASES_API_URL else null
 
-            val atomOutcome = runCatching {
-                val request = Request.Builder()
-                    .url(targetUrl)
-                    .cacheControl(CacheControl.FORCE_NETWORK)
-                    .header("Accept", "application/atom+xml,application/xml;q=0.9,*/*;q=0.8")
-                    .header("User-Agent", "ZenTV-Updater/$currentVersionName")
-                    .get()
-                    .build()
-
-                client.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) {
-                        logUpdateWarning("Update check HTTP ${response.code} for $targetUrl")
-                        return@use null
-                    }
-                    val xml = response.body?.string().orEmpty()
-                    if (!xml.contains("<feed", ignoreCase = true) &&
-                        !xml.contains("<entry", ignoreCase = true)
-                    ) {
-                        logUpdateWarning("Update check returned non-Atom body for $targetUrl")
-                        return@use null
-                    }
-                    parseLatestUpdateFromAtom(
-                        atomXml = xml,
-                        currentVersionName = currentVersionName,
-                        isLogEdition = isLogEdition
-                    ) to true
-                }
-            }.onFailure { err ->
-                logUpdateWarning("Update check failed for $targetUrl: ${err.message}", err)
-                com.example.player.FastDns.invalidate(runCatching { java.net.URI(targetUrl).host }.getOrNull())
-            }.getOrNull()
-
-            if (atomOutcome != null && atomOutcome.second) {
-                cachedUpdate = atomOutcome.first
-                hasCheckedThisLaunch = true
-                return atomOutcome.first
+            // Tier 1: releases.atom CDN feed (zero API rate limit).
+            var atomResult = fetchAtomOutcome(
+                client = client,
+                url = targetUrl,
+                currentVersionName = currentVersionName,
+                isLogEdition = isLogEdition
+            )
+            if (atomResult == null && allowHttp1Retry) {
+                atomResult = fetchAtomOutcome(
+                    client = http1FallbackClient,
+                    url = targetUrl,
+                    currentVersionName = currentVersionName,
+                    isLogEdition = isLogEdition
+                )
+            }
+            if (atomResult != null && atomResult.sawMatchingEditionTag) {
+                // Only finalize from Atom when we either found a newer release or verified this
+                // edition's real tags in the feed. If Atom saw 0 matching tags (e.g. drowned out
+                // by another edition / truncated proxy body), fall through to Tier 2 & Tier 3.
+                recordSuccessfulCheck(atomResult.update)
+                return atomResult.update
             }
 
-            // Fallback: public GitHub Releases JSON API (also supplies exact APK asset name & byte size).
+            // Tier 2 (standard edition): zero-rate-limit /releases/latest 302 Location redirect.
+            if (!latestUrl.isNullOrBlank() && !isLogEdition) {
+                val redirectClient = clientOverride?.newBuilder()
+                    ?.followRedirects(false)
+                    ?.followSslRedirects(false)
+                    ?.build() ?: latestRedirectClient
+                val latestOutcome = fetchLatestRedirectOutcome(
+                    client = redirectClient,
+                    url = latestUrl,
+                    currentVersionName = currentVersionName,
+                    isLogEdition = isLogEdition
+                )
+                if (latestOutcome != null && latestOutcome.sawMatchingEditionTag) {
+                    recordSuccessfulCheck(latestOutcome.update)
+                    return latestOutcome.update
+                }
+            }
+
+            // Tier 3: public GitHub Releases JSON API (also supplies exact APK asset name & byte size).
             if (!fallbackUrl.isNullOrBlank()) {
-                val apiOutcome = runCatching {
-                    val request = Request.Builder()
-                        .url(fallbackUrl)
-                        .cacheControl(CacheControl.FORCE_NETWORK)
-                        .header("Accept", "application/vnd.github+json")
-                        .header("User-Agent", "ZenTV-Updater/$currentVersionName")
-                        .get()
-                        .build()
-
-                    client.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            logUpdateWarning("Update API fallback HTTP ${response.code} for $fallbackUrl")
-                            return@use null
-                        }
-                        val body = response.body?.string().orEmpty()
-                        if (!body.trimStart().startsWith("[")) {
-                            logUpdateWarning("Update API fallback returned non-array body for $fallbackUrl")
-                            return@use null
-                        }
-                        parseLatestUpdateFromReleasesJson(
-                            json = body,
-                            currentVersionName = currentVersionName,
-                            isLogEdition = isLogEdition
-                        ) to true
-                    }
-                }.onFailure { err ->
-                    logUpdateWarning("Update API fallback failed for $fallbackUrl: ${err.message}", err)
-                    com.example.player.FastDns.invalidate(runCatching { java.net.URI(fallbackUrl).host }.getOrNull())
-                }.getOrNull()
-
-                if (apiOutcome != null && apiOutcome.second) {
-                    cachedUpdate = apiOutcome.first
-                    hasCheckedThisLaunch = true
-                    return apiOutcome.first
+                var apiOutcome = fetchReleasesApiOutcome(
+                    client = client,
+                    url = fallbackUrl,
+                    currentVersionName = currentVersionName,
+                    isLogEdition = isLogEdition
+                )
+                if (apiOutcome == null && allowHttp1Retry) {
+                    apiOutcome = fetchReleasesApiOutcome(
+                        client = http1FallbackClient,
+                        url = fallbackUrl,
+                        currentVersionName = currentVersionName,
+                        isLogEdition = isLogEdition
+                    )
+                }
+                if (apiOutcome != null) {
+                    recordSuccessfulCheck(apiOutcome.update)
+                    return apiOutcome.update
                 }
             }
 
             return cachedUpdate
         }
+    }
+
+    private data class FeedCheckOutcome(
+        val update: AppUpdateInfo?,
+        val sawMatchingEditionTag: Boolean
+    )
+
+    private fun fetchAtomOutcome(
+        client: OkHttpClient,
+        url: String,
+        currentVersionName: String,
+        isLogEdition: Boolean
+    ): FeedCheckOutcome? {
+        return runCatching {
+            val request = Request.Builder()
+                .url(url)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("Cache-Control", "no-cache")
+                .header("Pragma", "no-cache")
+                .header("Accept", "application/atom+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("User-Agent", "ZenTV-Updater/$currentVersionName")
+                .get()
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    logUpdateWarning("Update check HTTP ${response.code} for $url")
+                    return@use null
+                }
+                val xml = response.body?.string().orEmpty()
+                if (!xml.contains("<feed", ignoreCase = true) &&
+                    !xml.contains("<entry", ignoreCase = true)
+                ) {
+                    logUpdateWarning("Update check returned non-Atom body for $url")
+                    return@use null
+                }
+                val tags = parseAtomReleaseTags(xml, isLogEdition = isLogEdition)
+                val update = parseLatestUpdateFromAtom(
+                    atomXml = xml,
+                    currentVersionName = currentVersionName,
+                    isLogEdition = isLogEdition
+                )
+                FeedCheckOutcome(update = update, sawMatchingEditionTag = tags.isNotEmpty())
+            }
+        }.onFailure { err ->
+            logUpdateWarning("Update check failed for $url: ${err.message}", err)
+            com.example.player.FastDns.invalidate(runCatching { java.net.URI(url).host }.getOrNull())
+        }.getOrNull()
+    }
+
+    private fun fetchLatestRedirectOutcome(
+        client: OkHttpClient,
+        url: String,
+        currentVersionName: String,
+        isLogEdition: Boolean
+    ): FeedCheckOutcome? {
+        return runCatching {
+            val request = Request.Builder()
+                .url(url)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("Cache-Control", "no-cache")
+                .header("Pragma", "no-cache")
+                .header("User-Agent", "ZenTV-Updater/$currentVersionName")
+                .head()
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                val location = response.header("Location")?.trim().orEmpty()
+                val rawUrl = if (location.isNotEmpty()) location else response.request.url.toString()
+                val tag = extractTagFromReleaseUrl(rawUrl) ?: return@use null
+                val lowerTag = tag.lowercase(Locale.US)
+                if (lowerTag.endsWith("-pr")) return@use null
+                val isLogTag = lowerTag.startsWith("log-v") || lowerTag.startsWith("log_")
+                if (isLogTag != isLogEdition) return@use FeedCheckOutcome(null, sawMatchingEditionTag = false)
+                val version = normalizeVersionString(tag)
+                if (parseNumericSegments(version) == null) return@use null
+                if (compareVersions(version, currentVersionName) <= 0) {
+                    return@use FeedCheckOutcome(null, sawMatchingEditionTag = true)
+                }
+                val assetName = AppUpdateStorage.buildApkFileName(version, isLogEdition)
+                val update = AppUpdateInfo(
+                    versionName = version,
+                    tagName = tag,
+                    assetName = assetName,
+                    assetDownloadUrl = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/$tag/$assetName",
+                    releaseHtmlUrl = "https://github.com/$REPO_OWNER/$REPO_NAME/releases/tag/$tag",
+                    assetSizeBytes = 0L,
+                    isLogEdition = isLogEdition
+                )
+                FeedCheckOutcome(update = update, sawMatchingEditionTag = true)
+            }
+        }.onFailure { err ->
+            logUpdateWarning("Update latest redirect failed for $url: ${err.message}", err)
+            com.example.player.FastDns.invalidate(runCatching { java.net.URI(url).host }.getOrNull())
+        }.getOrNull()
+    }
+
+    private fun fetchReleasesApiOutcome(
+        client: OkHttpClient,
+        url: String,
+        currentVersionName: String,
+        isLogEdition: Boolean
+    ): FeedCheckOutcome? {
+        return runCatching {
+            val request = Request.Builder()
+                .url(url)
+                .cacheControl(CacheControl.FORCE_NETWORK)
+                .header("Cache-Control", "no-cache")
+                .header("Pragma", "no-cache")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "ZenTV-Updater/$currentVersionName")
+                .get()
+                .build()
+
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    logUpdateWarning("Update API fallback HTTP ${response.code} for $url")
+                    return@use null
+                }
+                val body = response.body?.string().orEmpty()
+                if (!body.trimStart().startsWith("[")) {
+                    logUpdateWarning("Update API fallback returned non-array body for $url")
+                    return@use null
+                }
+                val parsed = parseLatestUpdateFromReleasesJson(
+                    json = body,
+                    currentVersionName = currentVersionName,
+                    isLogEdition = isLogEdition
+                )
+                FeedCheckOutcome(update = parsed, sawMatchingEditionTag = true)
+            }
+        }.onFailure { err ->
+            logUpdateWarning("Update API fallback failed for $url: ${err.message}", err)
+            com.example.player.FastDns.invalidate(runCatching { java.net.URI(url).host }.getOrNull())
+        }.getOrNull()
+    }
+
+    private val RELEASE_URL_TAG_REGEX = Regex("""/releases/tag/([^/?#\s]+)""", RegexOption.IGNORE_CASE)
+
+    internal fun extractTagFromReleaseUrl(url: String): String? {
+        val raw = RELEASE_URL_TAG_REGEX.find(url)?.groupValues?.getOrNull(1)?.trim() ?: return null
+        return runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw).trim()
+            .takeIf { it.isNotEmpty() }
     }
 
     private fun logUpdateWarning(message: String, throwable: Throwable? = null) {
@@ -339,6 +517,7 @@ object GitHubReleaseUpdater {
     internal fun resetForTest() {
         synchronized(checkLock) {
             hasCheckedThisLaunch = false
+            lastCheckedAtMs = 0L
             cachedUpdate = null
         }
     }
