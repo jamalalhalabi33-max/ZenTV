@@ -1972,12 +1972,17 @@ object ZenMotion {
 
     private class PendingPreDrawRef(
         val vto: ViewTreeObserver,
-        val listener: ViewTreeObserver.OnPreDrawListener
+        val listener: ViewTreeObserver.OnPreDrawListener,
+        var postAnimRunnable: Runnable? = null,
+        var cancelled: Boolean = false
     )
 
     fun cancelPendingPreDrawAnim(view: View?) {
         val ref = view?.getTag(R.id.tag_pending_predraw_anim) as? PendingPreDrawRef ?: return
+        ref.cancelled = true
         view.setTag(R.id.tag_pending_predraw_anim, null)
+        ref.postAnimRunnable?.let { view.removeCallbacks(it) }
+        ref.postAnimRunnable = null
         if (ref.vto.isAlive) {
             ref.vto.removeOnPreDrawListener(ref.listener)
         } else if (view.viewTreeObserver.isAlive) {
@@ -1987,8 +1992,9 @@ object ZenMotion {
 
     /**
      * Prepares a RecyclerView or container immediately at its off-screen start pose and starts
-     * the Apple push/pop spring on the VERY NEXT pre-draw once inflation & layout are complete.
-     * Eliminates first-open frame drops caused by DB + ViewHolder inflation competing with frames 1..3.
+     * the Apple push/pop spring on the VERY NEXT clean frame once inflation, layout, and first
+     * DisplayList upload are complete. Eliminates first-open frame drops caused by ViewHolder
+     * inflation/binding/GPU upload competing with frames 1..3 while keeping the exact same motion.
      */
     fun animateDrillWhenReady(view: View?, isTv: Boolean, forward: Boolean) {
         if (view == null) return
@@ -2004,11 +2010,12 @@ object ZenMotion {
         val shiftPx = shiftDp * view.resources.displayMetrics.density
         val startScale = if (forward) (if (isTv) 0.985f else 0.975f) else 1f
         val startAlpha = if (forward) (if (isTv) 0.2f else 0.12f) else (if (isTv) 0.35f else 0.22f)
+        val deferOneFrameForGpuWarm = view is RecyclerView && ValueAnimator.areAnimatorsEnabled()
         view.translationX = shiftPx
         view.translationY = 0f
         view.scaleX = startScale
         view.scaleY = startScale
-        view.alpha = startAlpha
+        view.alpha = if (deferOneFrameForGpuWarm) 0f else startAlpha
 
         val startMotion = {
             if (forward) {
@@ -2020,7 +2027,7 @@ object ZenMotion {
 
         val vto = view.viewTreeObserver
         val hasItemsNow = view !is RecyclerView || view.childCount > 0
-        if (view.isLaidOut && !view.isLayoutRequested && hasItemsNow) {
+        if (!deferOneFrameForGpuWarm && view.isLaidOut && !view.isLayoutRequested && hasItemsNow) {
             startMotion()
             return
         }
@@ -2029,25 +2036,46 @@ object ZenMotion {
             return
         }
         var fired = false
+        lateinit var ref: PendingPreDrawRef
         val listener = object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
-                if (fired) return true
+                if (fired || ref.cancelled) return true
                 fired = true
-                cancelPendingPreDrawAnim(view)
-                startMotion()
+                if (deferOneFrameForGpuWarm) {
+                    if (ref.vto.isAlive) {
+                        ref.vto.removeOnPreDrawListener(this)
+                    } else if (view.viewTreeObserver.isAlive) {
+                        view.viewTreeObserver.removeOnPreDrawListener(this)
+                    }
+                    // Let this pre-draw paint frame 0 invisibly (inflate/bind/DisplayList upload)
+                    // so frame 1 of the spring hits the GPU completely warm at full 60fps.
+                    val run = Runnable {
+                        if (ref.cancelled) return@Runnable
+                        ref.postAnimRunnable = null
+                        view.setTag(R.id.tag_pending_predraw_anim, null)
+                        startMotion()
+                    }
+                    ref.postAnimRunnable = run
+                    view.postOnAnimation(run)
+                } else {
+                    cancelPendingPreDrawAnim(view)
+                    startMotion()
+                }
                 return true
             }
         }
-        view.setTag(R.id.tag_pending_predraw_anim, PendingPreDrawRef(vto, listener))
+        ref = PendingPreDrawRef(vto, listener)
+        view.setTag(R.id.tag_pending_predraw_anim, ref)
         vto.addOnPreDrawListener(listener)
         // Safety fallback in case view is detached or never receives a pre-draw (e.g. unit tests)
-        view.post {
-            if (!fired && view.getTag(R.id.tag_pending_predraw_anim) != null) {
+        val fallback = Runnable {
+            if (!fired && !ref.cancelled && view.getTag(R.id.tag_pending_predraw_anim) === ref) {
                 fired = true
                 cancelPendingPreDrawAnim(view)
                 startMotion()
             }
         }
+        view.post(fallback)
     }
 
     private fun acquireTempTvHardwareLayer(view: View, isTv: Boolean): Boolean {

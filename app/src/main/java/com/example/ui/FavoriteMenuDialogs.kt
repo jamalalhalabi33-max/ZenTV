@@ -1371,43 +1371,25 @@ internal object FavoriteMenuDialogs {
             val tvSub = TextView(activity).apply {
                 textSize = spec.subtitleSizeSp
                 setTextColor(secondaryColor)
-                maxLines = 1
+                gravity = android.view.Gravity.LEFT or android.view.Gravity.CENTER_VERTICAL
+                textAlignment = View.TEXT_ALIGNMENT_GRAVITY
+                textDirection = View.TEXT_DIRECTION_FIRST_STRONG
+                maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 setTypeface(grotesk)
                 com.example.ui.util.ArabicTypography.setText(this, channelName, bold = false)
                 visibility = if (channelName.isBlank()) View.GONE else View.VISIBLE
-            }
-
-            if (spec.useTwoColumnMenu) {
-                val headerRow = android.widget.LinearLayout(activity).apply {
-                    orientation = android.widget.LinearLayout.HORIZONTAL
-                    gravity = android.view.Gravity.CENTER_VERTICAL
-                    layoutParams = android.widget.LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    )
-                }
-                tvTitle.layoutParams = android.widget.LinearLayout.LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    1f
-                )
-                tvSub.layoutParams = android.widget.LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply {
-                    marginStart = px(12f)
+                    topMargin = px(5f)
                 }
-                tvSub.maxWidth = px(200f)
-                headerRow.addView(tvTitle)
-                headerRow.addView(tvSub)
-                root.addView(headerRow)
-            } else {
-                root.addView(tvTitle)
-                if (channelName.isNotBlank()) {
-                    tvSub.setPadding(0, px(2f), 0, 0)
-                    root.addView(tvSub)
-                }
+            }
+
+            root.addView(tvTitle)
+            if (channelName.isNotBlank()) {
+                root.addView(tvSub)
             }
 
             fun buildPickerRow(
@@ -1464,6 +1446,9 @@ internal object FavoriteMenuDialogs {
                 val rowTitle = TextView(activity).apply {
                     setTextColor(primaryColor)
                     textSize = spec.rowLabelSizeSp
+                    gravity = android.view.Gravity.LEFT or android.view.Gravity.CENTER_VERTICAL
+                    textAlignment = View.TEXT_ALIGNMENT_GRAVITY
+                    textDirection = View.TEXT_DIRECTION_FIRST_STRONG
                     maxLines = 1
                     ellipsize = android.text.TextUtils.TruncateAt.END
                     includeFontPadding = false
@@ -1472,34 +1457,9 @@ internal object FavoriteMenuDialogs {
                 }
                 labelWrap.addView(rowTitle)
 
-                if (!spec.useTwoColumnMenu && !metaText.isNullOrBlank()) {
-                    val rowSub = TextView(activity).apply {
-                        text = metaText
-                        setTextColor(secondaryColor)
-                        textSize = 11f
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                        includeFontPadding = false
-                        setTypeface(grotesk)
-                        setPadding(0, px(1f), 0, 0)
-                    }
-                    labelWrap.addView(rowSub)
-                }
                 row.addView(labelWrap)
 
-                if (spec.useTwoColumnMenu && !metaText.isNullOrBlank()) {
-                    val badge = TextView(activity).apply {
-                        text = metaText
-                        setTextColor(secondaryColor)
-                        textSize = 10.5f
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                        includeFontPadding = false
-                        setTypeface(grotesk)
-                        maxWidth = px(72f)
-                    }
-                    row.addView(badge)
-                } else {
+                if (!spec.useTwoColumnMenu) {
                     val chevron = ImageView(activity).apply {
                         setImageResource(R.drawable.ic_chevron_right)
                         contentDescription = null
@@ -1536,17 +1496,12 @@ internal object FavoriteMenuDialogs {
                 )
             }
             for (dest in destinations) {
-                val meta = if (spec.useTwoColumnMenu) {
-                    dest.sourceType.takeIf { it.isNotBlank() }
-                } else {
-                    listOf(dest.sourceType, dest.subtitle).filter { it.isNotBlank() }.joinToString(" • ").ifBlank { null }
-                }
                 actionRows.add(
                     buildPickerRow(
                         rowTag = actionRows.size,
                         iconRes = R.drawable.ic_move_category,
                         titleText = dest.title,
-                        metaText = meta,
+                        metaText = null,
                         onClick = { onSelect(dest) }
                     )
                 )
@@ -1587,16 +1542,10 @@ internal object FavoriteMenuDialogs {
                     idx += 2
                 }
             } else {
-                val singleRowHeight = if (!spec.useTwoColumnMenu && destinations.any { it.subtitle.isNotBlank() }) {
-                    maxOf(rowH, px(48f))
-                } else {
-                    rowH
-                }
                 for ((idx, row) in actionRows.withIndex()) {
-                    val h = if (onMoveOut != null && idx == 0) rowH else singleRowHeight
                     row.layoutParams = android.widget.LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
-                        h
+                        rowH
                     ).apply {
                         if (idx > 0) topMargin = gutter
                     }

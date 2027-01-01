@@ -425,6 +425,7 @@ class GitHubReleaseUpdaterTest {
         )
         try {
             sheet.show()
+            sheet.awaitStorageProbeForTest()
             shadowOf(Looper.getMainLooper()).idle()
             val dialog = sheet.getDialogForTest()
             assertTrue(dialog.isShowing)

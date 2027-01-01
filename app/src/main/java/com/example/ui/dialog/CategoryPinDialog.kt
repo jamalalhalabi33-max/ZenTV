@@ -177,6 +177,7 @@ class CategoryPinDialog(
         digitButtons.clear()
 
         rootContainer = LinearLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             orientation = if (useSideBySide) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             isBaselineAligned = false
@@ -207,6 +208,7 @@ class CategoryPinDialog(
         }
         val pillHeightPx = px(if (nextSpec.isMobileLandscape) 32f else 34f)
         backVisualPill = LinearLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             isDuplicateParentStateEnabled = true
@@ -275,6 +277,7 @@ class CategoryPinDialog(
             letterSpacing = -0.02f
             setLineSpacing(0f, 1.08f)
             gravity = Gravity.CENTER
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
             tag = "pin_title"
@@ -287,12 +290,14 @@ class CategoryPinDialog(
             setTextSize(TypedValue.COMPLEX_UNIT_SP, if (nextSpec.isMobileLandscape) 12f else 13f)
             typeface = grotesk
             gravity = Gravity.CENTER
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             tag = "pin_subtitle"
         }
 
         dotsRow = LinearLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             clipChildren = false
@@ -445,6 +450,7 @@ class CategoryPinDialog(
 
         // Build 3x4 circular keypad
         keypadGrid = LinearLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             clipChildren = false
@@ -466,6 +472,7 @@ class CategoryPinDialog(
         )
         rows.forEachIndexed { rowIdx, digits ->
             val row = LinearLayout(context).apply {
+                layoutDirection = View.LAYOUT_DIRECTION_LTR
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
                 clipChildren = false
@@ -489,6 +496,7 @@ class CategoryPinDialog(
 
         // Bottom row: empty spacer | 0 | backspace
         val bottomRow = LinearLayout(context).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             clipChildren = false

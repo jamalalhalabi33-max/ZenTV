@@ -102,9 +102,15 @@ class MatchesSourceDialog(
 
         rvBeinCategories.isFocusable = false
         rvBeinCategories.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+        rvBeinCategories.preserveFocusAfterLayout = true
+        rvBeinCategories.clipToPadding = false
         rvBeinCategories.layoutManager = LinearLayoutManager(context)
         rvBeinCategories.itemAnimator = null
-        ZenMotion.attachSmoothScrollPhysics(rvBeinCategories)
+        if (!ZenDialogSpec.of(context).isTv) {
+            ZenMotion.attachSmoothScrollPhysics(rvBeinCategories)
+        } else {
+            rvBeinCategories.overScrollMode = View.OVER_SCROLL_NEVER
+        }
 
         optionAdapter = CategoryOptionAdapter(
             options = favoriteCategories,
@@ -177,6 +183,8 @@ class MatchesSourceDialog(
         btnSave.nextFocusDownId = R.id.btn_matches_source_save
 
         dialog.setOnDismissListener {
+            rvBeinCategories.removeCallbacks(pendingFocusRunnable)
+            pendingFocusIndex = RecyclerView.NO_POSITION
             unregisterOrientation?.invoke()
             unregisterOrientation = null
             if (!saved) onCancelled()
@@ -303,7 +311,37 @@ class MatchesSourceDialog(
         return view.layoutDirection == View.LAYOUT_DIRECTION_RTL || configRtl
     }
 
+    private var pendingFocusIndex: Int = RecyclerView.NO_POSITION
+    private val pendingFocusRunnable = Runnable {
+        val idx = pendingFocusIndex
+        pendingFocusIndex = RecyclerView.NO_POSITION
+        if (idx in favoriteCategories.indices && dialog.isShowing) {
+            val vh = rvBeinCategories.findViewHolderForAdapterPosition(idx)
+            if (vh != null && vh.itemView.visibility == View.VISIBLE) {
+                ensureRowFullyVisible(vh.itemView)
+                vh.itemView.requestFocus()
+            }
+        }
+    }
+
+    private fun ensureRowFullyVisible(itemView: View) {
+        val rvH = rvBeinCategories.height
+        if (rvH <= 0) return
+        val topBound = rvBeinCategories.paddingTop
+        val bottomBound = rvH - rvBeinCategories.paddingBottom
+        val lp = itemView.layoutParams as? ViewGroup.MarginLayoutParams
+        val itemTop = itemView.top - (lp?.topMargin ?: 0)
+        val itemBottom = itemView.bottom + (lp?.bottomMargin ?: 0)
+        if (itemTop < topBound) {
+            rvBeinCategories.scrollBy(0, itemTop - topBound)
+        } else if (itemBottom > bottomBound) {
+            rvBeinCategories.scrollBy(0, itemBottom - bottomBound)
+        }
+    }
+
     private fun resetListToTop() {
+        rvBeinCategories.removeCallbacks(pendingFocusRunnable)
+        pendingFocusIndex = RecyclerView.NO_POSITION
         (rvBeinCategories.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(0, 0)
             ?: rvBeinCategories.scrollToPosition(0)
     }
@@ -311,14 +349,25 @@ class MatchesSourceDialog(
     private fun focusCategoryAt(index: Int): Boolean {
         if (favoriteCategories.isEmpty()) return false
         val safeIdx = index.coerceIn(0, favoriteCategories.lastIndex)
+        rvBeinCategories.removeCallbacks(pendingFocusRunnable)
         val vh = rvBeinCategories.findViewHolderForAdapterPosition(safeIdx)
         if (vh != null && vh.itemView.visibility == View.VISIBLE) {
+            ensureRowFullyVisible(vh.itemView)
             return vh.itemView.requestFocus()
         }
-        rvBeinCategories.scrollToPosition(safeIdx)
-        rvBeinCategories.post {
-            rvBeinCategories.findViewHolderForAdapterPosition(safeIdx)?.itemView?.requestFocus()
+        val lm = rvBeinCategories.layoutManager as? LinearLayoutManager
+        val firstVis = lm?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
+        if (lm != null && firstVis != RecyclerView.NO_POSITION && safeIdx > firstVis) {
+            val rowApproxPx = ZenDialogSpec.dp(context, 64f)
+            val offset = (rvBeinCategories.height - rvBeinCategories.paddingBottom - rowApproxPx).coerceAtLeast(0)
+            lm.scrollToPositionWithOffset(safeIdx, offset)
+        } else if (lm != null) {
+            lm.scrollToPositionWithOffset(safeIdx, 0)
+        } else {
+            rvBeinCategories.scrollToPosition(safeIdx)
         }
+        pendingFocusIndex = safeIdx
+        rvBeinCategories.post(pendingFocusRunnable)
         return true
     }
 

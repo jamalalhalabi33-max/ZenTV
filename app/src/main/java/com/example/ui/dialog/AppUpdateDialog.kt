@@ -1,9 +1,11 @@
 package com.example.ui.dialog
 
+import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
@@ -22,7 +24,9 @@ import com.example.data.update.GitHubReleaseUpdater
 import com.example.ui.util.FocusUtils
 import com.example.ui.util.MobileScreenHelper
 import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Minimal bottom-sheet popup for downloading and installing GitHub Releases in-app
@@ -57,9 +61,24 @@ class AppUpdateDialog(
     private val btnCancel: Button
     private val btnPrimary: Button
 
-    private val targetApkFile: File = AppUpdateStorage.resolveTargetApkFile(context, updateInfo)
-    private var readyApkFile: File? = AppUpdateStorage.findVerifiedReadyApk(context, updateInfo)
-    private var currentState: ChunkedApkDownloader.ProgressState = initialState()
+    @Volatile
+    private var targetApkFile: File = File(
+        runCatching { File(context.filesDir, AppUpdateStorage.FOLDER_NAME) }
+            .getOrElse { File(context.cacheDir, AppUpdateStorage.FOLDER_NAME) },
+        AppUpdateStorage.buildApkFileName(updateInfo.versionName, updateInfo.isLogEdition)
+    )
+    @Volatile
+    private var readyApkFile: File? = null
+    @Volatile
+    private var storageResolved: Boolean = false
+    private val initialProbeLatch = CountDownLatch(1)
+    private var currentState: ChunkedApkDownloader.ProgressState = ChunkedApkDownloader.ProgressState(
+        status = ChunkedApkDownloader.Status.IDLE,
+        downloadedBytes = 0L,
+        totalBytes = updateInfo.assetSizeBytes,
+        targetFile = targetApkFile
+    )
+    @Volatile
     private var isDismissed = false
     private var unregisterOrientation: (() -> Unit)? = null
 
@@ -117,24 +136,73 @@ class AppUpdateDialog(
         applySpec()
         wireButtonFocus()
         renderState(currentState)
+        startAsyncStorageProbe()
 
         dialog.setOnDismissListener {
             unregisterOrientation?.invoke()
             unregisterOrientation = null
             isDismissed = true
+            initialProbeLatch.countDown()
             if (currentState.status == ChunkedApkDownloader.Status.DOWNLOADING ||
                 currentState.status == ChunkedApkDownloader.Status.PREPARING
             ) {
-                downloader.pauseOrCancel()
+                runCatching { downloader.pauseOrCancel() }
             }
-            ioExecutor.shutdownNow()
+            runCatching { ioExecutor.shutdownNow() }
             mainHandler.removeCallbacksAndMessages(null)
             onDismissed()
         }
     }
 
-    private fun initialState(): ChunkedApkDownloader.ProgressState {
-        val ready = readyApkFile
+    private fun executeOnIo(task: () -> Unit): Boolean {
+        if (isDismissed || ioExecutor.isShutdown) return false
+        return runCatching {
+            ioExecutor.execute {
+                if (!isDismissed) {
+                    runCatching(task).onFailure { err ->
+                        Log.w("ZenTV", "AppUpdateDialog background task failed: ${err.message}")
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun resolveStorageIfNeeded(): File {
+        if (!storageResolved) {
+            val resolvedTarget = runCatching { AppUpdateStorage.resolveTargetApkFile(context, updateInfo) }
+                .getOrDefault(targetApkFile)
+            val resolvedReady = runCatching { AppUpdateStorage.findVerifiedReadyApk(context, updateInfo) }
+                .getOrNull()
+            targetApkFile = resolvedTarget
+            readyApkFile = resolvedReady
+            storageResolved = true
+        }
+        return targetApkFile
+    }
+
+    private fun startAsyncStorageProbe() {
+        val scheduled = executeOnIo {
+            try {
+                val target = resolveStorageIfNeeded()
+                val probeState = computeInitialState(target, readyApkFile)
+                if (!isDismissed) {
+                    mainHandler.post {
+                        if (!isDismissed && currentState.status == ChunkedApkDownloader.Status.IDLE) {
+                            renderState(probeState)
+                        }
+                    }
+                }
+            } finally {
+                initialProbeLatch.countDown()
+            }
+        }
+        if (!scheduled) {
+            initialProbeLatch.countDown()
+        }
+    }
+
+    private fun computeInitialState(target: File, ready: File?): ChunkedApkDownloader.ProgressState {
         if (ready != null) {
             val size = ready.length()
             return ChunkedApkDownloader.ProgressState(
@@ -144,7 +212,7 @@ class AppUpdateDialog(
                 targetFile = ready
             )
         }
-        val resumable = downloader.readResumableProgress(targetApkFile)
+        val resumable = runCatching { downloader.readResumableProgress(target) }.getOrNull()
         if (resumable != null) {
             return resumable
         }
@@ -152,23 +220,24 @@ class AppUpdateDialog(
             status = ChunkedApkDownloader.Status.IDLE,
             downloadedBytes = 0L,
             totalBytes = updateInfo.assetSizeBytes,
-            targetFile = targetApkFile
+            targetFile = target
         )
     }
 
     private fun startOrResumeDownload() {
         val url = updateInfo.assetDownloadUrl.trim()
-        if (url.isEmpty()) return
+        if (url.isEmpty() || isDismissed) return
         renderState(
             currentState.copy(
                 status = ChunkedApkDownloader.Status.PREPARING,
                 errorMessage = null
             )
         )
-        ioExecutor.execute {
+        val started = executeOnIo {
+            val target = resolveStorageIfNeeded()
             val finalState = downloader.download(
                 downloadUrl = url,
-                targetApkFile = targetApkFile,
+                targetApkFile = target,
                 expectedSizeBytes = updateInfo.assetSizeBytes
             ) { progress ->
                 if (!isDismissed) {
@@ -181,29 +250,43 @@ class AppUpdateDialog(
                 mainHandler.post {
                     if (!isDismissed) {
                         if (finalState.status == ChunkedApkDownloader.Status.COMPLETED) {
-                            readyApkFile = finalState.targetFile ?: targetApkFile
+                            readyApkFile = finalState.targetFile ?: target
                         }
                         renderState(finalState)
                     }
                 }
             }
         }
+        if (!started && !isDismissed) {
+            renderState(
+                currentState.copy(
+                    status = ChunkedApkDownloader.Status.FAILED,
+                    errorMessage = context.getString(R.string.update_dialog_failed)
+                )
+            )
+        }
     }
 
     private fun pauseDownload() {
-        downloader.pauseOrCancel()
+        runCatching { downloader.pauseOrCancel() }
     }
 
     private fun installDownloadedApk() {
+        if (isDismissed) return
         val file = readyApkFile ?: currentState.targetFile ?: targetApkFile
-        val res = installerLauncher(context, file)
-        if (res == ChunkedApkDownloader.InstallLaunchResult.LAUNCHED) {
-            dialog.dismiss()
+        val res = runCatching { installerLauncher(context, file) }
+            .onFailure { err ->
+                Log.w("ZenTV", "AppUpdateDialog installer launch failed: ${err.message}")
+            }
+            .getOrDefault(ChunkedApkDownloader.InstallLaunchResult.FAILED)
+        if (res == ChunkedApkDownloader.InstallLaunchResult.LAUNCHED && !isDismissed) {
+            runCatching { dialog.dismiss() }
             onDownloadLaunched(updateInfo)
         }
     }
 
     private fun renderState(state: ChunkedApkDownloader.ProgressState) {
+        if (isDismissed) return
         currentState = state
         when (state.status) {
             ChunkedApkDownloader.Status.IDLE -> {
@@ -315,9 +398,10 @@ class AppUpdateDialog(
 
         (summaryCard.layoutParams as? ViewGroup.MarginLayoutParams)?.topMargin =
             px(spec.headerToContentDp)
-        iconBox.layoutParams = iconBox.layoutParams.apply {
-            width = iconSize
-            height = iconSize
+        iconBox.layoutParams?.let { lp ->
+            lp.width = iconSize
+            lp.height = iconSize
+            iconBox.layoutParams = lp
         }
         iconBox.setPadding(iconPad, iconPad, iconPad, iconPad)
 
@@ -415,15 +499,34 @@ class AppUpdateDialog(
 
     fun getCurrentStatusForTest(): ChunkedApkDownloader.Status = currentState.status
 
+    internal fun awaitStorageProbeForTest(timeoutMs: Long = 2_000L): Boolean =
+        runCatching { initialProbeLatch.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+
     fun show() {
-        dialog.create()
-        prepareWindowBeforeShow(null)
-        dialog.show()
-        dialog.window?.let { MobileScreenHelper.applyImmersiveFullscreen(it, context) }
-        unregisterOrientation?.invoke()
-        unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
-            onConfigurationChanged(newConfig)
+        if (isDismissed) return
+        val hostActivity = context as? Activity
+        if (hostActivity != null && (hostActivity.isFinishing || hostActivity.isDestroyed)) return
+        runCatching {
+            dialog.create()
+            prepareWindowBeforeShow(null)
+            dialog.show()
+            dialog.window?.let { MobileScreenHelper.applyImmersiveFullscreen(it, context) }
+            unregisterOrientation?.invoke()
+            unregisterOrientation = ZenDialogSpec.registerActiveDialog(dialog, ownerKey = this) { newConfig ->
+                onConfigurationChanged(newConfig)
+            }
+            btnPrimary.post {
+                if (!isDismissed && dialog.isShowing) {
+                    btnPrimary.requestFocus()
+                }
+            }
+        }.onFailure { err ->
+            Log.w("ZenTV", "AppUpdateDialog show failed safely: ${err.message}")
+            isDismissed = true
+            initialProbeLatch.countDown()
+            runCatching { ioExecutor.shutdownNow() }
+            mainHandler.removeCallbacksAndMessages(null)
+            onDismissed()
         }
-        btnPrimary.post { btnPrimary.requestFocus() }
     }
 }

@@ -1,5 +1,6 @@
 package com.example.data.update
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -191,7 +192,17 @@ class ChunkedApkDownloader(
         onProgress: (ProgressState) -> Unit
     ): ProgressState {
         pausedOrCancelled.set(false)
-        targetApkFile.parentFile?.mkdirs()
+        runCatching { targetApkFile.parentFile?.mkdirs() }.onFailure { err ->
+            val failed = ProgressState(
+                status = Status.FAILED,
+                downloadedBytes = 0L,
+                totalBytes = expectedSizeBytes,
+                targetFile = targetApkFile,
+                errorMessage = err.message ?: context.getString(R.string.update_dialog_failed)
+            )
+            onProgress(failed)
+            return failed
+        }
 
         // Fast-path if already cleanly downloaded
         if (AppUpdateStorage.isValidApkFile(targetApkFile, expectedSizeBytes) &&
@@ -253,12 +264,24 @@ class ChunkedApkDownloader(
         }
 
         val networkTier = detectNetworkTier(context)
-        val chunks = resolveOrInitializeChunks(
-            partFile = partFile,
-            metaFile = metaFile,
-            probe = probe,
-            networkTier = networkTier
-        )
+        val chunks = try {
+            resolveOrInitializeChunks(
+                partFile = partFile,
+                metaFile = metaFile,
+                probe = probe,
+                networkTier = networkTier
+            )
+        } catch (t: Throwable) {
+            val failed = ProgressState(
+                status = Status.FAILED,
+                downloadedBytes = existingMeta?.chunks?.sumOf { it.downloaded.coerceAtMost(it.length) } ?: 0L,
+                totalBytes = probe.totalBytes,
+                targetFile = targetApkFile,
+                errorMessage = t.message ?: context.getString(R.string.update_dialog_failed)
+            )
+            onProgress(failed)
+            return failed
+        }
 
         val totalBytes = probe.totalBytes
         val alreadyDownloaded = chunks.sumOf { it.downloaded.coerceAtMost(it.length) }
@@ -314,9 +337,35 @@ class ChunkedApkDownloader(
         val pendingQueue = java.util.concurrent.ConcurrentLinkedQueue<ChunkState>()
         chunks.filter { !it.isComplete }.forEach { pendingQueue.add(it) }
 
-        val maxPoolSize = minOf(MAX_CHUNKS, chunks.size).coerceAtLeast(1)
-        val executor = Executors.newFixedThreadPool(maxPoolSize)
-        val raf = RandomAccessFile(partFile, "rw")
+        val poolCap = computeMaxWorkerPoolSize(context, chunks.size)
+        val maxPoolSize = minOf(poolCap, chunks.size).coerceAtLeast(1)
+        val executor = try {
+            Executors.newFixedThreadPool(maxPoolSize)
+        } catch (t: Throwable) {
+            val failed = ProgressState(
+                status = Status.FAILED,
+                downloadedBytes = alreadyDownloaded,
+                totalBytes = totalBytes,
+                targetFile = targetApkFile,
+                errorMessage = t.message ?: context.getString(R.string.update_dialog_failed)
+            )
+            onProgress(failed)
+            return failed
+        }
+        val raf = try {
+            RandomAccessFile(partFile, "rw")
+        } catch (t: Throwable) {
+            runCatching { executor.shutdownNow() }
+            val failed = ProgressState(
+                status = Status.FAILED,
+                downloadedBytes = alreadyDownloaded,
+                totalBytes = totalBytes,
+                targetFile = targetApkFile,
+                errorMessage = t.message ?: context.getString(R.string.update_dialog_failed)
+            )
+            onProgress(failed)
+            return failed
+        }
         try {
             if (raf.length() != totalBytes) {
                 raf.setLength(totalBytes)
@@ -341,7 +390,7 @@ class ChunkedApkDownloader(
                     break
                 }
 
-                val targetWorkers = controller.targetConcurrency()
+                val targetWorkers = minOf(controller.targetConcurrency(), maxPoolSize)
                 while (!pausedOrCancelled.get() &&
                     fatalError.get() == null &&
                     activeFutures.size < targetWorkers
@@ -375,7 +424,12 @@ class ChunkedApkDownloader(
                             activeWorkersAtomic.decrementAndGet()
                         }
                     }
-                    activeFutures.add(executor.submit(worker))
+                    runCatching { activeFutures.add(executor.submit(worker)) }
+                        .onFailure { t ->
+                            if (!pausedOrCancelled.get()) {
+                                fatalError.compareAndSet(null, t)
+                            }
+                        }
                 }
 
                 if (activeFutures.isNotEmpty()) {
@@ -793,6 +847,15 @@ class ChunkedApkDownloader(
                 else -> MIN_CHUNKS
             }
             return byFileSize.coerceIn(MIN_CHUNKS, MAX_CHUNKS)
+        }
+
+        internal fun computeMaxWorkerPoolSize(context: Context, chunkCount: Int): Int {
+            val isLowRam = runCatching {
+                val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                am != null && (am.isLowRamDevice || am.memoryClass <= 128)
+            }.getOrDefault(false)
+            val cap = if (isLowRam) 4 else MAX_CHUNKS
+            return minOf(cap, chunkCount).coerceAtLeast(1)
         }
 
         internal fun splitIntoChunks(totalBytes: Long, chunkCount: Int): List<ChunkState> {

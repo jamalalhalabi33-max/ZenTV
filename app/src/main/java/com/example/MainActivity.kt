@@ -898,6 +898,8 @@ class MainActivity : FragmentActivity() {
         runCatching {
             ResourcesCompat.getFont(this, R.font.space_grotesk)
             ResourcesCompat.getFont(this, R.font.unbounded)
+            com.example.ui.util.ArabicTypography.getCairoRegular(this)
+            com.example.ui.util.ArabicTypography.getCairoBold(this)
             ContextCompat.getDrawable(this, R.drawable.bg_dialog)
             ContextCompat.getDrawable(this, R.drawable.bg_dialog_field)
             ContextCompat.getDrawable(this, R.drawable.bg_settings_row)
@@ -957,6 +959,17 @@ class MainActivity : FragmentActivity() {
             if (::rvFavorites.isInitialized) {
                 favoritesAdapter.resetVisibleCategoryBarScales(rvFavorites)
             }
+            if (::rvChannels.isInitialized && ::cachedCategoryAdapter.isInitialized) {
+                val pool = rvChannels.recycledViewPool
+                val targetCount = if (isLowRamDevice) 4 else 6
+                val missing = (targetCount - pool.getRecycledViewCount(0)).coerceAtLeast(0)
+                repeat(missing) {
+                    pool.putRecycledView(cachedCategoryAdapter.createViewHolder(rvChannels, 0))
+                }
+            }
+            if (::stalkerController.isInitialized) {
+                stalkerController.preWarmFavoriteViewHolders()
+            }
             com.example.player.MatchServerOverlayController.warmUp(this)
         }
     }
@@ -971,42 +984,57 @@ class MainActivity : FragmentActivity() {
         if (isFinishing || isDestroyed || !::contentFlipper.isInitialized) return
         val runWarmPass = {
             if (!isFinishing && !isDestroyed && ::contentFlipper.isInitialized) {
-                val w = contentFlipper.width - contentFlipper.paddingLeft - contentFlipper.paddingRight
-                val h = contentFlipper.height - contentFlipper.paddingTop - contentFlipper.paddingBottom
-                if (w > 0 && h > 0) {
-                    val wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
-                    val hSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
-                    for (i in 0 until contentFlipper.childCount) {
-                        if (i == currentTab) continue
-                        val child = contentFlipper.getChildAt(i) ?: continue
-                        val wasVisibility = child.visibility
-                        if (wasVisibility == View.GONE) {
-                            child.visibility = View.INVISIBLE
-                        }
-                        runCatching {
-                            if (forceRelayout) {
-                                child.forceLayout()
+                if (contentFlipper.isInLayout) {
+                    contentFlipper.post { preWarmTabsBehindSplash(forceRelayout) }
+                } else {
+                    val w = contentFlipper.width - contentFlipper.paddingLeft - contentFlipper.paddingRight
+                    val h = contentFlipper.height - contentFlipper.paddingTop - contentFlipper.paddingBottom
+                    if (w > 0 && h > 0) {
+                        val wSpec = View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY)
+                        val hSpec = View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)
+                        for (i in 0 until contentFlipper.childCount) {
+                            if (i == currentTab) continue
+                            val child = contentFlipper.getChildAt(i) ?: continue
+                            if (hasComputingRecyclerView(child)) continue
+                            val wasVisibility = child.visibility
+                            if (wasVisibility == View.GONE) {
+                                child.visibility = View.INVISIBLE
                             }
-                            child.measure(wSpec, hSpec)
-                            child.layout(
-                                contentFlipper.paddingLeft,
-                                contentFlipper.paddingTop,
-                                contentFlipper.paddingLeft + w,
-                                contentFlipper.paddingTop + h
-                            )
-                        }
-                        if (child.visibility != wasVisibility) {
-                            child.visibility = wasVisibility
+                            runCatching {
+                                if (forceRelayout) {
+                                    child.forceLayout()
+                                }
+                                child.measure(wSpec, hSpec)
+                                child.layout(
+                                    contentFlipper.paddingLeft,
+                                    contentFlipper.paddingTop,
+                                    contentFlipper.paddingLeft + w,
+                                    contentFlipper.paddingTop + h
+                                )
+                            }
+                            if (child.visibility != wasVisibility) {
+                                child.visibility = wasVisibility
+                            }
                         }
                     }
                 }
             }
         }
-        if (contentFlipper.width > 0 && contentFlipper.height > 0) {
+        if (contentFlipper.width > 0 && contentFlipper.height > 0 && !contentFlipper.isInLayout) {
             runWarmPass()
         } else {
             contentFlipper.post { runWarmPass() }
         }
+    }
+
+    private fun hasComputingRecyclerView(view: View): Boolean {
+        if (view is RecyclerView && (view.isComputingLayout || view.isInLayout)) return true
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                if (hasComputingRecyclerView(view.getChildAt(i))) return true
+            }
+        }
+        return false
     }
 
     private fun startPostSplashBackgroundWarmup(
@@ -1144,7 +1172,7 @@ class MainActivity : FragmentActivity() {
         }
         val appCtx = applicationContext
         val job = lifecycleScope.launch(Dispatchers.IO) {
-            runCatching {
+            try {
                 com.example.player.FastDns.prewarm("github.com")
                 val found = com.example.data.update.GitHubReleaseUpdater.checkForUpdateOnce(appCtx)
                 if (!isFinishing && !isDestroyed && found != null) {
@@ -1154,6 +1182,10 @@ class MainActivity : FragmentActivity() {
                         }
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                android.util.Log.w("ZenTV", "App update check failed safely: ${t.message}")
             }
             if (!isFinishing && !isDestroyed &&
                 !com.example.data.update.GitHubReleaseUpdater.hasCheckedSuccessfully() &&
@@ -1201,16 +1233,20 @@ class MainActivity : FragmentActivity() {
 
     private fun applyAvailableUpdateToUi(found: com.example.data.update.AppUpdateInfo?) {
         if (isFinishing || isDestroyed) return
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            runOnUiThread { applyAvailableUpdateToUi(found) }
+            return
+        }
         val changed = cachedAvailableUpdate != found
         cachedAvailableUpdate = found
         if (::playerAdapter.isInitialized) {
             runCatching {
                 if (changed || (found != null && playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) < 0)) {
-                    val atTop = ::rvPlayers.isInitialized && run {
+                    val atTop = ::rvPlayers.isInitialized && runCatching {
                         val lm = rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager
                         (lm?.findFirstCompletelyVisibleItemPosition() ?: 0) <= 0 ||
                             rvPlayers.computeVerticalScrollOffset() <= 0
-                    }
+                    }.getOrDefault(true)
                     playerAdapter.updateAvailableUpdate(found, this)
                     lastRenderedSettingsKey = buildCurrentSettingsKey()
                     if (found != null && ::rvPlayers.isInitialized) {
@@ -1218,12 +1254,16 @@ class MainActivity : FragmentActivity() {
                         // an existing SectionHeader anchor, even if Settings is currently off-screen.
                         val scrollToTop = {
                             if (!isFinishing && !isDestroyed &&
+                                ::rvPlayers.isInitialized &&
+                                !rvPlayers.isComputingLayout && !rvPlayers.isInLayout &&
                                 playerAdapter.findPositionByRowTag(PlayerAdapter.TAG_APP_UPDATE) >= 0 &&
                                 (currentTab != TAB_SETTINGS || atTop || !rvPlayers.hasFocus() || rvPlayers.computeVerticalScrollOffset() <= 0)
                             ) {
-                                (rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
-                                    ?.scrollToPositionWithOffset(0, 0)
-                                    ?: rvPlayers.scrollToPosition(0)
+                                runCatching {
+                                    (rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager)
+                                        ?.scrollToPositionWithOffset(0, 0)
+                                        ?: rvPlayers.scrollToPosition(0)
+                                }
                             }
                         }
                         scrollToTop()
@@ -1233,6 +1273,8 @@ class MainActivity : FragmentActivity() {
                         preWarmTabsBehindSplash()
                     }
                 }
+            }.onFailure { err ->
+                android.util.Log.w("ZenTV", "Failed applying update bar safely: ${err.message}")
             }
         }
     }
@@ -5127,14 +5169,18 @@ class MainActivity : FragmentActivity() {
         val key = currentTabStateKey(TAB_SETTINGS)
         savedScrollStateByTabKey.remove(key)
         savedFocusPosByTabKey.remove(key)
-        if (::rvPlayers.isInitialized) {
-            val lm = rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager
-            val firstVisible = lm?.findFirstCompletelyVisibleItemPosition() ?: RecyclerView.NO_POSITION
-            if (rvPlayers.computeVerticalScrollOffset() != 0 ||
-                (playerAdapter.itemCount > 0 && firstVisible != 0)
-            ) {
-                lm?.scrollToPositionWithOffset(0, 0)
-                    ?: rvPlayers.scrollToPosition(0)
+        if (::rvPlayers.isInitialized && ::playerAdapter.isInitialized &&
+            !rvPlayers.isComputingLayout && !rvPlayers.isInLayout
+        ) {
+            runCatching {
+                val lm = rvPlayers.layoutManager as? androidx.recyclerview.widget.LinearLayoutManager
+                val firstVisible = lm?.findFirstCompletelyVisibleItemPosition() ?: RecyclerView.NO_POSITION
+                if (rvPlayers.computeVerticalScrollOffset() != 0 ||
+                    (playerAdapter.itemCount > 0 && firstVisible != 0)
+                ) {
+                    lm?.scrollToPositionWithOffset(0, 0)
+                        ?: rvPlayers.scrollToPosition(0)
+                }
             }
         }
     }
@@ -7564,8 +7610,8 @@ class MainActivity : FragmentActivity() {
         }
         val effectivePreloaded = preloadedChannels ?: if (query == null) cachedM3uFavChannelsByCatId.get(favCat.id) else null
         val isTvNow = MobileScreenHelper.isTelevisionDevice(this)
-        if (animateOpen && effectivePreloaded == null) {
-            // Hold off-screen cleanly while IO runs so old items never flash before the push spring
+        if (animateOpen) {
+            // Hold off-screen cleanly before submitList so old items never flash before the push spring
             ZenMotion.cancelPendingPreDrawAnim(rvChannels)
             ZenMotion.cancelViewZeroScale(rvChannels)
             rvChannels.animate().cancel()
@@ -7597,19 +7643,22 @@ class MainActivity : FragmentActivity() {
                     layoutPlaylistEmpty.visibility = View.GONE
                     rvChannels.visibility = View.VISIBLE
                     cachedCategoryAdapter.submitList(channels) {
+                        val targetPos = when {
+                            restoreChannelId != null -> channels.indexOfFirst { it.id == restoreChannelId }
+                                .takeIf { it >= 0 }
+                                ?: restorePosition.takeIf { it >= 0 }?.coerceAtMost(channels.lastIndex)
+                                ?: if (focusGrid) 0 else RecyclerView.NO_POSITION
+                            restorePosition >= 0 -> restorePosition.coerceAtMost(channels.lastIndex)
+                            focusGrid -> 0
+                            else -> RecyclerView.NO_POSITION
+                        }
+                        if (!isFinishing && !isDestroyed && rvChannels.isAttachedToWindow && targetPos in channels.indices) {
+                            rvChannels.scrollToPosition(targetPos)
+                        }
                         if (animateOpen && !isFinishing && !isDestroyed) {
                             ZenMotion.animateDrillWhenReady(rvChannels, isTvNow, forward = true)
                         }
                         if (!isFinishing && !isDestroyed && rvChannels.isAttachedToWindow) {
-                            val targetPos = when {
-                                restoreChannelId != null -> channels.indexOfFirst { it.id == restoreChannelId }
-                                    .takeIf { it >= 0 }
-                                    ?: restorePosition.takeIf { it >= 0 }?.coerceAtMost(channels.lastIndex)
-                                    ?: if (focusGrid) 0 else RecyclerView.NO_POSITION
-                                restorePosition >= 0 -> restorePosition.coerceAtMost(channels.lastIndex)
-                                focusGrid -> 0
-                                else -> RecyclerView.NO_POSITION
-                            }
                             if (targetPos in channels.indices) {
                                 scrollToPositionAndFocus(rvChannels, targetPos)
                             } else if (focusGrid) {
@@ -8996,23 +9045,34 @@ class MainActivity : FragmentActivity() {
 
     private fun restoreSettingsRowFocus(tag: String) {
         pendingSettingsFocusRowTag = null
-        if (currentTab != TAB_SETTINGS || !::rvPlayers.isInitialized) return
+        if (isFinishing || isDestroyed || currentTab != TAB_SETTINGS ||
+            !::rvPlayers.isInitialized || !::playerAdapter.isInitialized
+        ) return
         val targetPos = playerAdapter.findPositionByRowTag(tag)
         val focusExactRow = {
-            if (currentTab == TAB_SETTINGS) {
-                val holderView = if (targetPos >= 0) {
-                    rvPlayers.findViewHolderForAdapterPosition(targetPos)?.itemView
-                } else {
-                    null
-                }
-                val directView = holderView ?: rvPlayers.findViewWithTag<View>(tag)
-                if (directView != null && directView.isFocusable) {
-                    directView.requestFocus()
-                } else if (targetPos >= 0) {
-                    rvPlayers.scrollToPosition(targetPos)
-                    rvPlayers.post {
-                        if (currentTab == TAB_SETTINGS) {
-                            rvPlayers.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
+            if (!isFinishing && !isDestroyed && currentTab == TAB_SETTINGS &&
+                ::rvPlayers.isInitialized && ::playerAdapter.isInitialized &&
+                !rvPlayers.isComputingLayout && !rvPlayers.isInLayout
+            ) {
+                runCatching {
+                    val holderView = if (targetPos >= 0) {
+                        rvPlayers.findViewHolderForAdapterPosition(targetPos)?.itemView
+                    } else {
+                        null
+                    }
+                    val directView = holderView ?: rvPlayers.findViewWithTag<View>(tag)
+                    if (directView != null && directView.isFocusable) {
+                        directView.requestFocus()
+                    } else if (targetPos >= 0) {
+                        rvPlayers.scrollToPosition(targetPos)
+                        rvPlayers.post {
+                            if (!isFinishing && !isDestroyed && currentTab == TAB_SETTINGS &&
+                                ::rvPlayers.isInitialized && !rvPlayers.isComputingLayout && !rvPlayers.isInLayout
+                            ) {
+                                runCatching {
+                                    rvPlayers.findViewHolderForAdapterPosition(targetPos)?.itemView?.requestFocus()
+                                }
+                            }
                         }
                     }
                 }
@@ -9020,7 +9080,9 @@ class MainActivity : FragmentActivity() {
         }
         focusExactRow()
         rvPlayers.post {
-            if (currentTab == TAB_SETTINGS && rvPlayers.focusedChild?.tag != tag) {
+            if (!isFinishing && !isDestroyed && currentTab == TAB_SETTINGS &&
+                ::rvPlayers.isInitialized && rvPlayers.focusedChild?.tag != tag
+            ) {
                 focusExactRow()
             }
         }
@@ -9028,28 +9090,33 @@ class MainActivity : FragmentActivity() {
 
 
     private fun bindSettingsAdapter(players: List<com.example.data.model.VideoPlayerApp>) {
-        val currentPref = settingsManager.getPreferredPlayerPackage()
-        val starterTab = settingsManager.getStarterTab()
-        val beinCatName = settingsManager.getBeinFavoriteCategoryName()
-        val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
-        val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
-        val query = currentSearchQuery.trim()
-        val availableUpdate = cachedAvailableUpdate ?: com.example.data.update.GitHubReleaseUpdater.getCachedUpdate()
-        val settingsKey = buildCurrentSettingsKey(players)
-        if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
-            lastRenderedSettingsKey = settingsKey
-            playerAdapter.submitData(
-                newList = players,
-                currentPrefPackage = currentPref,
-                starterTab = starterTab,
-                matchSourceMode = MatchSourceMode.BEIN_SPORTS_AR,
-                beinCategoryName = beinCatName,
-                fullHlsModeEnabled = fullHlsEnabled,
-                stalkerhekEnabled = stalkerhekEnabled,
-                isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false,
-                availableUpdate = availableUpdate,
-                query = query
-            )
+        if (isFinishing || isDestroyed || !::playerAdapter.isInitialized) return
+        runCatching {
+            val currentPref = settingsManager.getPreferredPlayerPackage()
+            val starterTab = settingsManager.getStarterTab()
+            val beinCatName = settingsManager.getBeinFavoriteCategoryName()
+            val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
+            val stalkerhekEnabled = settingsManager.isStalkerhekEnabled()
+            val query = currentSearchQuery.trim()
+            val availableUpdate = cachedAvailableUpdate ?: com.example.data.update.GitHubReleaseUpdater.getCachedUpdate()
+            val settingsKey = buildCurrentSettingsKey(players)
+            if (lastRenderedSettingsKey != settingsKey || playerAdapter.itemCount == 0) {
+                lastRenderedSettingsKey = settingsKey
+                playerAdapter.submitData(
+                    newList = players,
+                    currentPrefPackage = currentPref,
+                    starterTab = starterTab,
+                    matchSourceMode = MatchSourceMode.BEIN_SPORTS_AR,
+                    beinCategoryName = beinCatName,
+                    fullHlsModeEnabled = fullHlsEnabled,
+                    stalkerhekEnabled = stalkerhekEnabled,
+                    isLogging = if (BuildConfig.LOG_EDITION) com.example.diagnostics.ZenLogRecorder.isLogging() else false,
+                    availableUpdate = availableUpdate,
+                    query = query
+                )
+            }
+        }.onFailure { err ->
+            android.util.Log.w("ZenTV", "Failed binding settings adapter safely: ${err.message}")
         }
     }
 
@@ -9229,21 +9296,35 @@ class MainActivity : FragmentActivity() {
     private fun showAppUpdateDialog(updateInfo: com.example.data.update.AppUpdateInfo) {
         if (isFinishing || isDestroyed) return
         if (isOpeningMatchesSourceDialog || activeSettingsDialog?.isShowing == true) return
-        val restoreTag = (rvPlayers.focusedChild?.tag as? String) ?: PlayerAdapter.TAG_APP_UPDATE
+        val restoreTag = if (::rvPlayers.isInitialized) {
+            (rvPlayers.focusedChild?.tag as? String) ?: PlayerAdapter.TAG_APP_UPDATE
+        } else {
+            PlayerAdapter.TAG_APP_UPDATE
+        }
         pendingSettingsFocusRowTag = restoreTag
-        val sheet = com.example.ui.dialog.AppUpdateDialog(
-            context = this,
-            updateInfo = updateInfo,
-            onDownloadLaunched = {
-                activeSettingsDialog = null
-            },
-            onDismissed = {
-                activeSettingsDialog = null
-                restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_APP_UPDATE)
-            }
-        )
-        activeSettingsDialog = sheet.getDialogForTest()
-        sheet.show()
+        runCatching {
+            val sheet = com.example.ui.dialog.AppUpdateDialog(
+                context = this,
+                updateInfo = updateInfo,
+                onDownloadLaunched = {
+                    activeSettingsDialog = null
+                },
+                onDismissed = {
+                    activeSettingsDialog = null
+                    restoreSettingsRowFocus(pendingSettingsFocusRowTag ?: PlayerAdapter.TAG_APP_UPDATE)
+                }
+            )
+            activeSettingsDialog = sheet.getDialogForTest()
+            sheet.show()
+        }.onFailure { err ->
+            activeSettingsDialog = null
+            android.util.Log.w("ZenTV", "Unable to open AppUpdateDialog safely: ${err.message}")
+            com.example.ui.util.ZenToast.show(
+                this,
+                R.string.update_dialog_failed,
+                com.example.ui.util.ZenToast.LENGTH_SHORT
+            )
+        }
     }
 
     // ==========================================

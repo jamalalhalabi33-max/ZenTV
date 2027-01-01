@@ -65,8 +65,15 @@ object AppUpdateStorage {
                 if (!isInsideAndroidFolder(dir)) out[dir.absolutePath] = dir
             }
         }
-        val internal = File(context.filesDir, FOLDER_NAME)
-        out[internal.absolutePath] = internal
+        runCatching {
+            val internal = File(context.filesDir, FOLDER_NAME)
+            out[internal.absolutePath] = internal
+        }.onFailure {
+            runCatching {
+                val fallback = File(context.cacheDir, FOLDER_NAME)
+                out[fallback.absolutePath] = fallback
+            }
+        }
         return out.values.toList()
     }
 
@@ -76,7 +83,11 @@ object AppUpdateStorage {
                 return dir
             }
         }
-        return File(context.filesDir, FOLDER_NAME).apply { mkdirs() }
+        return runCatching {
+            File(context.filesDir, FOLDER_NAME).apply { mkdirs() }
+        }.getOrElse {
+            File(context.cacheDir, FOLDER_NAME).apply { runCatching { mkdirs() } }
+        }
     }
 
     fun resolveTargetApkFile(context: Context, updateInfo: AppUpdateInfo): File {
@@ -139,31 +150,35 @@ object AppUpdateStorage {
         var kept = 0
 
         for (dir in dirs) {
-            if (!dir.exists() || !dir.isDirectory) continue
-            val files = dir.listFiles() ?: continue
+            val files = runCatching {
+                if (!dir.exists() || !dir.isDirectory) return@runCatching null
+                dir.listFiles()
+            }.getOrNull() ?: continue
             for (file in files) {
-                if (!file.isFile) continue
-                scanned++
-                val artifact = parseUpdateArtifactName(file.name) ?: continue
-                if (artifact.isLogEdition != isLogEdition) continue
+                runCatching {
+                    if (!file.isFile) return@runCatching
+                    scanned++
+                    val artifact = parseUpdateArtifactName(file.name) ?: return@runCatching
+                    if (artifact.isLogEdition != isLogEdition) return@runCatching
 
-                var effectiveVersion = artifact.versionName
-                if (artifact.kind == ParsedUpdateArtifact.Kind.APK) {
-                    val archiveVersion = readApkArchiveVersion(context, file)
-                    if (!archiveVersion.isNullOrBlank() &&
-                        GitHubReleaseUpdater.compareVersions(archiveVersion, effectiveVersion) > 0
-                    ) {
-                        effectiveVersion = archiveVersion
+                    var effectiveVersion = artifact.versionName
+                    if (artifact.kind == ParsedUpdateArtifact.Kind.APK) {
+                        val archiveVersion = readApkArchiveVersion(context, file)
+                        if (!archiveVersion.isNullOrBlank() &&
+                            GitHubReleaseUpdater.compareVersions(archiveVersion, effectiveVersion) > 0
+                        ) {
+                            effectiveVersion = archiveVersion
+                        }
                     }
-                }
 
-                val cmp = GitHubReleaseUpdater.compareVersions(effectiveVersion, currentVersionName)
-                if (cmp <= 0) {
-                    if (runCatching { file.delete() }.getOrDefault(false)) {
-                        deleted++
+                    val cmp = GitHubReleaseUpdater.compareVersions(effectiveVersion, currentVersionName)
+                    if (cmp <= 0) {
+                        if (runCatching { file.delete() }.getOrDefault(false)) {
+                            deleted++
+                        }
+                    } else {
+                        kept++
                     }
-                } else {
-                    kept++
                 }
             }
         }
@@ -188,6 +203,7 @@ object AppUpdateStorage {
 
     @Suppress("DEPRECATION")
     private fun readApkArchiveVersion(context: Context, apkFile: File): String? {
+        if (!isValidApkFile(apkFile)) return null
         return runCatching {
             val pm = context.packageManager ?: return@runCatching null
             val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -213,10 +229,12 @@ object AppUpdateStorage {
             if (!dir.exists() && !dir.mkdirs()) return@runCatching false
             if (!dir.isDirectory) return@runCatching false
             val probe = File(dir, ".zentv_write_probe")
-            probe.writeText("ok")
-            val ok = probe.exists()
-            probe.delete()
-            ok
+            try {
+                probe.writeText("ok")
+                probe.exists()
+            } finally {
+                runCatching { probe.delete() }
+            }
         }.getOrDefault(false)
     }
 }

@@ -78,6 +78,26 @@ class MatchServerOverlayController(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val autoHideRunnable = Runnable { onAutoHideTimeout() }
+    private val focusButtonRunnable = Runnable {
+        if (!isDestroyed && isOverlayVisible && !isMenuExpanded && morphCard.isFocusable) {
+            morphCard.requestFocus()
+        }
+    }
+    private var focusTopRowAttempts = 0
+    private val focusTopRowRunnable = object : Runnable {
+        override fun run() {
+            if (isDestroyed || !isOverlayVisible || !isMenuExpanded) return
+            val vh = serverRecyclerView.findViewHolderForAdapterPosition(0)
+            val target = vh?.itemView ?: serverRecyclerView.getChildAt(0)
+            if (target != null && target.isFocusable) {
+                focusTopRowAttempts = 0
+                target.requestFocus()
+            } else if (focusTopRowAttempts < 3) {
+                focusTopRowAttempts++
+                serverRecyclerView.post(this)
+            }
+        }
+    }
 
     // Live pixel dimensions computed dynamically from available space & orientation
     private var circleSizePx = dpInt(48f)
@@ -115,7 +135,7 @@ class MatchServerOverlayController(
         isFocusableInTouchMode = isTv
         isClickable = true
         outlineProvider = MorphOutlineProvider(this)
-        clipToOutline = true
+        clipToOutline = false
         elevation = 0f // Zero dynamic outline shadow tessellation on low-end TV GPUs
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             defaultFocusHighlightEnabled = false
@@ -158,12 +178,23 @@ class MatchServerOverlayController(
 
         serverAdapter = ServerRowAdapter(
             onRowClicked = { spec -> handleServerPicked(spec) },
-            onRowKey = { keyCode, event ->
+            onRowKey = { pos, keyCode, event ->
                 if (event.action == KeyEvent.ACTION_DOWN) {
                     noteUserInteraction()
-                    if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) {
-                        collapseMenu(requestButtonFocus = true)
-                        return@ServerRowAdapter true
+                    when (keyCode) {
+                        KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE -> {
+                            collapseMenu(requestButtonFocus = true)
+                            return@ServerRowAdapter true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            if (pos <= 0) return@ServerRowAdapter true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            if (pos >= serverList.lastIndex) return@ServerRowAdapter true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            return@ServerRowAdapter true
+                        }
                     }
                 }
                 false
@@ -294,6 +325,10 @@ class MatchServerOverlayController(
         serverList = servers
         activeServerKey = activeKey ?: servers.firstOrNull()?.stableKey
         serverAdapter.submit(serverList, activeServerKey)
+        if (serverList.size <= 1) {
+            hideImmediate()
+            return
+        }
         recomputeMetrics()
         applyMorphFrame(morphProgress)
     }
@@ -343,7 +378,9 @@ class MatchServerOverlayController(
             // Two-stage auto-hide: first liquid-morph menu back to circle, then shrink circle away.
             pendingHideAfterCollapse = true
             isMenuExpanded = false
+            serverRecyclerView.removeCallbacks(focusTopRowRunnable)
             morphCard.isFocusable = true
+            morphCard.isFocusableInTouchMode = isTv
             morphCard.updateStrokeState(focused = false)
             animateMorphTo(target = 0f) {
                 if (pendingHideAfterCollapse && isOverlayVisible && !isMenuExpanded && !isDestroyed) {
@@ -394,7 +431,7 @@ class MatchServerOverlayController(
      * - When expanded, back/escape collapses the menu first, and any D-pad key resets the 2.5s timer.
      */
     fun handleKeyDown(keyCode: Int): Boolean {
-        if (isDestroyed) return false
+        if (isDestroyed || serverList.size <= 1) return false
         val isDpadDirectional = keyCode == KeyEvent.KEYCODE_DPAD_UP ||
             keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
             keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
@@ -442,22 +479,30 @@ class MatchServerOverlayController(
 
     fun setOverlayVisible(visible: Boolean, focusOnShow: Boolean = isTv) {
         if (isDestroyed) return
+        if (visible && serverList.size <= 1) {
+            hideImmediate()
+            return
+        }
         pendingHideAfterCollapse = false
         if (visible == isOverlayVisible) {
             if (visible) {
                 resetAutoHideTimer()
-                if (focusOnShow) morphCard.requestFocus()
+                if (focusOnShow && !isMenuExpanded && morphCard.isFocusable) morphCard.requestFocus()
             }
             return
         }
         isOverlayVisible = visible
         visibilityAnimator?.cancel()
         visibilityAnimator = null
+        morphCard.removeCallbacks(focusButtonRunnable)
+        serverRecyclerView.removeCallbacks(focusTopRowRunnable)
 
         if (!visible && isMenuExpanded) {
             morphAnimator?.cancel()
             morphAnimator = null
             isMenuExpanded = false
+            morphCard.isFocusable = true
+            morphCard.isFocusableInTouchMode = isTv
             morphProgress = 0f
             morphVelocity = 0f
             applyMorphFrame(0f)
@@ -475,9 +520,10 @@ class MatchServerOverlayController(
         if (visible) {
             rootOverlay.visibility = View.VISIBLE
             rootOverlay.bringToFront()
+            morphCard.invalidateOutline()
             resetAutoHideTimer()
-            if (focusOnShow) {
-                morphCard.post { if (isOverlayVisible) morphCard.requestFocus() }
+            if (focusOnShow && !isMenuExpanded) {
+                morphCard.post(focusButtonRunnable)
             }
         } else {
             cancelAutoHideTimer()
@@ -530,8 +576,10 @@ class MatchServerOverlayController(
     }
 
     fun expandMenu(focusActiveRow: Boolean = isTv) {
-        if (isDestroyed || serverList.isEmpty()) return
+        if (isDestroyed || serverList.size <= 1) return
         pendingHideAfterCollapse = false
+        morphCard.removeCallbacks(focusButtonRunnable)
+        serverRecyclerView.removeCallbacks(focusTopRowRunnable)
         if (!isOverlayVisible) {
             setOverlayVisible(true, focusOnShow = false)
         } else {
@@ -540,10 +588,13 @@ class MatchServerOverlayController(
         isMenuExpanded = true
         recomputeMetrics()
         morphCard.isFocusable = false
+        morphCard.isFocusableInTouchMode = false
         morphCard.updateStrokeState(focused = true)
+        (serverRecyclerView.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(0, 0)
+            ?: serverRecyclerView.scrollToPosition(0)
         animateMorphTo(target = 1f) {
-            if (focusActiveRow && isMenuExpanded) {
-                focusActiveServerRow()
+            if (focusActiveRow && isMenuExpanded && isOverlayVisible && !isDestroyed) {
+                focusTopServerRow()
             }
         }
     }
@@ -551,14 +602,16 @@ class MatchServerOverlayController(
     fun collapseMenu(requestButtonFocus: Boolean = isTv) {
         if (isDestroyed) return
         pendingHideAfterCollapse = false
+        serverRecyclerView.removeCallbacks(focusTopRowRunnable)
         isMenuExpanded = false
         morphCard.isFocusable = true
+        morphCard.isFocusableInTouchMode = isTv
         morphCard.updateStrokeState(focused = requestButtonFocus || morphCard.hasFocus())
         if (isOverlayVisible) {
             resetAutoHideTimer()
         }
         animateMorphTo(target = 0f) {
-            if (requestButtonFocus && isOverlayVisible) {
+            if (requestButtonFocus && isOverlayVisible && !isMenuExpanded) {
                 morphCard.requestFocus()
             }
         }
@@ -574,13 +627,12 @@ class MatchServerOverlayController(
         }
     }
 
-    private fun focusActiveServerRow() {
-        val activeIdx = serverList.indexOfFirst { it.stableKey == activeServerKey }.coerceAtLeast(0)
-        serverRecyclerView.scrollToPosition(activeIdx)
-        serverRecyclerView.post {
-            val vh = serverRecyclerView.findViewHolderForAdapterPosition(activeIdx)
-            (vh?.itemView ?: serverRecyclerView.getChildAt(0))?.requestFocus()
-        }
+    private fun focusTopServerRow() {
+        (serverRecyclerView.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(0, 0)
+            ?: serverRecyclerView.scrollToPosition(0)
+        focusTopRowAttempts = 0
+        serverRecyclerView.removeCallbacks(focusTopRowRunnable)
+        serverRecyclerView.post(focusTopRowRunnable)
     }
 
     /**
@@ -658,6 +710,15 @@ class MatchServerOverlayController(
             .coerceAtLeast(dp(14f))
 
         morphCard.setMorphBounds(w, h, r)
+        val shouldClipOutline = clampedForAlpha > 0.005f || isMenuExpanded
+        if (morphCard.clipToOutline != shouldClipOutline) {
+            morphCard.clipToOutline = shouldClipOutline
+            if (shouldClipOutline) morphCard.invalidateOutline()
+        }
+        if (!shouldClipOutline) {
+            morphCard.pivotX = circleSizePx * 0.5f
+            morphCard.pivotY = expandedHeightPx - circleSizePx * 0.5f
+        }
 
         // Smoothstep fade of the broadcast icon when expanding/collapsing, with subtle scale settle
         val rawCircle = (1f - clampedForAlpha / 0.34f).coerceIn(0f, 1f)
@@ -725,6 +786,8 @@ class MatchServerOverlayController(
 
     fun hideImmediate() {
         cancelAutoHideTimer()
+        morphCard.removeCallbacks(focusButtonRunnable)
+        serverRecyclerView.removeCallbacks(focusTopRowRunnable)
         pendingHideAfterCollapse = false
         morphAnimator?.cancel()
         morphAnimator = null
@@ -732,6 +795,8 @@ class MatchServerOverlayController(
         visibilityAnimator = null
         isMenuExpanded = false
         isOverlayVisible = false
+        morphCard.isFocusable = true
+        morphCard.isFocusableInTouchMode = isTv
         morphProgress = 0f
         morphVelocity = 0f
         morphCard.scaleX = 1f
@@ -814,8 +879,24 @@ class MatchServerOverlayController(
         private var lastOutlineB = -1
         private var lastOutlineRadius = -1f
 
+        private var currentStrokeW = dpInt(1.1f).coerceAtLeast(1)
+
         init {
             setWillNotDraw(false)
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            invalidateOutline()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            if (w > 0 && h > 0) {
+                pivotX = circleSizePx * 0.5f
+                pivotY = h - circleSizePx * 0.5f
+                invalidateOutline()
+            }
         }
 
         fun setMorphBounds(widthPx: Float, heightPx: Float, radiusPx: Float) {
@@ -831,9 +912,15 @@ class MatchServerOverlayController(
             val t = morphTop.roundToInt()
             val r = morphRight.roundToInt().coerceAtLeast(l + 1)
             val b = morphBottom.roundToInt().coerceAtLeast(t + 1)
+            val inset = (currentStrokeW / 2).coerceAtLeast(0)
 
             surfaceDrawable.cornerRadius = morphRadius
-            surfaceDrawable.setBounds(l, t, r, b)
+            surfaceDrawable.setBounds(
+                (l + inset).coerceAtMost(r - 1),
+                (t + inset).coerceAtMost(b - 1),
+                (r - inset).coerceAtLeast(l + 1),
+                (b - inset).coerceAtLeast(t + 1)
+            )
 
             if (l != lastOutlineL ||
                 t != lastOutlineT ||
@@ -853,6 +940,7 @@ class MatchServerOverlayController(
 
         fun updateStrokeState(focused: Boolean) {
             val strokeW = if (focused && !isMenuExpanded) dpInt(1.6f).coerceAtLeast(2) else dpInt(1.1f).coerceAtLeast(1)
+            currentStrokeW = strokeW
             val strokeColor = when {
                 isMenuExpanded -> COLOR_STROKE_MENU
                 focused -> COLOR_GOLD_BRIGHT
@@ -865,11 +953,16 @@ class MatchServerOverlayController(
         }
 
         override fun draw(canvas: Canvas) {
+            val l = morphLeft.roundToInt()
+            val t = morphTop.roundToInt()
+            val r = morphRight.roundToInt().coerceAtLeast(l + 1)
+            val b = morphBottom.roundToInt().coerceAtLeast(t + 1)
+            val inset = (currentStrokeW / 2).coerceAtLeast(0)
             surfaceDrawable.setBounds(
-                morphLeft.roundToInt(),
-                morphTop.roundToInt(),
-                morphRight.roundToInt(),
-                morphBottom.roundToInt()
+                (l + inset).coerceAtMost(r - 1),
+                (t + inset).coerceAtMost(b - 1),
+                (r - inset).coerceAtLeast(l + 1),
+                (b - inset).coerceAtLeast(t + 1)
             )
             surfaceDrawable.draw(canvas)
             super.draw(canvas)
@@ -905,7 +998,7 @@ class MatchServerOverlayController(
 
     private inner class ServerRowAdapter(
         private val onRowClicked: (MatchServerSpec) -> Unit,
-        private val onRowKey: (Int, KeyEvent) -> Boolean
+        private val onRowKey: (Int, Int, KeyEvent) -> Boolean
     ) : RecyclerView.Adapter<ServerRowAdapter.RowVH>() {
 
         private var items: List<MatchServerSpec> = emptyList()
@@ -1003,7 +1096,7 @@ class MatchServerOverlayController(
                 spec: MatchServerSpec,
                 isSelected: Boolean,
                 onClick: (MatchServerSpec) -> Unit,
-                onKey: (Int, KeyEvent) -> Boolean
+                onKey: (Int, Int, KeyEvent) -> Boolean
             ) {
                 val cleanLabel = com.example.data.matches.BeinChannelResolver.formatDisplayNameForUi(spec.displayName)
                 ArabicTypography.setText(title, cleanLabel, bold = isSelected)
@@ -1018,7 +1111,10 @@ class MatchServerOverlayController(
                     noteUserInteraction()
                     onClick(spec)
                 }
-                row.setOnKeyListener { _, keyCode, event -> onKey(keyCode, event) }
+                row.setOnKeyListener { _, keyCode, event ->
+                    val pos = bindingAdapterPosition
+                    onKey(if (pos == RecyclerView.NO_POSITION) 0 else pos, keyCode, event)
+                }
             }
 
             private fun updateVisual(isSelected: Boolean, isFocused: Boolean) {
@@ -1043,17 +1139,17 @@ class MatchServerOverlayController(
     companion object {
         internal const val AUTO_HIDE_DELAY_MS = 2_500L
 
-        private const val COLOR_SURFACE = 0xE6151411.toInt()
-        private const val COLOR_SURFACE_FOCUSED = 0xF0231E12.toInt()
-        private const val COLOR_STROKE_DEFAULT = 0x38F4F1EA
-        private const val COLOR_STROKE_MENU = 0x42D4AF37
+        private const val COLOR_SURFACE = 0xFF151411.toInt()
+        private const val COLOR_SURFACE_FOCUSED = 0xFF231E12.toInt()
+        private const val COLOR_STROKE_DEFAULT = 0xFF44413A.toInt()
+        private const val COLOR_STROKE_MENU = 0xFF473E23.toInt()
         private const val COLOR_GOLD = 0xFFD4AF37.toInt()
         private const val COLOR_GOLD_BRIGHT = 0xFFFFE27A.toInt()
-        private const val COLOR_GOLD_BRIGHT_SOFT = 0xB8FFE27A.toInt()
+        private const val COLOR_GOLD_BRIGHT_SOFT = 0xFFFFE27A.toInt()
         private const val COLOR_CREAM = 0xFFF4F1EA.toInt()
-        private const val COLOR_DOT_INACTIVE = 0x4DF4F1EA
-        private const val COLOR_ROW_SELECTED = 0x1FD4AF37
-        private const val COLOR_ROW_FOCUSED = 0xEB2E2412.toInt()
+        private const val COLOR_DOT_INACTIVE = 0xFF5A5750.toInt()
+        private const val COLOR_ROW_SELECTED = 0xFF242014.toInt()
+        private const val COLOR_ROW_FOCUSED = 0xFF2E2412.toInt()
 
         /**
          * Exercises both opening and closing liquid morph springs, circle show/hide scaling,

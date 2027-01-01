@@ -1240,7 +1240,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun syncMatchServerOverlay() {
         val container = rootContainer ?: return
-        if (isVodPlayback || matchChannelNumber !in 1..9 || matchServers.isEmpty()) {
+        if (isVodPlayback || matchChannelNumber !in 1..9 || matchServers.size <= 1) {
             matchServerOverlay?.destroy()
             matchServerOverlay = null
             return

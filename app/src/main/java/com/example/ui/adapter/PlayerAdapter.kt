@@ -100,9 +100,50 @@ class PlayerAdapter(
     private var searchQuery: String = ""
     private var boundContext: Context? = null
     private var lastRowClickAtMs: Long = Long.MIN_VALUE
+    private var attachedRecyclerView: RecyclerView? = null
+    private var pendingDeferredRebuild: Boolean = false
+    private val deferredRebuildRunnable = Runnable {
+        pendingDeferredRebuild = false
+        val rv = attachedRecyclerView
+        if (rv != null && (rv.isComputingLayout || rv.isInLayout)) {
+            scheduleDeferredRebuild(rv)
+            return@Runnable
+        }
+        dispatchDiffRebuild(boundContext)
+    }
 
     init {
         setHasStableIds(true)
+    }
+
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        attachedRecyclerView = recyclerView
+        if (boundContext == null) {
+            boundContext = recyclerView.context.applicationContext
+        }
+        if (pendingDeferredRebuild) {
+            scheduleDeferredRebuild(recyclerView)
+        }
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        if (attachedRecyclerView === recyclerView) {
+            recyclerView.removeCallbacks(deferredRebuildRunnable)
+            attachedRecyclerView = null
+        }
+        super.onDetachedFromRecyclerView(recyclerView)
+    }
+
+    private fun isLayoutLocked(): Boolean {
+        val rv = attachedRecyclerView ?: return false
+        return rv.isComputingLayout || rv.isInLayout
+    }
+
+    private fun scheduleDeferredRebuild(rv: RecyclerView) {
+        pendingDeferredRebuild = true
+        rv.removeCallbacks(deferredRebuildRunnable)
+        rv.post(deferredRebuildRunnable)
     }
 
     companion object {
@@ -228,12 +269,24 @@ class PlayerAdapter(
     }
 
     private fun dispatchDiffRebuild(context: Context?) {
+        val rv = attachedRecyclerView
+        if (rv != null && (rv.isComputingLayout || rv.isInLayout)) {
+            scheduleDeferredRebuild(rv)
+            return
+        }
         val nextItems = buildVisibleItems(context)
         if (nextItems == items) return
         if (items.isEmpty() || nextItems.isEmpty()) {
+            val oldSnapshot = items.toList()
             items.clear()
             items.addAll(nextItems)
-            notifyDataSetChanged()
+            try {
+                notifyDataSetChanged()
+            } catch (_: IllegalStateException) {
+                items.clear()
+                items.addAll(oldSnapshot)
+                attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            }
             return
         }
         val oldSnapshot = items.toList()
@@ -248,7 +301,13 @@ class PlayerAdapter(
         }, false)
         items.clear()
         items.addAll(nextItems)
-        diff.dispatchUpdatesTo(this)
+        try {
+            diff.dispatchUpdatesTo(this)
+        } catch (_: IllegalStateException) {
+            items.clear()
+            items.addAll(oldSnapshot)
+            attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+        }
     }
 
     private fun groupPositionFor(index: Int, count: Int): SettingsGroupPosition = when {
@@ -376,11 +435,20 @@ class PlayerAdapter(
 
     fun updateStarterTab(newTab: StarterTab) {
         this.starterTab = newTab
+        if (isLayoutLocked()) {
+            attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            return
+        }
         val idx = items.indexOfFirst { it is PlayerListRow.StarterTabSetting }
-        if (idx >= 0) {
+        if (idx in items.indices) {
             val prev = items[idx] as PlayerListRow.StarterTabSetting
             items[idx] = prev.copy(starterTab = newTab)
-            notifyItemChanged(idx)
+            try {
+                notifyItemChanged(idx)
+            } catch (_: IllegalStateException) {
+                items[idx] = prev
+                attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            }
         } else {
             dispatchDiffRebuild(boundContext)
         }
@@ -392,14 +460,23 @@ class PlayerAdapter(
     ) {
         this.matchSourceMode = mode
         this.beinCategoryName = categoryName
+        if (isLayoutLocked()) {
+            attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            return
+        }
         val idx = items.indexOfFirst { it is PlayerListRow.MatchSourceSetting }
-        if (idx >= 0) {
+        if (idx in items.indices) {
             val prev = items[idx] as PlayerListRow.MatchSourceSetting
             items[idx] = prev.copy(
                 mode = mode,
                 beinCategoryName = categoryName
             )
-            notifyItemChanged(idx)
+            try {
+                notifyItemChanged(idx)
+            } catch (_: IllegalStateException) {
+                items[idx] = prev
+                attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            }
         } else {
             dispatchDiffRebuild(boundContext)
         }
@@ -407,11 +484,20 @@ class PlayerAdapter(
 
     fun updateFullHlsMode(enabled: Boolean) {
         this.fullHlsModeEnabled = enabled
+        if (isLayoutLocked()) {
+            attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            return
+        }
         val idx = items.indexOfFirst { it is PlayerListRow.FullHlsModeSetting }
-        if (idx >= 0) {
+        if (idx in items.indices) {
             val prev = items[idx] as PlayerListRow.FullHlsModeSetting
             items[idx] = prev.copy(enabled = enabled)
-            notifyItemChanged(idx, PAYLOAD_TOGGLE_STATE)
+            try {
+                notifyItemChanged(idx, PAYLOAD_TOGGLE_STATE)
+            } catch (_: IllegalStateException) {
+                items[idx] = prev
+                attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            }
         } else {
             dispatchDiffRebuild(boundContext)
         }
@@ -419,11 +505,20 @@ class PlayerAdapter(
 
     fun updateStalkerhek(enabled: Boolean) {
         this.stalkerhekEnabled = enabled
+        if (isLayoutLocked()) {
+            attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            return
+        }
         val idx = items.indexOfFirst { it is PlayerListRow.StalkerhekSetting }
-        if (idx >= 0) {
+        if (idx in items.indices) {
             val prev = items[idx] as PlayerListRow.StalkerhekSetting
             items[idx] = prev.copy(enabled = enabled)
-            notifyItemChanged(idx, PAYLOAD_TOGGLE_STATE)
+            try {
+                notifyItemChanged(idx, PAYLOAD_TOGGLE_STATE)
+            } catch (_: IllegalStateException) {
+                items[idx] = prev
+                attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            }
         } else {
             dispatchDiffRebuild(boundContext)
         }
@@ -431,11 +526,20 @@ class PlayerAdapter(
 
     fun updateLoggingState(isLogging: Boolean) {
         this.isLoggingActive = isLogging
+        if (isLayoutLocked()) {
+            attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            return
+        }
         val idx = items.indexOfFirst { it is PlayerListRow.LoggingSetting }
-        if (idx >= 0) {
+        if (idx in items.indices) {
             val prev = items[idx] as PlayerListRow.LoggingSetting
             items[idx] = prev.copy(isLogging = isLogging)
-            notifyItemChanged(idx)
+            try {
+                notifyItemChanged(idx)
+            } catch (_: IllegalStateException) {
+                items[idx] = prev
+                attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
+            }
         } else if (showLoggingRow) {
             dispatchDiffRebuild(boundContext)
         }
@@ -452,6 +556,7 @@ class PlayerAdapter(
     }
 
     override fun getItemViewType(position: Int): Int {
+        if (position !in items.indices) return VIEW_TYPE_PLAYER
         return when (items[position]) {
             is PlayerListRow.SectionHeader -> VIEW_TYPE_HEADER
             is PlayerListRow.SectionFooter -> VIEW_TYPE_FOOTER
@@ -500,16 +605,17 @@ class PlayerAdapter(
     }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        if (position !in items.indices) return
         when (val row = items[position]) {
-            is PlayerListRow.SectionHeader -> (holder as HeaderViewHolder).bind(row.titleRes)
-            is PlayerListRow.SectionFooter -> (holder as FooterViewHolder).bind(row.textRes)
-            is PlayerListRow.PlayerOption -> (holder as PlayerViewHolder).bind(row)
-            is PlayerListRow.StarterTabSetting -> (holder as StarterTabViewHolder).bind(row)
-            is PlayerListRow.MatchSourceSetting -> (holder as MatchSourceViewHolder).bind(row)
-            is PlayerListRow.FullHlsModeSetting -> (holder as FullHlsModeViewHolder).bind(row)
-            is PlayerListRow.StalkerhekSetting -> (holder as StalkerhekViewHolder).bind(row)
-            is PlayerListRow.LoggingSetting -> (holder as LoggingViewHolder).bind(row)
-            is PlayerListRow.UpdateAvailableSetting -> (holder as UpdateViewHolder).bind(row)
+            is PlayerListRow.SectionHeader -> (holder as? HeaderViewHolder)?.bind(row.titleRes)
+            is PlayerListRow.SectionFooter -> (holder as? FooterViewHolder)?.bind(row.textRes)
+            is PlayerListRow.PlayerOption -> (holder as? PlayerViewHolder)?.bind(row)
+            is PlayerListRow.StarterTabSetting -> (holder as? StarterTabViewHolder)?.bind(row)
+            is PlayerListRow.MatchSourceSetting -> (holder as? MatchSourceViewHolder)?.bind(row)
+            is PlayerListRow.FullHlsModeSetting -> (holder as? FullHlsModeViewHolder)?.bind(row)
+            is PlayerListRow.StalkerhekSetting -> (holder as? StalkerhekViewHolder)?.bind(row)
+            is PlayerListRow.LoggingSetting -> (holder as? LoggingViewHolder)?.bind(row)
+            is PlayerListRow.UpdateAvailableSetting -> (holder as? UpdateViewHolder)?.bind(row)
         }
     }
 
@@ -518,14 +624,15 @@ class PlayerAdapter(
         position: Int,
         payloads: MutableList<Any>
     ) {
+        if (position !in items.indices) return
         if (payloads.contains(PAYLOAD_TOGGLE_STATE)) {
             when (val row = items[position]) {
                 is PlayerListRow.FullHlsModeSetting -> {
-                    (holder as FullHlsModeViewHolder).bind(row, animateToggle = true)
+                    (holder as? FullHlsModeViewHolder)?.bind(row, animateToggle = true)
                     return
                 }
                 is PlayerListRow.StalkerhekSetting -> {
-                    (holder as StalkerhekViewHolder).bind(row, animateToggle = true)
+                    (holder as? StalkerhekViewHolder)?.bind(row, animateToggle = true)
                     return
                 }
                 else -> Unit
@@ -662,21 +769,28 @@ class PlayerAdapter(
                     }
                 }
                 selectedPackage = if (player.isSystemDefault) null else player.packageName
-                if (oldPos >= 0 && oldPos != clickedPos) {
-                    val prevRow = items[oldPos] as? PlayerListRow.PlayerOption
-                    if (prevRow != null) {
-                        items[oldPos] = prevRow.copy(isSelected = false)
-                    }
-                    notifyItemChanged(oldPos)
-                }
-                if (clickedPos != RecyclerView.NO_POSITION) {
-                    val curRow = items[clickedPos] as? PlayerListRow.PlayerOption
-                    if (curRow != null) {
-                        items[clickedPos] = curRow.copy(isSelected = true)
-                    }
-                    notifyItemChanged(clickedPos)
+                if (isLayoutLocked()) {
+                    attachedRecyclerView?.let { scheduleDeferredRebuild(it) }
                 } else {
-                    notifyDataSetChanged()
+                    if (oldPos in items.indices && oldPos != clickedPos) {
+                        val prevRow = items[oldPos] as? PlayerListRow.PlayerOption
+                        if (prevRow != null) {
+                            items[oldPos] = prevRow.copy(isSelected = false)
+                        }
+                        runCatching { notifyItemChanged(oldPos) }
+                            .onFailure { attachedRecyclerView?.let { scheduleDeferredRebuild(it) } }
+                    }
+                    if (clickedPos in items.indices) {
+                        val curRow = items[clickedPos] as? PlayerListRow.PlayerOption
+                        if (curRow != null) {
+                            items[clickedPos] = curRow.copy(isSelected = true)
+                        }
+                        runCatching { notifyItemChanged(clickedPos) }
+                            .onFailure { attachedRecyclerView?.let { scheduleDeferredRebuild(it) } }
+                    } else {
+                        runCatching { notifyDataSetChanged() }
+                            .onFailure { attachedRecyclerView?.let { scheduleDeferredRebuild(it) } }
+                    }
                 }
                 if (!itemView.isInTouchMode) {
                     itemView.requestFocus()

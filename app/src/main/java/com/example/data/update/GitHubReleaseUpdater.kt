@@ -240,7 +240,8 @@ object GitHubReleaseUpdater {
     ): AppUpdateInfo? {
         val array = runCatching { org.json.JSONArray(json) }.getOrNull() ?: return null
         var bestUpdate: AppUpdateInfo? = null
-        for (i in 0 until array.length()) {
+        val maxEntries = minOf(array.length(), 50)
+        for (i in 0 until maxEntries) {
             val rel = array.optJSONObject(i) ?: continue
             if (rel.optBoolean("draft", false)) continue
             val tag = rel.optString("tag_name", "").trim()

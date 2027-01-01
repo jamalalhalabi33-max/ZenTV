@@ -680,7 +680,42 @@ class StalkerController(
         adapter.setImageHeaders(headers)
     }
 
+    private var deferredPosterPreloadGen: Int = -1
+    private val deferredPosterPreloadRunnable = Runnable {
+        if (deferredPosterPreloadGen == loadGeneration &&
+            !activity.isFinishing &&
+            !activity.isDestroyed &&
+            rvStalker.isAttachedToWindow
+        ) {
+            resetAndTriggerInitialPosterPreload()
+        }
+    }
+
+    fun preWarmFavoriteViewHolders() {
+        if (activity.isFinishing || activity.isDestroyed) return
+        val pool = rvStalker.recycledViewPool
+        val favTarget = if (isLowRamDevice) 4 else 6
+        val posterTarget = if (isLowRamDevice) 4 else 6
+        runCatching {
+            val missingFav = (favTarget - pool.getRecycledViewCount(StalkerBrowseAdapter.VIEW_TYPE_FAV_CHANNEL)).coerceAtLeast(0)
+            repeat(missingFav) {
+                pool.putRecycledView(adapter.createViewHolder(rvStalker, StalkerBrowseAdapter.VIEW_TYPE_FAV_CHANNEL))
+            }
+            val missingPoster = (posterTarget - pool.getRecycledViewCount(StalkerBrowseAdapter.VIEW_TYPE_MEDIA_POSTER)).coerceAtLeast(0)
+            repeat(missingPoster) {
+                pool.putRecycledView(adapter.createViewHolder(rvStalker, StalkerBrowseAdapter.VIEW_TYPE_MEDIA_POSTER))
+            }
+        }
+    }
+
+    private fun scheduleDeferredPosterPreload(expectedGen: Int) {
+        rvStalker.removeCallbacks(deferredPosterPreloadRunnable)
+        deferredPosterPreloadGen = expectedGen
+        rvStalker.postDelayed(deferredPosterPreloadRunnable, 260L)
+    }
+
     private fun resetAndTriggerInitialPosterPreload() {
+        rvStalker.removeCallbacks(deferredPosterPreloadRunnable)
         preloadedFrontierItemIdx = -1
         if (level >= 3 && activeMediaType != StalkerMediaType.ITV) {
             val lastVisible = (rvStalker.layoutManager as? GridLayoutManager)
@@ -4093,6 +4128,10 @@ class StalkerController(
             } else if (pendingDrillForward == null) {
                 pendingDrillForward = true
             }
+            val isDrillOpen = pendingDrillForward != null
+            if (isDrillOpen) {
+                rvStalker.alpha = 0f
+            }
             adapter.submitList(cached.map { StalkerListItem.MediaRow(it) }) {
                 if (expectedGen == loadGeneration &&
                     !activity.isFinishing &&
@@ -4110,7 +4149,11 @@ class StalkerController(
                     if (focusGrid || restoreId != null || restoreScrollPos >= 0) {
                         rvStalker.scrollToPosition(targetPos)
                         consumeDrillAnimation()
-                        resetAndTriggerInitialPosterPreload()
+                        if (isDrillOpen) {
+                            scheduleDeferredPosterPreload(expectedGen)
+                        } else {
+                            resetAndTriggerInitialPosterPreload()
+                        }
                         rvStalker.post {
                             if (expectedGen == loadGeneration &&
                                 !activity.isFinishing &&
@@ -4125,7 +4168,11 @@ class StalkerController(
                         }
                     } else {
                         consumeDrillAnimation()
-                        resetAndTriggerInitialPosterPreload()
+                        if (isDrillOpen) {
+                            scheduleDeferredPosterPreload(expectedGen)
+                        } else {
+                            resetAndTriggerInitialPosterPreload()
+                        }
                         onContentFocusReady?.invoke()
                     }
                 } else {
