@@ -72,7 +72,7 @@ object M3uParser {
         ) -> Unit
     ): Int {
         val groupPool = HashMap<String, String>(128)
-        val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 256 * 1024)
+        val reader = BufferedReader(InputStreamReader(inputStream, Charsets.UTF_8), 512 * 1024)
         val scratch = ExtInfScratch()
         val idBuilder = StringBuilder(playlistId.length + 24)
         val idPrefix = "${playlistId}_"
@@ -179,12 +179,15 @@ object M3uParser {
                 val prevValid = i == 0 || prev <= ' ' || prev == ',' || prev == ':' || prev == '"' || prev == '\''
 
                 if (prevValid) {
-                    val attrLen = when {
-                        matchAttr(extInf, i, "tvg-logo") -> 8
-                        matchAttr(extInf, i, "tvg_logo") -> 8
-                        matchAttr(extInf, i, "logo") -> 4
-                        matchAttr(extInf, i, "group-title") -> 11
-                        matchAttr(extInf, i, "tvg-name") -> 8
+                    val attrLen = when (c) {
+                        't', 'T' -> when {
+                            matchAttr(extInf, i, "tvg-logo") -> 8
+                            matchAttr(extInf, i, "tvg_logo") -> 8
+                            matchAttr(extInf, i, "tvg-name") -> 8
+                            else -> 0
+                        }
+                        'l', 'L' -> if (matchAttr(extInf, i, "logo")) 4 else 0
+                        'g', 'G' -> if (matchAttr(extInf, i, "group-title")) 11 else 0
                         else -> 0
                     }
 
@@ -260,16 +263,19 @@ object M3uParser {
         if (raw == null) return null
         val trimmed = trimFast(raw)
         if (trimmed.isEmpty()) return null
+        val first = trimmed[0]
         return when {
-            trimmed.startsWith("http://", ignoreCase = true) ||
-                trimmed.startsWith("https://", ignoreCase = true) -> {
+            (first == 'h' || first == 'H') && (
+                trimmed.startsWith("http://", ignoreCase = true) ||
+                    trimmed.startsWith("https://", ignoreCase = true)
+                ) -> {
                 if (trimmed.indexOf(' ') >= 0) trimmed.replace(" ", "%20") else trimmed
             }
-            trimmed.startsWith("//") -> {
+            first == '/' && trimmed.startsWith("//") -> {
                 val safe = if (trimmed.indexOf(' ') >= 0) trimmed.replace(" ", "%20") else trimmed
                 "https:$safe"
             }
-            trimmed.startsWith("data:image/", ignoreCase = true) -> trimmed
+            (first == 'd' || first == 'D') && trimmed.startsWith("data:image/", ignoreCase = true) -> trimmed
             else -> null
         }
     }

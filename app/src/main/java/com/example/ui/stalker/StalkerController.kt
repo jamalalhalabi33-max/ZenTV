@@ -997,20 +997,20 @@ class StalkerController(
                     stbModel = hs.stbModel,
                     expirationDate = hs.expirationDate
                 )
-                withContext(Dispatchers.IO) {
+                val savedPortal = withContext(Dispatchers.IO) {
                     db.insertStalkerPortal(verified)
                 }
                 cachedPortals = null
-                cachedPortalsById[verified.id] = verified
+                cachedPortalsById[savedPortal.id] = savedPortal
                 progressLoading.visibility = View.GONE
                 returnToFavoritesOnBack = false
                 if (unifiedHomeMode) {
-                    onPortalsChanged?.invoke(verified.id)
+                    onPortalsChanged?.invoke(savedPortal.id)
                 } else {
                     loadPortals(focusGrid = true)
                 }
                 // Warm expiration date and all 3 section category lists right after saving
-                prefetchPortalCategoriesAndExpiration(verified)
+                prefetchPortalCategoriesAndExpiration(savedPortal)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 progressLoading.visibility = View.GONE
@@ -1022,12 +1022,12 @@ class StalkerController(
                     .setPositiveButton("Save Anyway") { d, _ ->
                         d.dismiss()
                         activity.lifecycleScope.launch {
-                            withContext(Dispatchers.IO) { db.insertStalkerPortal(tempPortal) }
+                            val savedPortal = withContext(Dispatchers.IO) { db.insertStalkerPortal(tempPortal) }
                             cachedPortals = null
-                            cachedPortalsById[tempPortal.id] = tempPortal
+                            cachedPortalsById[savedPortal.id] = savedPortal
                             returnToFavoritesOnBack = false
                             if (unifiedHomeMode) {
-                                onPortalsChanged?.invoke(tempPortal.id)
+                                onPortalsChanged?.invoke(savedPortal.id)
                             } else {
                                 loadPortals(focusGrid = true)
                             }
@@ -4941,13 +4941,23 @@ class StalkerController(
             currentName = portal.name
         ) { newName ->
             activity.lifecycleScope.launch {
-                withContext(Dispatchers.IO) { db.renameStalkerPortal(portal.id, newName) }
+                val finalName = withContext(Dispatchers.IO) { db.renameStalkerPortal(portal.id, newName) }
                 invalidateMemoryCaches(portalId = portal.id)
                 onFavoritesDirty()
                 if (unifiedHomeMode) {
                     onPortalsChanged?.invoke(portal.id)
                 } else {
                     loadPortals(focusGrid = true, restorePortalId = portal.id)
+                }
+                if (finalName.isNotBlank() && finalName != newName.trim()) {
+                    com.example.ui.util.ZenToast.show(
+                        activity,
+                        com.example.ui.util.ArabicTypography.formatLatin(
+                            activity,
+                            R.string.source_renamed_unique_toast,
+                            finalName
+                        )
+                    )
                 }
             }
         }

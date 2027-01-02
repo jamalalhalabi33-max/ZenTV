@@ -33,6 +33,7 @@ object ExternalMediaIntentHelper {
     )
 
     private val PLAYLIST_EXTENSIONS = setOf("m3u", "m3u8")
+    private val ZEN_EXTENSIONS = setOf("zen")
 
     private val PLAYLIST_MIME_TYPES = setOf(
         "audio/x-mpegurl",
@@ -121,15 +122,37 @@ object ExternalMediaIntentHelper {
         val cleaned = name?.trim().orEmpty()
         if (cleaned.isEmpty()) return "Imported Playlist"
         val stripped = cleaned
-            .replace(Regex("""\.(m3u8|m3u|pls)$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\.(m3u8|m3u|pls|zen)$""", RegexOption.IGNORE_CASE), "")
             .trim()
         return stripped.ifEmpty { "Imported Playlist" }
+    }
+
+    fun stripZenExtension(name: String?): String {
+        val cleaned = name?.trim().orEmpty()
+        if (cleaned.isEmpty()) return "Zen Import"
+        val stripped = cleaned
+            .replace(Regex("""\.zen$""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        return stripped.ifEmpty { "Zen Import" }
     }
 
     fun stripVideoTitle(name: String?): String {
         val cleaned = name?.trim().orEmpty()
         if (cleaned.isEmpty()) return ""
         return cleaned.substringBefore('?').trim()
+    }
+
+    fun isZenFileCandidate(
+        uri: Uri,
+        intentMimeType: String? = null,
+        displayName: String? = null
+    ): Boolean {
+        val ext = extractExtension(displayName)
+            ?: extractExtension(uri.lastPathSegment)
+            ?: extractExtension(uri.toString())
+        if (ext != null && ext in ZEN_EXTENSIONS) return true
+        val mime = intentMimeType?.substringBefore(';')?.trim()?.lowercase(Locale.US).orEmpty()
+        return mime == "application/x-zen" || mime == "application/vnd.zentv.zen"
     }
 
     fun isLikelyPlaylistCandidate(

@@ -9,6 +9,7 @@ import com.example.data.model.CategorySummary
 import com.example.data.model.Channel
 import com.example.data.model.FavoriteCategory
 import com.example.data.model.Playlist
+import com.example.data.model.SourceNameResolver
 import com.example.data.search.SearchMatcher
 import com.example.data.stalker.StalkerFavorite
 import com.example.data.stalker.StalkerItemKind
@@ -469,6 +470,55 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
     }
 
     /**
+     * Collects all existing playlist and Stalker portal names (lowercased, trimmed) so new/renamed
+     * sources never share duplicate names.
+     */
+    fun getAllSourceNamesLower(
+        excludePlaylistId: String? = null,
+        excludePortalId: String? = null
+    ): MutableSet<String> {
+        ensureLegacyChannelsMigrated()
+        val names = HashSet<String>(64)
+        val db = readableDatabase
+        val playlistQuery = if (excludePlaylistId != null) {
+            db.rawQuery("SELECT $COL_P_NAME FROM $TABLE_PLAYLISTS WHERE $COL_P_ID != ?", arrayOf(excludePlaylistId))
+        } else {
+            db.rawQuery("SELECT $COL_P_NAME FROM $TABLE_PLAYLISTS", null)
+        }
+        playlistQuery.use { c ->
+            while (c.moveToNext()) {
+                val n = c.getString(0)
+                if (!n.isNullOrBlank()) names.add(SourceNameResolver.normalizeKey(n))
+            }
+        }
+        val portalQuery = if (excludePortalId != null) {
+            db.rawQuery("SELECT name FROM $TABLE_STALKER_PORTALS WHERE id != ?", arrayOf(excludePortalId))
+        } else {
+            db.rawQuery("SELECT name FROM $TABLE_STALKER_PORTALS", null)
+        }
+        portalQuery.use { c ->
+            while (c.moveToNext()) {
+                val n = c.getString(0)
+                if (!n.isNullOrBlank()) names.add(SourceNameResolver.normalizeKey(n))
+            }
+        }
+        return names
+    }
+
+    fun resolveUniqueSourceName(
+        desiredName: String,
+        excludePlaylistId: String? = null,
+        excludePortalId: String? = null,
+        fallback: String = "Source"
+    ): String {
+        val existing = getAllSourceNamesLower(
+            excludePlaylistId = excludePlaylistId,
+            excludePortalId = excludePortalId
+        )
+        return SourceNameResolver.resolveUniqueName(desiredName, existing, fallback)
+    }
+
+    /**
      * Streams an M3U InputStream directly into App-Cache SQLite (`cacheDir/zentv_playlist_cache.db`)
      * without caching any channel logos, and registers the playlist in `zentv.db`.
      */
@@ -477,23 +527,33 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         name: String,
         sourceType: String,
         sourcePath: String,
-        inputStream: InputStream
+        inputStream: InputStream,
+        alreadyUniqueName: Boolean = false
     ): Playlist {
         ensureLegacyChannelsMigrated()
+        val finalName = if (alreadyUniqueName) {
+            name.trim().ifEmpty { "Playlist" }
+        } else {
+            resolveUniqueSourceName(
+                desiredName = name,
+                excludePlaylistId = playlistId,
+                fallback = "Playlist"
+            )
+        }
         val createdAt = System.currentTimeMillis()
         val db = writableDatabase
         val existingFavIds = getFavoriteChannelIdsLocked(db)
 
         val totalInserted = playlistCache.cachePlaylistStreaming(
             playlistId = playlistId,
-            playlistName = name,
+            playlistName = finalName,
             inputStream = inputStream,
             existingFavoriteIds = existingFavIds
         )
 
         val cv = ContentValues().apply {
             put(COL_P_ID, playlistId)
-            put(COL_P_NAME, name)
+            put(COL_P_NAME, finalName)
             put(COL_P_SOURCE_TYPE, sourceType)
             put(COL_P_SOURCE_PATH, sourcePath)
             put(COL_P_CHANNEL_COUNT, totalInserted)
@@ -503,7 +563,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
         return Playlist(
             id = playlistId,
-            name = name,
+            name = finalName,
             sourceType = sourceType,
             sourcePath = sourcePath,
             channelCount = totalInserted,
@@ -513,21 +573,31 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     fun insertPlaylist(playlist: Playlist, channels: List<Channel>) {
         ensureLegacyChannelsMigrated()
+        val finalName = resolveUniqueSourceName(
+            desiredName = playlist.name,
+            excludePlaylistId = playlist.id,
+            fallback = "Playlist"
+        )
+        val normalizedChannels = if (finalName == playlist.name) {
+            channels
+        } else {
+            channels.map { it.copy(playlistName = finalName) }
+        }
         val db = writableDatabase
         db.beginTransactionNonExclusive()
         try {
             val cv = ContentValues().apply {
                 put(COL_P_ID, playlist.id)
-                put(COL_P_NAME, playlist.name)
+                put(COL_P_NAME, finalName)
                 put(COL_P_SOURCE_TYPE, playlist.sourceType)
                 put(COL_P_SOURCE_PATH, playlist.sourcePath)
-                put(COL_P_CHANNEL_COUNT, channels.size)
+                put(COL_P_CHANNEL_COUNT, normalizedChannels.size)
                 put(COL_P_CREATED_AT, playlist.createdAt)
             }
             db.insertWithOnConflict(TABLE_PLAYLISTS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
 
             db.delete(TABLE_FAVORITE_CHANNELS, "$COL_C_PLAYLIST_ID = ?", arrayOf(playlist.id))
-            for ((index, ch) in channels.withIndex()) {
+            for ((index, ch) in normalizedChannels.withIndex()) {
                 if (ch.isFavorite) {
                     val order = if (ch.sortOrder > 0L) ch.sortOrder else (index + 1L)
                     insertFavoriteChannelLocked(db, ch.copy(sortOrder = order))
@@ -538,7 +608,7 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
             db.endTransaction()
         }
 
-        playlistCache.cachePlaylistChannels(playlist.id, channels)
+        playlistCache.cachePlaylistChannels(playlist.id, normalizedChannels)
     }
 
     fun getPlaylists(): List<Playlist> {
@@ -657,26 +727,32 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         return removedLogos.distinct()
     }
 
-    fun renamePlaylist(playlistId: String, newName: String) {
+    fun renamePlaylist(playlistId: String, newName: String): String {
         ensureLegacyChannelsMigrated()
         val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) return ""
+        val finalName = resolveUniqueSourceName(
+            desiredName = trimmed,
+            excludePlaylistId = playlistId,
+            fallback = "Playlist"
+        )
         val db = writableDatabase
         db.beginTransactionNonExclusive()
         try {
-            val cv = ContentValues().apply { put(COL_P_NAME, trimmed) }
+            val cv = ContentValues().apply { put(COL_P_NAME, finalName) }
             db.update(TABLE_PLAYLISTS, cv, "$COL_P_ID = ?", arrayOf(playlistId))
 
-            val cvFavCh = ContentValues().apply { put(COL_C_PLAYLIST_NAME, trimmed) }
+            val cvFavCh = ContentValues().apply { put(COL_C_PLAYLIST_NAME, finalName) }
             db.update(TABLE_FAVORITE_CHANNELS, cvFavCh, "$COL_C_PLAYLIST_ID = ?", arrayOf(playlistId))
 
-            val cvFc = ContentValues().apply { put(COL_FC_PLAYLIST_NAME, trimmed) }
+            val cvFc = ContentValues().apply { put(COL_FC_PLAYLIST_NAME, finalName) }
             db.update(TABLE_FAVORITE_CATEGORIES, cvFc, "$COL_FC_PLAYLIST_ID = ?", arrayOf(playlistId))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
-        playlistCache.renamePlaylistInCache(playlistId, trimmed)
+        playlistCache.renamePlaylistInCache(playlistId, finalName)
+        return finalName
     }
 
     fun hasCachedPlaylist(playlistId: String): Boolean {
@@ -1159,22 +1235,33 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
     // STALKER PORTALS & STALKER FAVORITES
     // ==========================================
 
-    fun insertStalkerPortal(portal: StalkerPortal) {
+    fun insertStalkerPortal(portal: StalkerPortal, alreadyUniqueName: Boolean = false): StalkerPortal {
+        val finalName = if (alreadyUniqueName) {
+            portal.name.trim().ifEmpty { "Stalker Portal" }
+        } else {
+            resolveUniqueSourceName(
+                desiredName = portal.name,
+                excludePortalId = portal.id,
+                fallback = "Stalker Portal"
+            )
+        }
+        val finalPortal = if (finalName == portal.name) portal else portal.copy(name = finalName)
         val db = writableDatabase
         val cv = ContentValues().apply {
-            put("id", portal.id)
-            put("name", portal.name)
-            put("portal_url", portal.portalUrl)
-            if (portal.endpointUrl != null) put("endpoint_url", portal.endpointUrl) else putNull("endpoint_url")
-            put("mac_address", portal.macAddress)
-            put("serial_number", portal.serialNumber)
-            put("device_id", portal.deviceId)
-            if (portal.lastToken != null) put("last_token", portal.lastToken) else putNull("last_token")
-            put("created_at", portal.createdAt)
-            put("stb_model", com.example.data.stalker.StbDeviceProfile.resolve(portal.stbModel).model)
-            if (!portal.expirationDate.isNullOrBlank()) put("expiration_date", portal.expirationDate) else putNull("expiration_date")
+            put("id", finalPortal.id)
+            put("name", finalPortal.name)
+            put("portal_url", finalPortal.portalUrl)
+            if (finalPortal.endpointUrl != null) put("endpoint_url", finalPortal.endpointUrl) else putNull("endpoint_url")
+            put("mac_address", finalPortal.macAddress)
+            put("serial_number", finalPortal.serialNumber)
+            put("device_id", finalPortal.deviceId)
+            if (finalPortal.lastToken != null) put("last_token", finalPortal.lastToken) else putNull("last_token")
+            put("created_at", finalPortal.createdAt)
+            put("stb_model", com.example.data.stalker.StbDeviceProfile.resolve(finalPortal.stbModel).model)
+            if (!finalPortal.expirationDate.isNullOrBlank()) put("expiration_date", finalPortal.expirationDate) else putNull("expiration_date")
         }
         db.insertWithOnConflict(TABLE_STALKER_PORTALS, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        return finalPortal
     }
 
     fun updateStalkerPortalSession(
@@ -1212,20 +1299,26 @@ class ZenDatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.update(TABLE_STALKER_PORTALS, cv, "id = ?", arrayOf(portalId))
     }
 
-    fun renameStalkerPortal(portalId: String, newName: String) {
+    fun renameStalkerPortal(portalId: String, newName: String): String {
         val trimmed = newName.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty()) return ""
+        val finalName = resolveUniqueSourceName(
+            desiredName = trimmed,
+            excludePortalId = portalId,
+            fallback = "Stalker Portal"
+        )
         val db = writableDatabase
         db.beginTransactionNonExclusive()
         try {
-            val cv = ContentValues().apply { put("name", trimmed) }
+            val cv = ContentValues().apply { put("name", finalName) }
             db.update(TABLE_STALKER_PORTALS, cv, "id = ?", arrayOf(portalId))
-            val cvFav = ContentValues().apply { put("portal_name", trimmed) }
+            val cvFav = ContentValues().apply { put("portal_name", finalName) }
             db.update(TABLE_STALKER_FAVORITES, cvFav, "portal_id = ?", arrayOf(portalId))
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
+        return finalName
     }
 
     fun updateStalkerPortalUrl(portalId: String, newPortalUrl: String): Boolean {

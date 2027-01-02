@@ -117,9 +117,14 @@
                 <data android:pathPattern=".*\\..*\\..*\\.m3u8" />
                 <data android:pathPattern=".*\\.M3U8" />
                 <data android:pathPattern=".*\\..*\\.M3U8" />
+                <data android:pathPattern=".*\\.zen" />
+                <data android:pathPattern=".*\\..*\\.zen" />
+                <data android:pathPattern=".*\\..*\\..*\\.zen" />
+                <data android:pathPattern=".*\\.ZEN" />
+                <data android:pathPattern=".*\\..*\\.ZEN" />
             </intent-filter>
 
-            <!-- Open .m3u / .m3u8 file URIs without explicit MIME type -->
+            <!-- Open .m3u / .m3u8 / .zen file URIs without explicit MIME type -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -137,6 +142,11 @@
                 <data android:pathPattern=".*\\..*\\..*\\.m3u8" />
                 <data android:pathPattern=".*\\.M3U8" />
                 <data android:pathPattern=".*\\..*\\.M3U8" />
+                <data android:pathPattern=".*\\.zen" />
+                <data android:pathPattern=".*\\..*\\.zen" />
+                <data android:pathPattern=".*\\..*\\..*\\.zen" />
+                <data android:pathPattern=".*\\.ZEN" />
+                <data android:pathPattern=".*\\..*\\.ZEN" />
             </intent-filter>
         </activity>
 

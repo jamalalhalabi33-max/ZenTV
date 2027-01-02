@@ -18,7 +18,8 @@
     <string name="add_source_title">Add Source</string>
     <string name="add_source_subtitle">Pick a playlist file, link, or portal.</string>
     <string name="add_source_m3u_title">M3U Playlist</string>
-    <string name="add_source_m3u_sub">Paste a link or choose an .m3u / .m3u8 file</string>
+    <string name="add_source_m3u_sub">Paste a link or choose an .m3u / .m3u8 / .zen file</string>
+    <string name="add_playlist_browse_label">Browse (.m3u / .zen)</string>
     <string name="add_source_stalker_title">Stalker Portal</string>
     <string name="add_source_stalker_sub">Portal address and MAC</string>
     <string name="empty_home_title">No sources yet</string>
@@ -173,4 +174,14 @@
     <string name="player_server_button_label">Server</string>
     <string name="player_server_menu_title">beIN SPORTS %1$d</string>
     <string name="player_server_failed_toast">Server didn\'t respond</string>
+    <string name="zen_import_title">Importing .zen</string>
+    <string name="zen_import_parsing">Reading accounts…</string>
+    <string name="zen_import_progress">%1$d / %2$d</string>
+    <string name="zen_import_counts">%1$d M3U · %2$d Stalker · %3$d skipped</string>
+    <string name="zen_import_done_toast">Added %1$d M3U and %2$d Stalker</string>
+    <string name="zen_import_done_skipped_toast">Added %1$d M3U, %2$d Stalker (%3$d skipped)</string>
+    <string name="zen_import_cancelled_toast">Import stopped (%1$d M3U, %2$d Stalker added)</string>
+    <string name="zen_import_empty_toast">No valid accounts found in this .zen file</string>
+    <string name="zen_import_failed_toast">Couldn\'t read this .zen file</string>
+    <string name="source_renamed_unique_toast">Saved as %1$s</string>
 </resources>

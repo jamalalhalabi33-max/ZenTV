@@ -2,7 +2,6 @@ package com.example.ui.dialog
 
 import android.app.Dialog
 import android.content.Context
-import android.net.Uri
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
@@ -103,12 +102,7 @@ class AddPlaylistDialog(
             }
 
             val name = etName.text.toString().trim().ifEmpty {
-                try {
-                    val uri = Uri.parse(url)
-                    uri.lastPathSegment?.removeSuffix(".m3u")?.removeSuffix(".m3u8")?.ifEmpty { "Playlist" } ?: "Playlist"
-                } catch (_: Exception) {
-                    "Playlist"
-                }
+                com.example.data.model.SourceNameResolver.deriveDefaultPlaylistName(url, fallback = "Playlist")
             }
 
             dismissing = true

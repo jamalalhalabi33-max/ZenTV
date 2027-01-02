@@ -37,7 +37,7 @@ class FilePickerDialog(
         fun isPlaylistFile(file: File): Boolean {
             if (file.isDirectory) return false
             val nameLower = file.name.lowercase(Locale.ROOT)
-            return nameLower.endsWith(".m3u") || nameLower.endsWith(".m3u8")
+            return nameLower.endsWith(".m3u") || nameLower.endsWith(".m3u8") || nameLower.endsWith(".zen")
         }
 
         fun sortEntries(entries: List<File>): List<File> {

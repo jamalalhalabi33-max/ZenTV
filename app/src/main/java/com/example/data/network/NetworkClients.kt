@@ -230,8 +230,30 @@ object NetworkClients {
 
     val downloadClient: OkHttpClient by lazy {
         baseClient.newBuilder()
-            .connectTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(25, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    // Dedicated high-throughput client for bulk .zen imports (parallel across hosts, polite per-host cap)
+    val bulkImportClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(FastDns)
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 64
+                maxRequestsPerHost = 4
+            })
+            .connectionPool(ConnectionPool(32, 30, TimeUnit.SECONDS))
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .writeTimeout(6, TimeUnit.SECONDS)
+            .callTimeout(25, TimeUnit.SECONDS)
+            .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .apply { if (BuildConfig.LOG_EDITION) addInterceptor(logErrorInterceptor(ZenLogRecorder.LogCategory.SERVER, "OkHttp/Bulk")) }
             .build()
     }
 

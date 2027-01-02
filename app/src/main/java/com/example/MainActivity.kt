@@ -6986,30 +6986,41 @@ class MainActivity : FragmentActivity() {
             currentName = playlist.name
         ) { newName ->
             lifecycleScope.launch {
-                withContext(Dispatchers.IO) {
+                val finalName = withContext(Dispatchers.IO) {
                     db.renamePlaylist(playlist.id, newName)
                 }
                 cachedPlaylists = null
                 invalidateFavoriteMemoryCaches()
                 loadPlaylists(focusGrid = true, restorePlaylistId = playlist.id)
+                if (finalName.isNotBlank() && finalName != newName.trim()) {
+                    com.example.ui.util.ZenToast.show(
+                        this@MainActivity,
+                        com.example.ui.util.ArabicTypography.formatLatin(
+                            this@MainActivity,
+                            R.string.source_renamed_unique_toast,
+                            finalName
+                        )
+                    )
+                }
             }
         }
     }
 
     // ==========================================
-    // IMPORT PLAYLIST (URL / FILE)
+    // IMPORT PLAYLIST (URL / FILE / .ZEN BULK)
     // ==========================================
     private fun importPlaylistFromUrl(
         name: String,
         url: String,
         existingPlaylistId: String? = null
     ) {
+        val cleanUrl = com.example.data.parser.ZenFileParser.sanitizeUrl(url)
         progressLoading.visibility = View.VISIBLE
         lifecycleScope.launch {
             try {
                 val playlist = withContext(Dispatchers.IO) {
                     val request = Request.Builder()
-                        .url(url)
+                        .url(cleanUrl)
                         .header("User-Agent", "ZenTV/1.0 (Android TV)")
                         .header("Connection", "keep-alive")
                         .build()
@@ -7019,12 +7030,12 @@ class MainActivity : FragmentActivity() {
                         }
                         val body = response.body ?: throw Exception("Empty response body")
                         val newId = existingPlaylistId ?: UUID.randomUUID().toString()
-                        java.io.BufferedInputStream(body.byteStream(), 256 * 1024).use { stream ->
+                        java.io.BufferedInputStream(body.byteStream(), 512 * 1024).use { stream ->
                             db.insertPlaylistStreaming(
                                 playlistId = newId,
                                 name = name,
                                 sourceType = "URL",
-                                sourcePath = url,
+                                sourcePath = cleanUrl,
                                 inputStream = stream
                             )
                         }
@@ -7047,12 +7058,16 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun importPlaylistFromFile(name: String, file: File, autoOpen: Boolean) {
+        if (com.example.data.parser.ZenFileParser.isZenFileName(file.name)) {
+            importZenFile(file)
+            return
+        }
         progressLoading.visibility = View.VISIBLE
         lifecycleScope.launch {
             try {
                 val playlist = withContext(Dispatchers.IO) {
                     val newId = UUID.randomUUID().toString()
-                    FileInputStream(file).use { stream ->
+                    java.io.BufferedInputStream(FileInputStream(file), 512 * 1024).use { stream ->
                         db.insertPlaylistStreaming(
                             playlistId = newId,
                             name = name,
@@ -7077,11 +7092,221 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun importZenFile(file: File) {
+        progressLoading.visibility = View.VISIBLE
+        lifecycleScope.launch {
+            val parseResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    FileInputStream(file).use { stream ->
+                        com.example.data.parser.ZenFileParser.parseStream(stream)
+                    }
+                }.getOrNull()
+            }
+            if (isFinishing || isDestroyed) return@launch
+            progressLoading.visibility = View.GONE
+            if (parseResult == null) {
+                com.example.ui.util.ZenToast.show(
+                    this@MainActivity,
+                    getString(R.string.zen_import_failed_toast),
+                    com.example.ui.util.ZenToast.LENGTH_LONG
+                )
+                return@launch
+            }
+            runZenBulkImport(parseResult)
+        }
+    }
+
+    private fun importZenFromUrl(url: String) {
+        val cleanUrl = com.example.data.parser.ZenFileParser.sanitizeUrl(url)
+        progressLoading.visibility = View.VISIBLE
+        lifecycleScope.launch {
+            val parseResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val request = Request.Builder()
+                        .url(cleanUrl)
+                        .header("User-Agent", "ZenTV/1.0 (Android TV)")
+                        .header("Connection", "keep-alive")
+                        .build()
+                    com.example.data.network.NetworkClients.bulkImportClient.newCall(request).execute().use { resp ->
+                        if (!resp.isSuccessful) return@runCatching null
+                        val body = resp.body ?: return@runCatching null
+                        body.byteStream().use { stream ->
+                            com.example.data.parser.ZenFileParser.parseStream(stream)
+                        }
+                    }
+                }.getOrNull()
+            }
+            if (isFinishing || isDestroyed) return@launch
+            progressLoading.visibility = View.GONE
+            if (parseResult == null) {
+                com.example.ui.util.ZenToast.show(
+                    this@MainActivity,
+                    getString(R.string.zen_import_failed_toast),
+                    com.example.ui.util.ZenToast.LENGTH_LONG
+                )
+                return@launch
+            }
+            runZenBulkImport(parseResult)
+        }
+    }
+
+    private fun runZenBulkImport(parseResult: com.example.data.parser.ZenParseResult) {
+        if (isFinishing || isDestroyed) return
+        if (parseResult.entries.isEmpty()) {
+            com.example.ui.util.ZenToast.show(
+                this,
+                getString(R.string.zen_import_empty_toast),
+                com.example.ui.util.ZenToast.LENGTH_LONG
+            )
+            return
+        }
+
+        val total = parseResult.entries.size
+        val dialog = android.app.Dialog(this, R.style.Theme_ZenTV_Dialog)
+        val view = layoutInflater.inflate(R.layout.dialog_zen_import_progress, null)
+        dialog.setContentView(view)
+        dialog.setCancelable(false)
+        dialog.setCanceledOnTouchOutside(false)
+
+        val tvStatus = view.findViewById<TextView>(R.id.tv_zen_import_status)
+        val pb = view.findViewById<android.widget.ProgressBar>(R.id.pb_zen_import)
+        val tvCounts = view.findViewById<TextView>(R.id.tv_zen_import_counts)
+        val tvProgress = view.findViewById<TextView>(R.id.tv_zen_import_progress)
+        val btnCancel = view.findViewById<android.widget.Button>(R.id.btn_zen_import_cancel)
+
+        pb.max = total
+        pb.progress = 0
+        tvProgress.text = com.example.ui.util.ArabicTypography.formatLatin(
+            this,
+            R.string.zen_import_progress,
+            0,
+            total
+        )
+        tvCounts.text = com.example.ui.util.ArabicTypography.formatLatin(
+            this,
+            R.string.zen_import_counts,
+            0,
+            0,
+            0
+        )
+
+        FocusUtils.applyFocusHighlight(btnCancel, scale = 1.0f, elevationDp = 0f)
+        FocusUtils.applyPressFeedback(btnCancel, pressScale = 0.96f)
+        FocusUtils.applyDpadPressFeedback(btnCancel, pressFactor = 0.96f)
+
+        val unregisterOrientation = com.example.ui.dialog.ZenDialogSpec.registerActiveDialog(dialog) { newConfig ->
+            dialog.window?.let { win ->
+                val spec = com.example.ui.dialog.ZenDialogSpec.of(this, newConfig)
+                val targetW = com.example.ui.dialog.ZenDialogSpec.computeDialogWidthPx(this, minOf(spec.maxWidthDp, 460f), newConfig)
+                win.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT)
+            }
+        }
+        dialog.setOnDismissListener { unregisterOrientation() }
+
+        dialog.show()
+        com.example.ui.util.ZenMotion.applyDialogEntrance(dialog)
+        dialog.window?.let { win ->
+            val spec = com.example.ui.dialog.ZenDialogSpec.of(this)
+            val targetW = com.example.ui.dialog.ZenDialogSpec.computeDialogWidthPx(this, minOf(spec.maxWidthDp, 460f))
+            win.setLayout(targetW, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        btnCancel.post { btnCancel.requestFocus() }
+
+        val lastUiUpdateMs = java.util.concurrent.atomic.AtomicLong(0L)
+        var importJob: kotlinx.coroutines.Job? = null
+        btnCancel.setOnClickListener {
+            btnCancel.isEnabled = false
+            importJob?.cancel()
+        }
+
+        importJob = lifecycleScope.launch {
+            val summary = try {
+                com.example.data.importer.ZenBulkImporter.importAll(
+                    parseResult = parseResult,
+                    db = db,
+                    cacheDir = cacheDir,
+                    isLowRamDevice = isLowRamDevice,
+                    onProgress = { progress ->
+                        val now = android.os.SystemClock.uptimeMillis()
+                        val prev = lastUiUpdateMs.get()
+                        if (progress.completed >= progress.total || now - prev >= 100L) {
+                            if (lastUiUpdateMs.compareAndSet(prev, now)) {
+                                runOnUiThread {
+                                    if (!dialog.isShowing || isFinishing || isDestroyed) return@runOnUiThread
+                                    pb.progress = progress.completed
+                                    tvStatus.text = progress.activeLabel
+                                    tvProgress.text = com.example.ui.util.ArabicTypography.formatLatin(
+                                        this@MainActivity,
+                                        R.string.zen_import_progress,
+                                        progress.completed,
+                                        progress.total
+                                    )
+                                    tvCounts.text = com.example.ui.util.ArabicTypography.formatLatin(
+                                        this@MainActivity,
+                                        R.string.zen_import_counts,
+                                        progress.addedM3u,
+                                        progress.addedStalker,
+                                        progress.skipped
+                                    )
+                                }
+                            }
+                        }
+                    }
+                )
+            } finally {
+                if (!isFinishing && !isDestroyed && dialog.isShowing) {
+                    runCatching { dialog.dismiss() }
+                }
+            }
+
+            if (isFinishing || isDestroyed) return@launch
+            cachedPlaylists = null
+            cachedPortals = null
+            if (::stalkerController.isInitialized) {
+                stalkerController.invalidateMemoryCaches()
+            }
+            if (currentTab != TAB_HOME) {
+                selectTab(TAB_HOME, focusTarget = true, animateTabSlide = false)
+            }
+            loadPlaylists(focusGrid = true)
+
+            val toastMsg = when {
+                summary.cancelled -> com.example.ui.util.ArabicTypography.formatLatin(
+                    this@MainActivity,
+                    R.string.zen_import_cancelled_toast,
+                    summary.addedM3u,
+                    summary.addedStalker
+                )
+                summary.skipped > 0 -> com.example.ui.util.ArabicTypography.formatLatin(
+                    this@MainActivity,
+                    R.string.zen_import_done_skipped_toast,
+                    summary.addedM3u,
+                    summary.addedStalker,
+                    summary.skipped
+                )
+                else -> com.example.ui.util.ArabicTypography.formatLatin(
+                    this@MainActivity,
+                    R.string.zen_import_done_toast,
+                    summary.addedM3u,
+                    summary.addedStalker
+                )
+            }
+            com.example.ui.util.ZenToast.show(
+                this@MainActivity,
+                toastMsg,
+                com.example.ui.util.ZenToast.LENGTH_LONG
+            )
+        }
+    }
+
     private sealed class ExternalImportResult {
         data class Imported(val playlist: Playlist) : ExternalImportResult()
+        data class ZenParsed(val parseResult: com.example.data.parser.ZenParseResult) : ExternalImportResult()
         data class ForwardToPlayer(val displayName: String?) : ExternalImportResult()
         data object Empty : ExternalImportResult()
+        data object ZenEmpty : ExternalImportResult()
         data object ReadFailed : ExternalImportResult()
+        data object ZenReadFailed : ExternalImportResult()
     }
 
     private fun handleIncomingExternalIntent(incomingIntent: Intent) {
@@ -7097,8 +7322,10 @@ class MainActivity : FragmentActivity() {
 
         if (scheme == "http" || scheme == "https") {
             val ext = com.example.player.ExternalMediaIntentHelper.extractExtension(uri.toString())
-            if (forceImport || ext == "m3u") {
-                val name = com.example.player.ExternalMediaIntentHelper.stripPlaylistExtension(uri.lastPathSegment)
+            if (com.example.player.ExternalMediaIntentHelper.isZenFileCandidate(uri, rawMime)) {
+                importZenFromUrl(uri.toString())
+            } else if (forceImport || ext == "m3u") {
+                val name = com.example.data.model.SourceNameResolver.deriveDefaultPlaylistName(uri.toString())
                 importPlaylistFromUrl(name, uri.toString())
             } else {
                 val playIntent = Intent(this, PlayerActivity::class.java).apply {
@@ -7118,14 +7345,17 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 val displayName = com.example.player.ExternalMediaIntentHelper.resolveDisplayName(this@MainActivity, uri)
+                val isZen = com.example.player.ExternalMediaIntentHelper.isZenFileCandidate(uri, rawMime, displayName) ||
+                    com.example.data.parser.ZenFileParser.isZenFileName(displayName)
                 val playlistName = com.example.player.ExternalMediaIntentHelper.stripPlaylistExtension(displayName)
-                val tempFile = File(cacheDir, "external_import_${System.nanoTime()}.m3u")
+                val tempExt = if (isZen) "zen" else "m3u"
+                val tempFile = File(cacheDir, "external_import_${System.nanoTime()}.$tempExt")
                 try {
                     val input = com.example.player.ExternalMediaIntentHelper.openUriInputStream(this@MainActivity, uri)
-                        ?: return@withContext ExternalImportResult.ReadFailed
+                        ?: return@withContext if (isZen) ExternalImportResult.ZenReadFailed else ExternalImportResult.ReadFailed
                     input.use { src ->
-                        java.io.FileOutputStream(tempFile).use { dst ->
-                            val buf = ByteArray(16 * 1024)
+                        java.io.BufferedOutputStream(java.io.FileOutputStream(tempFile), 64 * 1024).use { dst ->
+                            val buf = ByteArray(64 * 1024)
                             while (true) {
                                 val read = src.read(buf)
                                 if (read <= 0) break
@@ -7136,7 +7366,18 @@ class MainActivity : FragmentActivity() {
                     }
 
                     if (!tempFile.exists() || tempFile.length() == 0L) {
-                        return@withContext ExternalImportResult.Empty
+                        return@withContext if (isZen) ExternalImportResult.ZenEmpty else ExternalImportResult.Empty
+                    }
+
+                    if (isZen) {
+                        val parsed = FileInputStream(tempFile).use { stream ->
+                            com.example.data.parser.ZenFileParser.parseStream(stream)
+                        }
+                        return@withContext if (parsed.entries.isEmpty()) {
+                            ExternalImportResult.ZenEmpty
+                        } else {
+                            ExternalImportResult.ZenParsed(parsed)
+                        }
                     }
 
                     val headBytes = ByteArray(minOf(tempFile.length(), 32L * 1024L).toInt())
@@ -7154,7 +7395,7 @@ class MainActivity : FragmentActivity() {
                     }
 
                     val newId = UUID.randomUUID().toString()
-                    val playlist = FileInputStream(tempFile).use { stream ->
+                    val playlist = java.io.BufferedInputStream(FileInputStream(tempFile), 512 * 1024).use { stream ->
                         db.insertPlaylistStreaming(
                             playlistId = newId,
                             name = playlistName,
@@ -7169,8 +7410,8 @@ class MainActivity : FragmentActivity() {
                     }
                     ExternalImportResult.Imported(playlist)
                 } catch (e: Exception) {
-                    Log.w("ZenTV", "External M3U import failed: ${e.message}")
-                    ExternalImportResult.ReadFailed
+                    Log.w("ZenTV", "External import failed: ${e.message}")
+                    if (isZen) ExternalImportResult.ZenReadFailed else ExternalImportResult.ReadFailed
                 } finally {
                     runCatching { if (tempFile.exists()) tempFile.delete() }
                 }
@@ -7179,6 +7420,23 @@ class MainActivity : FragmentActivity() {
             if (isFinishing || isDestroyed) return@launch
             progressLoading.visibility = View.GONE
             when (result) {
+                is ExternalImportResult.ZenParsed -> {
+                    runZenBulkImport(result.parseResult)
+                }
+                ExternalImportResult.ZenEmpty -> {
+                    com.example.ui.util.ZenToast.show(
+                        this@MainActivity,
+                        getString(R.string.zen_import_empty_toast),
+                        com.example.ui.util.ZenToast.LENGTH_LONG
+                    )
+                }
+                ExternalImportResult.ZenReadFailed -> {
+                    com.example.ui.util.ZenToast.show(
+                        this@MainActivity,
+                        getString(R.string.zen_import_failed_toast),
+                        com.example.ui.util.ZenToast.LENGTH_LONG
+                    )
+                }
                 is ExternalImportResult.ForwardToPlayer -> {
                     val playIntent = Intent(this@MainActivity, PlayerActivity::class.java).apply {
                         action = Intent.ACTION_VIEW
