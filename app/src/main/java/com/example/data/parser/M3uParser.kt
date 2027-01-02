@@ -103,6 +103,9 @@ object M3uParser {
                         if (grp.isNotEmpty()) currentGroupOverride = grp
                     }
                 } else {
+                    if (!isLikelyPlayableLine(line)) {
+                        continue
+                    }
                     val streamUrl = line
                     val extInf = currentExtInf
 
@@ -146,6 +149,24 @@ object M3uParser {
         }
 
         return totalCount
+    }
+
+    fun isLikelyPlayableLine(line: String): Boolean {
+        if (line.length < 3) return false
+        val first = line[0]
+        if (first == '<' || first == '{' || first == '[' || first == '}' || first == ']') return false
+        if (line.startsWith("//")) return true
+        if (first == '/') return line.length > 3 && !line.contains(' ')
+        val colonIdx = line.indexOf("://")
+        if (colonIdx in 2..12) {
+            val scheme = line.substring(0, colonIdx).lowercase()
+            return scheme == "http" || scheme == "https" || scheme == "rtsp" ||
+                scheme == "rtmp" || scheme == "rtmps" || scheme == "udp" ||
+                scheme == "rtp" || scheme == "mms" || scheme == "mmsh" ||
+                scheme == "mmst" || scheme == "file" || scheme == "content" ||
+                scheme == "hls" || scheme == "dash"
+        }
+        return false
     }
 
     fun trimFast(s: String): String {

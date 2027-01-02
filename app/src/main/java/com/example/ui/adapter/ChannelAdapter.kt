@@ -20,6 +20,12 @@ class ChannelAdapter(
     private val hideFavoriteStars: Boolean = false
 ) : ListAdapter<Channel, ChannelAdapter.ChannelViewHolder>(PagedChannelAdapter.CHANNEL_DIFF) {
 
+    companion object {
+        const val VIEW_TYPE_FAV_CHANNEL_CARD = 202
+    }
+
+    override fun getItemViewType(position: Int): Int = VIEW_TYPE_FAV_CHANNEL_CARD
+
     fun updateFavorite(position: Int, isFav: Boolean) {
         if (position in 0 until itemCount) {
             getItem(position).isFavorite = isFav

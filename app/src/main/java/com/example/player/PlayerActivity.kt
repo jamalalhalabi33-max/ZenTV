@@ -1283,37 +1283,19 @@ class PlayerActivity : AppCompatActivity() {
                         showServerFailedToast()
                         return@launch
                     }
-                    val alreadyHls = LiveHlsUrlResolver.isProbablyHlsUrl(rawUrl)
-                    val resolved = if (alreadyHls) {
-                        LiveHlsUrlResolver.ResolvedLiveTarget(
-                            url = rawUrl,
-                            isHls = true,
-                            usedFallbackTs = false,
-                            originalUrl = rawUrl
-                        )
-                    } else {
-                        val probeBudget = (deadline - android.os.SystemClock.elapsedRealtime() - 1_500L)
-                            .coerceIn(300L, 2_000L)
-                        withContext(Dispatchers.IO) {
-                            LiveHlsUrlResolver.resolveWithTsFallback(
-                                originalUrl = rawUrl,
-                                fullHlsEnabled = true,
-                                totalBudgetMs = probeBudget
-                            )
-                        }
-                    }
+                    val isDirectHls = LiveHlsUrlResolver.isProbablyHlsUrl(rawUrl)
                     if (isFinishing || isDestroyed) return@launch
                     activeProxySessionId?.let { StalkerHlsProxyManager.stopSession(it) }
                     activeProxySessionId = null
                     activeUpstreamUrl = null
                     activeStalkerContext = null
                     activeTitle = spec.displayName
-                    forceLiveM3u8Playback = true
-                    fallbackLiveTsUrl = resolved.originalUrl.takeIf { it != resolved.url }
+                    forceLiveM3u8Playback = isDirectHls
+                    fallbackLiveTsUrl = null
                     hasRenderedAnyLiveFrame = false
                     liveChannelOpenedSuccessfully = false
                     channelOpenDeadlineElapsedMs = deadline
-                    startLiveTvPlayback(Uri.parse(resolved.url), emptyMap())
+                    startLiveTvPlayback(Uri.parse(rawUrl), emptyMap())
                 } else {
                     val uiMgr = PlayerUiSettingsManager(applicationContext)
                     val tokenHandlingEnabled = uiMgr.isTokenHandlingEnabled()

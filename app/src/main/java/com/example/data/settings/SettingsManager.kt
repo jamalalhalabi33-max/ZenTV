@@ -236,8 +236,13 @@ class SettingsManager(private val context: Context) {
      */
     fun isTokenHandlingEnabled(): Boolean = prefs.getBoolean(KEY_STALKERHEK_ENABLED, true)
 
-    fun applyLiveM3u8Preference(url: String, isVod: Boolean, forceM3u8: Boolean = false): String {
-        val shouldPreferHls = forceM3u8 || isFullHlsModeEnabled()
+    fun applyLiveM3u8Preference(
+        url: String,
+        isVod: Boolean,
+        forceM3u8: Boolean = false,
+        isStalker: Boolean = true
+    ): String {
+        val shouldPreferHls = forceM3u8 || (isStalker && isFullHlsModeEnabled())
         return com.example.player.LiveHlsUrlResolver.rewriteUrlImmediate(
             url = url,
             isVod = isVod,
@@ -424,8 +429,14 @@ class SettingsManager(private val context: Context) {
     ): Intent? {
         val cleanUrl = streamUrl.replace("\r", "").replace("\n", "").trim().replace(" ", "%20")
         if (cleanUrl.isEmpty()) return null
-        val effectiveForceHls = !isVod && (forceLiveM3u8 || isFullHlsModeEnabled())
-        val effectiveUrl = applyLiveM3u8Preference(cleanUrl, isVod, forceM3u8 = effectiveForceHls)
+        val isStalkerStream = !stalkerContextJson.isNullOrBlank()
+        val effectiveForceHls = !isVod && (forceLiveM3u8 || (isStalkerStream && isFullHlsModeEnabled()))
+        val effectiveUrl = applyLiveM3u8Preference(
+            url = cleanUrl,
+            isVod = isVod,
+            forceM3u8 = effectiveForceHls,
+            isStalker = isStalkerStream
+        )
         val uri = try {
             Uri.parse(effectiveUrl)
         } catch (_: Exception) {

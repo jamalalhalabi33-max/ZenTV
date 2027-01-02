@@ -689,12 +689,11 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
         var totalInserted = 0
         val hasExisting = hasCachedChannelsLocked(db, playlistId)
         val hasAnyFavs = existingFavoriteIds.isNotEmpty()
+        try {
+            db.rawQuery("PRAGMA cache_size = -16000", null).close()
+        } catch (_: Exception) {}
         db.beginTransactionNonExclusive()
         try {
-            try {
-                db.rawQuery("PRAGMA cache_size = -16000", null).close()
-            } catch (_: Exception) {}
-
             if (hasExisting) {
                 clearPlaylistDataLocked(db, playlistId)
             } else {
@@ -705,7 +704,7 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
             }
 
             val sql = """
-                INSERT INTO $TABLE_CHANNELS (
+                INSERT OR REPLACE INTO $TABLE_CHANNELS (
                     $COL_C_ID, $COL_C_PLAYLIST_ID, $COL_C_PLAYLIST_NAME,
                     $COL_C_CHANNEL_NUMBER, $COL_C_NAME, $COL_C_LOGO_URL,
                     $COL_C_GROUP_TITLE, $COL_C_STREAM_URL, $COL_C_IS_FAVORITE
@@ -745,10 +744,12 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
             }
 
             insertCategoryCountsLocked(db, playlistId, categoryCounts)
-            db.execSQL(
-                "INSERT INTO $TABLE_CHANNELS_FTS(docid, $COL_C_NAME) SELECT rowid, $COL_C_NAME FROM $TABLE_CHANNELS WHERE $COL_C_PLAYLIST_ID = ?",
-                arrayOf(playlistId)
-            )
+            runCatching {
+                db.execSQL(
+                    "INSERT INTO $TABLE_CHANNELS_FTS(docid, $COL_C_NAME) SELECT rowid, $COL_C_NAME FROM $TABLE_CHANNELS WHERE $COL_C_PLAYLIST_ID = ?",
+                    arrayOf(playlistId)
+                )
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -855,10 +856,12 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
             searchSortOrderCache.clear()
             rankedSearchCache.clear()
         }
-        db.execSQL(
-            "DELETE FROM $TABLE_CHANNELS_FTS WHERE docid IN (SELECT rowid FROM $TABLE_CHANNELS WHERE $COL_C_PLAYLIST_ID = ?)",
-            arrayOf(playlistId)
-        )
+        runCatching {
+            db.execSQL(
+                "DELETE FROM $TABLE_CHANNELS_FTS WHERE docid IN (SELECT rowid FROM $TABLE_CHANNELS WHERE $COL_C_PLAYLIST_ID = ?)",
+                arrayOf(playlistId)
+            )
+        }
         db.delete(TABLE_CHANNELS, "$COL_C_PLAYLIST_ID = ?", arrayOf(playlistId))
         db.delete(TABLE_PLAYLIST_CATEGORIES, "$COL_PC_PLAYLIST_ID = ?", arrayOf(playlistId))
     }
@@ -869,7 +872,7 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
         channels: List<Channel>
     ) {
         val sql = """
-            INSERT INTO $TABLE_CHANNELS (
+            INSERT OR REPLACE INTO $TABLE_CHANNELS (
                 $COL_C_ID, $COL_C_PLAYLIST_ID, $COL_C_PLAYLIST_NAME,
                 $COL_C_CHANNEL_NUMBER, $COL_C_NAME, $COL_C_LOGO_URL,
                 $COL_C_GROUP_TITLE, $COL_C_STREAM_URL, $COL_C_IS_FAVORITE
@@ -908,10 +911,12 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
         }
 
         insertCategoryCountsLocked(db, playlistId, categoryCounts)
-        db.execSQL(
-            "INSERT INTO $TABLE_CHANNELS_FTS(docid, $COL_C_NAME) SELECT rowid, $COL_C_NAME FROM $TABLE_CHANNELS WHERE $COL_C_PLAYLIST_ID = ?",
-            arrayOf(playlistId)
-        )
+        runCatching {
+            db.execSQL(
+                "INSERT INTO $TABLE_CHANNELS_FTS(docid, $COL_C_NAME) SELECT rowid, $COL_C_NAME FROM $TABLE_CHANNELS WHERE $COL_C_PLAYLIST_ID = ?",
+                arrayOf(playlistId)
+            )
+        }
     }
 
     private fun insertCategoryCountsLocked(
@@ -921,7 +926,7 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
     ) {
         if (categoryCounts.isEmpty()) return
         val catStmt = db.compileStatement(
-            "INSERT INTO $TABLE_PLAYLIST_CATEGORIES($COL_PC_PLAYLIST_ID, $COL_PC_CATEGORY_NAME, $COL_PC_CHANNEL_COUNT) VALUES (?, ?, ?)"
+            "INSERT OR REPLACE INTO $TABLE_PLAYLIST_CATEGORIES($COL_PC_PLAYLIST_ID, $COL_PC_CATEGORY_NAME, $COL_PC_CHANNEL_COUNT) VALUES (?, ?, ?)"
         )
         try {
             for ((catName, cnt) in categoryCounts) {
@@ -1433,6 +1438,37 @@ class PlaylistCacheHelper(context: Context) : SQLiteOpenHelper(
         )
         cursor.use { c ->
             readChannelsFromCursor(c, list, includeLogos = true)
+        }
+        return list
+    }
+
+    fun getBeinCandidateChannels(
+        playlistId: String,
+        category: String? = null
+    ): List<Channel> {
+        val db = readableDatabase
+        val selection = StringBuilder("$COL_C_PLAYLIST_ID = ?")
+        val args = ArrayList<String>(2)
+        args.add(playlistId)
+        if (!category.isNullOrEmpty()) {
+            selection.append(" AND $COL_C_GROUP_TITLE = ?")
+            args.add(category)
+        }
+        selection.append(
+            " AND (LOWER($COL_C_NAME) LIKE '%bein%' OR $COL_C_NAME LIKE '%بين%' OR $COL_C_NAME LIKE '%بي ان%' OR $COL_C_NAME LIKE '%بي إن%' OR LOWER($COL_C_NAME) LIKE '%b.e.i.n%')"
+        )
+        val list = ArrayList<Channel>(64)
+        val cursor = db.query(
+            TABLE_CHANNELS,
+            CHANNEL_BROWSE_COLUMNS,
+            selection.toString(),
+            args.toTypedArray(),
+            null,
+            null,
+            "$COL_C_CHANNEL_NUMBER ASC"
+        )
+        cursor.use { c ->
+            readChannelsFromCursor(c, list, includeLogos = false)
         }
         return list
     }

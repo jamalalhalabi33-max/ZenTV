@@ -5793,19 +5793,19 @@ class ExampleRobolectricTest {
         val tvConfig = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(constrainedHeap = true, isTvDevice = false)
         val highMemConfig = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(constrainedHeap = false, isTvDevice = false)
 
-        assertTrue("Constrained MiTV-AESP0 TV keeps minBuffer >= 1.5s", constrainedTvConfig.minBufferMs >= 1_500)
-        assertTrue("Constrained MiTV-AESP0 TV caps maxBuffer <= 2s", constrainedTvConfig.maxBufferMs <= 2_000)
-        assertTrue("Constrained TV caps target buffer <= 4MB", constrainedTvConfig.targetBufferBytes <= 4 * 1024 * 1024)
+        assertEquals("Constrained TV keeps minBuffer at 5s", 5_000, constrainedTvConfig.minBufferMs)
+        assertEquals("Constrained TV keeps maxBuffer at 5s", 5_000, constrainedTvConfig.maxBufferMs)
+        assertEquals("Constrained TV sets target buffer to 15MB", 15 * 1024 * 1024, constrainedTvConfig.targetBufferBytes)
         assertEquals("Constrained TV disables back-buffer to free RAM", 0, constrainedTvConfig.backBufferMs)
-        assertTrue("Mobile constrained heap keeps minBuffer >= 2s", tvConfig.minBufferMs >= 2_000)
-        assertTrue("Mobile constrained heap caps maxBuffer <= 4s", tvConfig.maxBufferMs <= 4_000)
-        assertTrue("Mobile constrained heap keeps target buffer <= 6MB", tvConfig.targetBufferBytes <= 6 * 1024 * 1024)
-        assertEquals("Mobile constrained heap disables back-buffer", 0, tvConfig.backBufferMs)
+        assertEquals("Mobile constrained heap keeps minBuffer at 8s", 8_000, tvConfig.minBufferMs)
+        assertEquals("Mobile constrained heap keeps maxBuffer at 8s", 8_000, tvConfig.maxBufferMs)
+        assertEquals("Mobile constrained heap sets target buffer to 25MB", 25 * 1024 * 1024, tvConfig.targetBufferBytes)
         assertTrue(
             "Rebuffer resume threshold must stay under 1s so TV streams don't freeze 2-3s per underrun",
             constrainedTvConfig.bufferForPlaybackAfterRebufferMs <= 1_000
         )
         assertTrue("High-memory config should keep >= constrained buffer", highMemConfig.minBufferMs >= tvConfig.minBufferMs)
+        assertEquals("High-memory phone sets target buffer to 30MB", 30 * 1024 * 1024, highMemConfig.targetBufferBytes)
 
         val context = ApplicationProvider.getApplicationContext<android.content.Context>()
         val shadowPm = org.robolectric.Shadows.shadowOf(context.packageManager)
@@ -6267,11 +6267,11 @@ class ExampleRobolectricTest {
 
     @Test
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-    fun `Ultra fast stream fixer and buffer configuration defaults to 100ms rebuffer`() {
+    fun `Ultra fast stream fixer and buffer configuration defaults to 600ms rebuffer`() {
         val config = com.example.player.ZeroStreamEngine.buildLiveBufferConfig(
             constrainedHeap = false
         )
-        assertEquals(100, config.bufferForPlaybackAfterRebufferMs)
+        assertEquals(600, config.bufferForPlaybackAfterRebufferMs)
 
         // Fast recovery mode is always active and proxied streams escalate straight to seamless refresh
         var refreshes = 0

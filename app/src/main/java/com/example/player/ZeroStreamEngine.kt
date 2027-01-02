@@ -1688,36 +1688,36 @@ class ZeroStreamEngine(
         ): LiveBufferConfig {
             return when {
                 isTvDevice && constrainedHeap -> LiveBufferConfig(
-                    minBufferMs = 1_500,
-                    maxBufferMs = 2_000,
-                    bufferForPlaybackMs = 250,
-                    bufferForPlaybackAfterRebufferMs = 350,
-                    targetBufferBytes = 3 * 1024 * 1024,
+                    minBufferMs = 5_000,
+                    maxBufferMs = 5_000,
+                    bufferForPlaybackMs = 400,
+                    bufferForPlaybackAfterRebufferMs = 800,
+                    targetBufferBytes = 15 * 1024 * 1024,
                     backBufferMs = 0
                 )
                 isTvDevice -> LiveBufferConfig(
-                    minBufferMs = 1_500,
-                    maxBufferMs = 2_000,
-                    bufferForPlaybackMs = 200,
-                    bufferForPlaybackAfterRebufferMs = 300,
-                    targetBufferBytes = 4 * 1024 * 1024,
+                    minBufferMs = 5_000,
+                    maxBufferMs = 5_000,
+                    bufferForPlaybackMs = 350,
+                    bufferForPlaybackAfterRebufferMs = 700,
+                    targetBufferBytes = 20 * 1024 * 1024,
                     backBufferMs = 0
                 )
                 constrainedHeap -> LiveBufferConfig(
-                    minBufferMs = 2_000,
-                    maxBufferMs = 3_500,
-                    bufferForPlaybackMs = 200,
-                    bufferForPlaybackAfterRebufferMs = 300,
-                    targetBufferBytes = 5 * 1024 * 1024,
-                    backBufferMs = 0
+                    minBufferMs = 8_000,
+                    maxBufferMs = 8_000,
+                    bufferForPlaybackMs = 350,
+                    bufferForPlaybackAfterRebufferMs = 700,
+                    targetBufferBytes = 25 * 1024 * 1024,
+                    backBufferMs = 1_000
                 )
                 else -> LiveBufferConfig(
-                    minBufferMs = 2_500,
-                    maxBufferMs = 5_000,
-                    bufferForPlaybackMs = 200,
-                    bufferForPlaybackAfterRebufferMs = 100,
-                    targetBufferBytes = 8 * 1024 * 1024,
-                    backBufferMs = 1_000
+                    minBufferMs = 8_000,
+                    maxBufferMs = 8_000,
+                    bufferForPlaybackMs = 300,
+                    bufferForPlaybackAfterRebufferMs = 600,
+                    targetBufferBytes = 30 * 1024 * 1024,
+                    backBufferMs = 2_000
                 )
             }
         }

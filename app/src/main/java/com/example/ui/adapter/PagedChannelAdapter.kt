@@ -23,6 +23,7 @@ class PagedChannelAdapter(
 ) : PagingDataAdapter<Channel, PagedChannelAdapter.ChannelViewHolder>(CHANNEL_DIFF) {
 
     companion object {
+        const val VIEW_TYPE_PAGED_CHANNEL = 101
         const val PAYLOAD_FAVORITE = "payload_favorite"
 
         val CHANNEL_DIFF = object : DiffUtil.ItemCallback<Channel>() {
@@ -67,6 +68,8 @@ class PagedChannelAdapter(
             notifyItemChanged(position, PAYLOAD_FAVORITE)
         }
     }
+
+    override fun getItemViewType(position: Int): Int = VIEW_TYPE_PAGED_CHANNEL
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ChannelViewHolder {
         val view = LayoutInflater.from(parent.context)

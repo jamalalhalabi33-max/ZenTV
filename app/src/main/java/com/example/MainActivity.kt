@@ -259,6 +259,12 @@ class MainActivity : FragmentActivity() {
     private val pillScaleScratch = FloatArray(3)
     private val inFlightCategoryFavKeys = HashSet<String>()
     private val m3uCategoryCacheJobs = HashMap<String, Job>()
+    private val pagedChannelsPool = RecyclerView.RecycledViewPool()
+    private val cachedFavChannelsPool = RecyclerView.RecycledViewPool()
+    private var m3uPlaylistLoadGen: Long = 0L
+    private var m3uChannelLoadGen: Long = 0L
+    private var m3uChannelLoadPendingEmit: Boolean = false
+    private val rebuiltEmptyUrlPlaylistIds = HashSet<String>()
 
     private var awaitingPlayerReturn = false
     private var backKeyDownInWindow = false
@@ -319,6 +325,7 @@ class MainActivity : FragmentActivity() {
     private fun invalidateFavoriteMemoryCaches(favCatId: String? = null) {
         favoritesDirty = true
         cachedFavoriteCategories = null
+        com.example.data.matches.BeinChannelResolver.clearCache()
         if (!::cachedM3uFavChannelsByCatId.isInitialized) return
         if (favCatId != null) {
             cachedM3uFavChannelsByCatId.remove(favCatId)
@@ -960,11 +967,13 @@ class MainActivity : FragmentActivity() {
                 favoritesAdapter.resetVisibleCategoryBarScales(rvFavorites)
             }
             if (::rvChannels.isInitialized && ::cachedCategoryAdapter.isInitialized) {
-                val pool = rvChannels.recycledViewPool
                 val targetCount = if (isLowRamDevice) 4 else 6
-                val missing = (targetCount - pool.getRecycledViewCount(0)).coerceAtLeast(0)
+                val viewType = ChannelAdapter.VIEW_TYPE_FAV_CHANNEL_CARD
+                val missing = (targetCount - cachedFavChannelsPool.getRecycledViewCount(viewType)).coerceAtLeast(0)
                 repeat(missing) {
-                    pool.putRecycledView(cachedCategoryAdapter.createViewHolder(rvChannels, 0))
+                    cachedFavChannelsPool.putRecycledView(
+                        cachedCategoryAdapter.createViewHolder(rvChannels, viewType)
+                    )
                 }
             }
             if (::stalkerController.isInitialized) {
@@ -3663,7 +3672,15 @@ class MainActivity : FragmentActivity() {
         rvChannels.layoutManager = TvGridLayoutManager(this, channelSpan, sidebarProvider, homeBackTopTarget)
         rvChannels.setHasFixedSize(true)
         rvChannels.setItemViewCacheSize(if (isLowRamDevice) 3 else 8)
-        rvChannels.recycledViewPool.setMaxRecycledViews(0, if (isLowRamDevice) 10 else 16)
+        pagedChannelsPool.setMaxRecycledViews(
+            PagedChannelAdapter.VIEW_TYPE_PAGED_CHANNEL,
+            if (isLowRamDevice) 10 else 16
+        )
+        cachedFavChannelsPool.setMaxRecycledViews(
+            ChannelAdapter.VIEW_TYPE_FAV_CHANNEL_CARD,
+            if (isLowRamDevice) 10 else 16
+        )
+        rvChannels.setRecycledViewPool(pagedChannelsPool)
         rvChannels.itemAnimator = null
         rvChannels.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
@@ -4050,23 +4067,59 @@ class MainActivity : FragmentActivity() {
                 }
             }
         )
-        rvChannels.adapter = channelAdapter
+        setChannelsAdapter(channelAdapter)
 
         channelAdapter.addLoadStateListener { loadStates ->
-            if (browseLevel == 2 && currentTab == 0) {
-                val refreshDone = loadStates.refresh is LoadState.NotLoading
-                if (refreshDone) {
-                    val isEmpty = channelAdapter.itemCount == 0
-                    if (isEmpty) {
-                        layoutPlaylistEmpty.visibility = View.VISIBLE
-                        if (currentSearchQuery.isNotEmpty()) {
-                            tvPlaylistEmpty.text = getString(R.string.empty_search)
-                            tvPlaylistEmptySub.visibility = View.VISIBLE
-                            tvPlaylistEmptySub.text = getString(R.string.empty_search_sub)
+            if (browseLevel == 2 && currentTab == 0 && showingCachedFavoriteCategory == null) {
+                when (val refresh = loadStates.refresh) {
+                    is LoadState.NotLoading -> {
+                        if (m3uChannelLoadPendingEmit) return@addLoadStateListener
+                        val isEmpty = channelAdapter.itemCount == 0
+                        if (isEmpty) {
+                            layoutPlaylistEmpty.visibility = View.VISIBLE
+                            if (currentSearchQuery.isNotEmpty()) {
+                                tvPlaylistEmpty.text = getString(R.string.empty_search)
+                                tvPlaylistEmptySub.visibility = View.VISIBLE
+                                tvPlaylistEmptySub.text = getString(R.string.empty_search_sub)
+                            } else {
+                                tvPlaylistEmpty.text = getString(R.string.empty_channels)
+                                tvPlaylistEmptySub.visibility = View.GONE
+                            }
+                            if (contentFocusLockActive) {
+                                if (btnPlaylistBack.visibility == View.VISIBLE) {
+                                    btnPlaylistBack.requestFocus()
+                                } else {
+                                    contentFlipper.requestFocus()
+                                }
+                                endContentFocusLock()
+                            }
                         } else {
-                            tvPlaylistEmpty.text = getString(R.string.empty_channels)
-                            tvPlaylistEmptySub.visibility = View.GONE
+                            layoutPlaylistEmpty.visibility = View.GONE
+                            val targetId = pendingChannelFocusId
+                            val resolvedPos = when {
+                                targetId != null -> {
+                                    val byId = channelAdapter.findPositionByChannelId(targetId)
+                                    if (byId != RecyclerView.NO_POSITION) byId else pendingChannelFocusPos
+                                }
+                                pendingChannelFocusPos >= 0 -> pendingChannelFocusPos
+                                contentFocusLockActive -> 0
+                                else -> RecyclerView.NO_POSITION
+                            }
+                            if (resolvedPos in 0 until channelAdapter.itemCount) {
+                                pendingChannelFocusId = null
+                                pendingChannelFocusPos = RecyclerView.NO_POSITION
+                                scrollToPositionAndFocus(rvChannels, resolvedPos)
+                            } else if (contentFocusLockActive && !(patientReturnFocusLockActive && pendingChannelFocusId != null)) {
+                                endContentFocusLock()
+                            }
                         }
+                    }
+                    is LoadState.Error -> {
+                        m3uChannelLoadPendingEmit = false
+                        Log.w("ZenTV", "Channel paging load error: ${refresh.error.message}")
+                        layoutPlaylistEmpty.visibility = View.VISIBLE
+                        tvPlaylistEmpty.text = getString(R.string.empty_channels)
+                        tvPlaylistEmptySub.visibility = View.GONE
                         if (contentFocusLockActive) {
                             if (btnPlaylistBack.visibility == View.VISIBLE) {
                                 btnPlaylistBack.requestFocus()
@@ -4075,26 +4128,8 @@ class MainActivity : FragmentActivity() {
                             }
                             endContentFocusLock()
                         }
-                    } else {
-                        layoutPlaylistEmpty.visibility = View.GONE
-                        val targetId = pendingChannelFocusId
-                        val resolvedPos = when {
-                            targetId != null -> {
-                                val byId = channelAdapter.findPositionByChannelId(targetId)
-                                if (byId != RecyclerView.NO_POSITION) byId else pendingChannelFocusPos
-                            }
-                            pendingChannelFocusPos >= 0 -> pendingChannelFocusPos
-                            contentFocusLockActive -> 0
-                            else -> RecyclerView.NO_POSITION
-                        }
-                        if (resolvedPos in 0 until channelAdapter.itemCount) {
-                            pendingChannelFocusId = null
-                            pendingChannelFocusPos = RecyclerView.NO_POSITION
-                            scrollToPositionAndFocus(rvChannels, resolvedPos)
-                        } else if (contentFocusLockActive && !(patientReturnFocusLockActive && pendingChannelFocusId != null)) {
-                            endContentFocusLock()
-                        }
                     }
+                    is LoadState.Loading -> Unit
                 }
             }
         }
@@ -4220,8 +4255,8 @@ class MainActivity : FragmentActivity() {
         if (::stalkerController.isInitialized) {
             stalkerController.resetToRoot()
         }
-        if (::rvChannels.isInitialized && ::channelAdapter.isInitialized && rvChannels.adapter !== channelAdapter) {
-            rvChannels.adapter = channelAdapter
+        if (::rvChannels.isInitialized && ::channelAdapter.isInitialized) {
+            setChannelsAdapter(channelAdapter)
         }
         if (::rvChannels.isInitialized) rvChannels.visibility = View.GONE
         if (::rvCategories.isInitialized) rvCategories.visibility = View.GONE
@@ -6005,9 +6040,7 @@ class MainActivity : FragmentActivity() {
         if (focusGrid && (hasCachedSources || restorePlaylistId != null || restorePosition != RecyclerView.NO_POSITION)) {
             beginContentFocusLock(contentFlipper)
         }
-        if (rvChannels.adapter !== channelAdapter) {
-            rvChannels.adapter = channelAdapter
-        }
+        setChannelsAdapter(channelAdapter)
         updateContentTopBar()
 
         lifecycleScope.launch {
@@ -6152,6 +6185,10 @@ class MainActivity : FragmentActivity() {
             resetSearchQuerySilently()
         }
         pagingJob?.cancel()
+        openCategoryJob?.cancel()
+        displayCachedFavJob?.cancel()
+        val playlistReqGen = ++m3uPlaylistLoadGen
+        m3uChannelLoadGen++
         homeMode = HomeMode.M3U
         stalkerController.resetToRoot()
         showingCachedFavoriteCategory = null
@@ -6164,6 +6201,9 @@ class MainActivity : FragmentActivity() {
         activePlaylist = playlist
         browseLevel = 1
         activeCategory = null
+        channelAdapter.clearOverrides()
+        m3uChannelLoadPendingEmit = true
+        channelAdapter.submitData(lifecycle, androidx.paging.PagingData.empty())
         beginContentFocusLock(contentFlipper)
 
         val targetCatName = restoreCategoryName ?: lastCategoryNameByPlaylist[playlist.id]
@@ -6185,9 +6225,16 @@ class MainActivity : FragmentActivity() {
                         db.hasCachedPlaylist(playlist.id)
                     )
                 }
+                if (playlistReqGen != m3uPlaylistLoadGen || isFinishing || isDestroyed ||
+                    browseLevel != 1 || activePlaylist?.id != playlist.id
+                ) {
+                    return@launch
+                }
 
                 // If Android cleared app cache on critical storage while URL playlist exists, rebuild cache once
-                if (!hasCached && playlist.channelCount > 0 && playlist.sourceType == "URL") {
+                if (!hasCached && playlist.channelCount > 0 && playlist.sourceType == "URL" &&
+                    rebuiltEmptyUrlPlaylistIds.add(playlist.id)
+                ) {
                     importPlaylistFromUrl(playlist.name, playlist.sourcePath, existingPlaylistId = playlist.id)
                     return@launch
                 }
@@ -6203,6 +6250,11 @@ class MainActivity : FragmentActivity() {
                 cachedCategoriesByPlaylist.put(playlist.id, combinedCategories)
             }
 
+            if (playlistReqGen != m3uPlaylistLoadGen || isFinishing || isDestroyed ||
+                browseLevel != 1 || activePlaylist?.id != playlist.id
+            ) {
+                return@launch
+            }
             applyM3uCategoriesFilter(
                 focusGrid = true,
                 restoreCategoryPos = targetCatPos,
@@ -6296,9 +6348,7 @@ class MainActivity : FragmentActivity() {
             returnToFavoritesOnBack = false
             browseLevel = 2
             activeCategory = if (isAll) null else categoryName
-            if (rvChannels.adapter !== channelAdapter) {
-                rvChannels.adapter = channelAdapter
-            }
+            setChannelsAdapter(channelAdapter)
             rvCategories.visibility = View.GONE
             rvChannels.visibility = View.VISIBLE
             layoutPlaylistEmpty.visibility = View.GONE
@@ -6330,12 +6380,16 @@ class MainActivity : FragmentActivity() {
         val cat = activeCategory
         val query = currentSearchQuery.ifBlank { null }
 
-        if (rvChannels.adapter !== channelAdapter) {
-            rvChannels.adapter = channelAdapter
-        }
+        setChannelsAdapter(channelAdapter)
         pagingJob?.cancel()
         countJob?.cancel()
+        displayCachedFavJob?.cancel()
+        val channelReqGen = ++m3uChannelLoadGen
+        val targetPlaylistId = playlist.id
         channelAdapter.clearOverrides()
+        // Immediately clear stale rows from any previous playlist or category before loading new data
+        m3uChannelLoadPendingEmit = true
+        channelAdapter.submitData(lifecycle, androidx.paging.PagingData.empty())
         pendingChannelFocusPos = when {
             restoreScrollPosition >= 0 -> restoreScrollPosition
             focusGrid && restoreChannelId == null -> 0
@@ -6363,26 +6417,27 @@ class MainActivity : FragmentActivity() {
                 pagingSourceFactory = {
                     ChannelPagingSource(
                         db = db,
-                        playlistId = playlist.id,
+                        playlistId = targetPlaylistId,
                         category = cat,
                         searchQuery = query,
                         initialAnchorOrder = initialAnchorOrder
                     )
                 }
             ).flow.collectLatest { pagingData ->
+                if (channelReqGen != m3uChannelLoadGen ||
+                    showingCachedFavoriteCategory != null ||
+                    activePlaylist?.id != targetPlaylistId ||
+                    activeCategory != cat
+                ) {
+                    return@collectLatest
+                }
+                m3uChannelLoadPendingEmit = false
                 channelAdapter.submitData(pagingData)
             }
         }
         if (focusGrid) {
-            val waitingForSpecificChannel = pendingChannelFocusId != null || pendingChannelFocusPos >= 0
-            if (channelAdapter.itemCount > 0 && !waitingForSpecificChannel && !patientReturnFocusLockActive) {
-                prepareContentFlipperForTargetFocus()
-                rvChannels.requestFocus()
-                endContentFocusLock()
-            } else {
-                // Keep focus calmly locked until PagingData delivers and resolves the target channel
-                beginContentFocusLock(contentFlipper)
-            }
+            // Keep focus calmly locked until the new PagingData delivers and resolves the target channel
+            beginContentFocusLock(contentFlipper)
         }
     }
 
@@ -6393,10 +6448,9 @@ class MainActivity : FragmentActivity() {
         if (returnToFavoritesOnBack) {
             returnToFavoritesOnBack = false
             showingCachedFavoriteCategory = null
-            if (rvChannels.adapter !== channelAdapter) {
-                rvChannels.adapter = channelAdapter
-            }
+            setChannelsAdapter(channelAdapter)
             pagingJob?.cancel()
+            m3uChannelLoadGen++
             browseLevel = 0
             activePlaylist = null
             activeCategory = null
@@ -6420,10 +6474,9 @@ class MainActivity : FragmentActivity() {
             val prevCatPos = lastSelectedCategoryPos
             val playlist = activePlaylist
             showingCachedFavoriteCategory = null
-            if (rvChannels.adapter !== channelAdapter) {
-                rvChannels.adapter = channelAdapter
-            }
+            setChannelsAdapter(channelAdapter)
             pagingJob?.cancel()
+            m3uChannelLoadGen++
             browseLevel = 1
             activeCategory = null
             val cachedCats = playlist?.id?.let { cachedCategoriesByPlaylist.get(it) }
@@ -7019,27 +7072,42 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             try {
                 val playlist = withContext(Dispatchers.IO) {
-                    val request = Request.Builder()
-                        .url(cleanUrl)
-                        .header("User-Agent", "ZenTV/1.0 (Android TV)")
-                        .header("Connection", "keep-alive")
-                        .build()
-                    com.example.data.network.NetworkClients.downloadClient.newCall(request).execute().use { response ->
-                        if (!response.isSuccessful) {
-                            throw Exception("HTTP ${response.code}")
-                        }
-                        val body = response.body ?: throw Exception("Empty response body")
-                        val newId = existingPlaylistId ?: UUID.randomUUID().toString()
-                        java.io.BufferedInputStream(body.byteStream(), 512 * 1024).use { stream ->
-                            db.insertPlaylistStreaming(
-                                playlistId = newId,
-                                name = name,
-                                sourceType = "URL",
-                                sourcePath = cleanUrl,
-                                inputStream = stream
-                            )
+                    val executeImport: (String) -> Playlist? = { userAgent ->
+                        val request = Request.Builder()
+                            .url(cleanUrl)
+                            .header("User-Agent", userAgent)
+                            .header("Connection", "keep-alive")
+                            .build()
+                        com.example.data.network.NetworkClients.downloadClient.newCall(request).execute().use { response ->
+                            if ((response.code == 403 || response.code == 406) && userAgent != "VLC/3.0.20 LibVLC/3.0.20") {
+                                return@use null
+                            }
+                            if (!response.isSuccessful) {
+                                throw Exception("HTTP ${response.code}")
+                            }
+                            val contentType = response.header("Content-Type")?.lowercase().orEmpty()
+                            if (contentType.contains("text/html") || contentType.contains("application/json")) {
+                                throw Exception("Link returned an error page instead of an M3U playlist")
+                            }
+                            val body = response.body ?: throw Exception("Empty response body")
+                            val newId = existingPlaylistId ?: UUID.randomUUID().toString()
+                            java.io.BufferedInputStream(body.byteStream(), 512 * 1024).use { stream ->
+                                db.insertPlaylistStreaming(
+                                    playlistId = newId,
+                                    name = name,
+                                    sourceType = "URL",
+                                    sourcePath = cleanUrl,
+                                    inputStream = stream
+                                )
+                            }
                         }
                     }
+                    executeImport("ZenTV/1.0 (Android TV)")
+                        ?: executeImport("VLC/3.0.20 LibVLC/3.0.20")
+                        ?: throw Exception("HTTP 403")
+                }
+                if (playlist.channelCount > 0) {
+                    rebuiltEmptyUrlPlaylistIds.remove(playlist.id)
                 }
                 cachedPlaylists = null
                 cachedCategoriesByPlaylist.remove(playlist.id)
@@ -7566,6 +7634,7 @@ class MainActivity : FragmentActivity() {
                 if (channels.isNotEmpty()) {
                     db.saveCachedFavoriteCategoryM3uItems(favCatId, channels)
                     val materialized = db.getCachedFavoriteCategoryM3uChannels(favCatId, null)
+                    com.example.data.matches.BeinChannelResolver.clearCache()
                     withContext(Dispatchers.Main) {
                         cachedM3uFavChannelsByCatId.put(favCatId, materialized)
                     }
@@ -7872,6 +7941,17 @@ class MainActivity : FragmentActivity() {
         return if (byStk != RecyclerView.NO_POSITION) byStk else restorePosition
     }
 
+    private fun setChannelsAdapter(adapter: RecyclerView.Adapter<*>) {
+        if (!::rvChannels.isInitialized) return
+        val targetPool = if (adapter === cachedCategoryAdapter) cachedFavChannelsPool else pagedChannelsPool
+        if (rvChannels.recycledViewPool !== targetPool) {
+            rvChannels.setRecycledViewPool(targetPool)
+        }
+        if (rvChannels.adapter !== adapter) {
+            rvChannels.adapter = adapter
+        }
+    }
+
     private fun displayCachedM3uFavoriteCategory(
         favCat: FavoriteCategory,
         focusGrid: Boolean,
@@ -7883,10 +7963,9 @@ class MainActivity : FragmentActivity() {
         pagingJob?.cancel()
         countJob?.cancel()
         displayCachedFavJob?.cancel()
+        m3uChannelLoadGen++
         val query = currentSearchQuery.ifBlank { null }
-        if (rvChannels.adapter !== cachedCategoryAdapter) {
-            rvChannels.adapter = cachedCategoryAdapter
-        }
+        setChannelsAdapter(cachedCategoryAdapter)
         if (tvBreadcrumbBadge.visibility != View.GONE) {
             tvBreadcrumbBadge.visibility = View.GONE
         }
@@ -9088,46 +9167,16 @@ class MainActivity : FragmentActivity() {
             when (target) {
                 is BeinChannelTarget.M3uChannelTarget -> {
                     val ch = target.channel
-                    val alreadyHls = com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(ch.streamUrl)
-                    val resolved = if (alreadyHls) {
-                        com.example.player.LiveHlsUrlResolver.ResolvedLiveTarget(
-                            url = ch.streamUrl,
-                            isHls = true,
-                            usedFallbackTs = false,
-                            originalUrl = ch.streamUrl
-                        )
-                    } else {
-                        val probeBudget = (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 1_500L)
-                            .coerceIn(300L, 2_000L)
-                        withTimeoutOrNull(
-                            (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 400L).coerceAtLeast(250L)
-                        ) {
-                            withContext(Dispatchers.IO) {
-                                com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
-                                    originalUrl = ch.streamUrl,
-                                    fullHlsEnabled = true,
-                                    totalBudgetMs = probeBudget
-                                )
-                            }
-                        }
-                    }
+                    val isDirectHls = com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(ch.streamUrl)
                     if (isFinishing || isDestroyed) return
                     progressLoading.visibility = View.GONE
-                    if (resolved == null) {
-                        com.example.ui.util.ZenToast.show(
-                            this@MainActivity,
-                            R.string.channel_open_timeout_toast,
-                            com.example.ui.util.ZenToast.LENGTH_SHORT
-                        )
-                        return
-                    }
                     val intent = settingsManager.buildStreamIntent(
-                        streamUrl = resolved.url,
+                        streamUrl = ch.streamUrl,
                         forceNewTask = true,
                         isVod = false,
                         streamTitle = ch.name,
-                        forceLiveM3u8 = true,
-                        fallbackTsUrl = resolved.originalUrl,
+                        forceLiveM3u8 = isDirectHls,
+                        fallbackTsUrl = null,
                         channelOpenDeadlineElapsedMs = openDeadlineElapsedMs,
                         matchChannelNumber = matchChannelNumber,
                         matchServersJson = matchServersJson,
@@ -9623,71 +9672,16 @@ class MainActivity : FragmentActivity() {
         channelPlayJob = null
         val openDeadlineElapsedMs =
             SystemClock.elapsedRealtime() + com.example.player.PlayerActivity.CHANNEL_OPEN_TIMEOUT_MS
-        val fullHlsEnabled = settingsManager.isFullHlsModeEnabled()
         val effectiveUrl = channel.streamUrl
-        val alreadyHls = com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(effectiveUrl)
-        if (!fullHlsEnabled || alreadyHls) {
-            launchChannelIntent(
-                channel = channel,
-                resolvedUrl = effectiveUrl,
-                fallbackTsUrl = null,
-                forceHls = alreadyHls,
-                channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
-            )
-            return
-        }
-
-        progressLoading.visibility = View.VISIBLE
-        channelPlayJob = lifecycleScope.launch {
-            try {
-                val probeBudget = (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 1_500L)
-                    .coerceIn(300L, 2_000L)
-                val resolved = withTimeoutOrNull(
-                    (openDeadlineElapsedMs - SystemClock.elapsedRealtime() - 400L).coerceAtLeast(250L)
-                ) {
-                    withContext(Dispatchers.IO) {
-                        com.example.player.LiveHlsUrlResolver.resolveWithTsFallback(
-                            originalUrl = channel.streamUrl,
-                            fullHlsEnabled = true,
-                            totalBudgetMs = probeBudget
-                        )
-                    }
-                }
-                if (isFinishing || isDestroyed) return@launch
-                progressLoading.visibility = View.GONE
-                if (resolved == null) {
-                    com.example.ui.util.ZenToast.show(
-                        this@MainActivity,
-                        R.string.channel_open_timeout_toast,
-                        com.example.ui.util.ZenToast.LENGTH_SHORT
-                    )
-                    return@launch
-                }
-                launchChannelIntent(
-                    channel = channel,
-                    resolvedUrl = resolved.url,
-                    fallbackTsUrl = resolved.originalUrl,
-                    forceHls = resolved.isHls,
-                    channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
-                )
-            } catch (ce: CancellationException) {
-                if (!isFinishing && !isDestroyed) {
-                    progressLoading.visibility = View.GONE
-                }
-                throw ce
-            } catch (_: Throwable) {
-                if (!isFinishing && !isDestroyed) {
-                    progressLoading.visibility = View.GONE
-                    launchChannelIntent(
-                        channel = channel,
-                        resolvedUrl = channel.streamUrl,
-                        fallbackTsUrl = null,
-                        forceHls = false,
-                        channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
-                    )
-                }
-            }
-        }
+        val isDirectHls = com.example.player.LiveHlsUrlResolver.isProbablyHlsUrl(effectiveUrl)
+        // HLS Mode and HLS Proxy are strictly for Stalker portals; play M3U streams directly as authored.
+        launchChannelIntent(
+            channel = channel,
+            resolvedUrl = effectiveUrl,
+            fallbackTsUrl = null,
+            forceHls = isDirectHls,
+            channelOpenDeadlineElapsedMs = openDeadlineElapsedMs
+        )
     }
 
     private fun launchChannelIntent(
@@ -10490,7 +10484,8 @@ class MainActivity : FragmentActivity() {
                 rvCategories.recycledViewPool.clear()
             }
             if (::rvChannels.isInitialized && (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || rvChannels.visibility != View.VISIBLE)) {
-                rvChannels.recycledViewPool.clear()
+                pagedChannelsPool.clear()
+                cachedFavChannelsPool.clear()
             }
             if (::rvFavorites.isInitialized && (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN || currentTab != TAB_FAVORITES)) {
                 rvFavorites.recycledViewPool.clear()

@@ -310,12 +310,26 @@ object BeinChannelResolver {
             val favCat = db.getFavoriteCategories().firstOrNull { it.id == rawId }
             if (favCat != null) {
                 val catTitle = favCat.effectiveName("All Channels")
+                val catFilter = if (favCat.isAllChannels) null else favCat.categoryName
                 var channels = db.getCachedFavoriteCategoryM3uChannels(favCat.id)
                 if (channels.isEmpty()) {
-                    val catFilter = if (favCat.isAllChannels) null else favCat.categoryName
-                    channels = db.getChannels(favCat.playlistId, catFilter, null)
+                    val candidates = db.playlistCache.getBeinCandidateChannels(favCat.playlistId, catFilter)
+                    channels = if (candidates.isNotEmpty()) candidates else db.getChannels(favCat.playlistId, catFilter, null)
+                } else if (channels.size >= 2000) {
+                    val candidates = db.playlistCache.getBeinCandidateChannels(favCat.playlistId, catFilter)
+                    if (candidates.isNotEmpty()) {
+                        val seenIds = HashSet<String>(channels.size + candidates.size)
+                        val merged = ArrayList<com.example.data.model.Channel>(channels.size + candidates.size)
+                        for (ch in channels) {
+                            if (seenIds.add(ch.id)) merged.add(ch)
+                        }
+                        for (ch in candidates) {
+                            if (seenIds.add(ch.id)) merged.add(ch)
+                        }
+                        channels = merged
+                    }
                 }
-                val sig = "m3u_v3:$catTitle:${buildListSignature(channels) { "${it.id}:${it.name}" }}"
+                val sig = "m3u_v4:$catTitle:${buildListSignature(channels) { "${it.id}:${it.name}" }}"
                 val cached = categoryServersCache[selectedCategoryId]
                 val resolvedMap = if (cached != null && cached.signature == sig) {
                     cached.byChannelNumber
